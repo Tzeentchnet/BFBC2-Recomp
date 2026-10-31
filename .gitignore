@@ -1,0 +1,17 @@
+# User-supplied copyrighted game data
+*.iso
+/game/
+
+# ReXGlue-generated code
+/generated/*
+!/generated/rexglue.cmake
+
+# Build output
+/out/
+/CMakeUserPresets.json
+
+# Editors and operating systems
+/.vs/
+/.vscode/
+.DS_Store
+Thumbs.db
