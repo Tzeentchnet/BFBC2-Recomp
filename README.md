@@ -19,11 +19,18 @@ The project is in early runtime bring-up:
 - The BFBC2 title screen renders and accepts Start input. The runtime can
   unload Splash, register Game at the same preferred image base, and enter
   Game's current initialization path.
+- The `--skip_splash --auto_start_campaign` test path passes Game's early
+  Lua/CRT bootstrap and invokes the stock single-player startup routine on the
+  main guest thread. Frostbite creates its server-load and read-ahead workers,
+  proving that campaign loading begins.
+- A rendered, controllable campaign frame has not been reached. The current
+  bring-up blocker is an unregistered indirect target at `0x831887F8`.
 - The initial renderer path uses ReXGlue's Xenos emulation as a correctness
   reference.
 - A Frostbite-specific native renderer will target ReXGlue's
-  `NativeGuestOutputRenderer` and `nrhi` interfaces. Skate 3's renderer is
-  game-specific and is not copied into this project.
+  `NativeGuestOutputRenderer` and `nrhi` interfaces. The project directly
+  adopts Skate's shared ReXGlue infrastructure and validation patterns while
+  implementing Frostbite scene extraction and materials for BFBC2.
 
 There is no playable build yet.
 
@@ -33,6 +40,7 @@ There is no playable build yet.
 - [File formats and Blender importer roadmap](docs/FileFormats.md)
 - [Networking](docs/Networking.md)
 - [Rendering](docs/Rendering.md)
+- [Xbox 360 recompilation project survey](docs/RecompProjects.md)
 
 ## Supported disc
 
@@ -66,7 +74,8 @@ Initialize the pinned SDK and all of its dependencies:
 The Skate SDK currently references an ImGui docking commit that was removed by
 an upstream history rewrite. The script uses a surviving docking revision from
 the same snapshot date and reapplies the SDK's small font-rasterizer gamma patch
-until the SDK fork updates its pin.
+until the SDK fork updates its pin. It also applies BFBC2's reproducible
+codegen, dynamic-module, and guest-thread callback patches.
 
 Extract the supported image into the ignored `game` directory:
 
@@ -119,11 +128,33 @@ For Game bring-up testing, bypass the title screen and make `Default.xex` load
 `--skip_splash` is a test option for the supported XEX revision. It retains the
 original launcher and changes only its initial module path from Splash to Game.
 
+For the repeatable campaign-loading test, use:
+
+```powershell
+.\scripts\Start-GameplayTest.ps1
+```
+
+The launcher:
+
+- Refuses to overwrite an existing `game\XenonGameSettings.cfg`.
+- Creates a temporary override that disables menu loading, movies, and
+  cutscenes.
+- Enables `--skip_splash` and `--auto_start_campaign`.
+- Runs the emulated renderer at native scale with 30 FPS pacing and presenter
+  cadence logging.
+- Waits for the game process and removes only an unchanged override that it
+  created.
+
+Close the game normally to let the launcher complete. A pre-existing local
+override must be moved or removed by its owner before using the script.
+
 ## Bring-up order
 
-1. Continue Game initialization beyond the current launcher handoff.
-2. Reach the main game with the emulated Xenos renderer.
-3. Trace Frostbite render submission and asset formats against the emulated
+1. Resolve the remaining Game indirect-call targets in the stock
+   single-player loading path.
+2. Reach a rendered, controllable campaign frame with the emulated Xenos
+   renderer and verify real gameplay cadence at 30 FPS.
+3. Capture Frostbite render submission and asset state against the emulated
    reference.
 4. Implement native scene, material, texture, and post-processing paths through
    ReXGlue's D3D12/Vulkan native RHI.

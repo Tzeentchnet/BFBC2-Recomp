@@ -11,6 +11,7 @@ Related documents:
 - [File formats and Blender importer roadmap](./FileFormats.md)
 - [Networking](./Networking.md)
 - [Rendering](./Rendering.md)
+- [Xbox 360 recompilation project survey](./RecompProjects.md)
 
 ## Goals
 
@@ -136,7 +137,7 @@ code.
 | --- | --- | --- | ---: |
 | Default | `0x82000000-0x820D0000` | `0x82010000-0x8201B9FC` | 350 |
 | Splash | `0x82A00000-0x83150000` | `0x82DD0000-0x83061320` | 6,941 |
-| Game | `0x82A00000-0x83E00000` | `0x82B50000-0x835F9710` | 54,582 |
+| Game | `0x82A00000-0x83E00000` | `0x82B50000-0x835F9710` | 54,608 |
 
 The Splash code range includes both its normal `.text` section and the
 executable `BINK` section. Function-table sizing therefore spans every
@@ -161,8 +162,10 @@ Dynamic module registrations are recorded independently so their function
 slots and thunk pools can be removed without disturbing Default.
 
 Some guest behavior cannot be represented by a normal native call/return
-sequence. Splash's `setjmp` and `longjmp` addresses are configured explicitly
-so ReXGlue can lower them to host nonlocal-jump support.
+sequence. Splash's and Game's `setjmp` and `longjmp` addresses are configured
+explicitly so ReXGlue can lower them to host nonlocal-jump support. Game also
+seeds indirect-only adapter and callback entries that have no discoverable
+direct call path.
 
 ## Test-only direct Game path
 
@@ -174,6 +177,29 @@ This preserves the launcher ABI and module-loading path while avoiding the
 interactive title screen during Game bring-up. If the expected launcher bytes
 do not match, the runtime fails explicitly rather than applying an unsafe
 patch.
+
+`--auto_start_campaign` adds a second explicit test step after Game initializes:
+
+1. Wait for Game's function table and frontend singleton.
+2. Register exact temporary implementations for confirmed function-discovery
+   seeds that have not yet been regenerated.
+3. Queue the stock `newSP` routine at guest address `0x82DCBA60`.
+4. Execute it on the main guest thread at a kernel safe point.
+
+The stock routine reads the configured `Client.Level`, constructs the normal
+type-3 frontend request, starts the local server path, and initiates campaign
+loading. It is not a host-side replacement for Frostbite's loading logic.
+
+The monitor and its shutdown behavior live in
+`src/bfbc2_gameplay_test.cpp`, separate from the host entrypoint. ReXGlue's
+guest-thread callback queue is distinct from Xbox user APCs: it executes host
+work at a guest kernel boundary without changing the alertable-wait rules for
+normal guest APC delivery.
+
+`scripts/Start-GameplayTest.ps1` owns the matching test environment. It creates
+the three-line menu/movie/cutscene override atomically, refuses to overwrite an
+existing file, waits for the launched process, and removes the override only if
+its bytes remain unchanged.
 
 ## Host subsystems
 
@@ -221,7 +247,7 @@ performed under the lock.
 | --- | --- |
 | Module topology | `bfbc2_recomp_manifest.toml` |
 | Manual branch/nonlocal-jump targets | `config/*.toml` |
-| App-specific launch behavior | `src/` |
+| App-specific launch and deterministic test behavior | `src/` and `scripts/` |
 | Reusable runtime behavior | `third_party/rexglue-sdk/` plus reproducible patches |
 | Generated guest code | `generated/` |
 | User-owned game data | ignored `game/` directory |
@@ -239,13 +265,21 @@ Verified:
 - The title screen renders through the emulated graphics path.
 - Start input reaches the launcher handoff.
 - Splash unregisters cleanly.
-- Game maps at the reused base and registers 54,582 functions.
+- Game maps at the reused base and registers 54,608 functions.
 - `--skip_splash` reaches the same Game initialization path directly.
+- Direct Game startup passes the early Lua/CRT bootstrap and initializes the
+  GPU interrupt callback.
+- `--auto_start_campaign` executes the stock single-player request on the main
+  guest thread.
+- Frostbite creates `ServerLoad`, read-ahead I/O, and read-ahead decompression
+  workers, proving that real campaign loading begins.
 
 Not yet complete:
 
-- Game exits during early initialization.
-- Main-menu and gameplay execution have not been reached.
+- Campaign loading currently reaches an unregistered indirect target at
+  `0x831887F8`.
+- No rendered, controllable gameplay frame has been verified.
+- Actual gameplay cadence at 30 FPS has not been measured.
 - No BFBC2 native scene renderer is registered.
 - Network service, matchmaking, and online identity behavior are not
   implemented.
@@ -254,6 +288,7 @@ Not yet complete:
 ## Design rules
 
 - Preserve the original module lifecycle unless a test option is explicit.
+- Keep deterministic test automation separate from normal startup behavior.
 - Do not disable overlap or validation checks globally.
 - Treat emulated output as the rendering oracle until native parity is
   measured.

@@ -11,6 +11,7 @@ Related documents:
 - [Architecture](./Architecture.md)
 - [File formats](./FileFormats.md)
 - [Networking](./Networking.md)
+- [Xbox 360 recompilation project survey](./RecompProjects.md)
 
 ## Current path
 
@@ -40,6 +41,11 @@ ReXGlue Xenos command processor
 The title screen is verified through this path. No call to
 `SetNativeGuestOutputRenderer` exists in project-owned `src/` code, so a
 BFBC2-native scene renderer is not yet registered.
+
+The deterministic campaign test now starts Frostbite's stock single-player
+loading path, but no rendered gameplay frame has been reached. Title videos,
+loading activity, and a responsive process are not gameplay performance
+evidence.
 
 The `gpu_backend` setting accepts `auto`, `d3d12`, or `vulkan`. On Windows,
 `auto` prefers D3D12 and falls back to another compiled backend if setup fails.
@@ -105,6 +111,51 @@ Important contracts:
   only.
 - `nrhi::Cmd` is valid only during the native render callback.
 - Resource destruction is deferred against the submission timeline.
+
+## Skate 3 reference architecture
+
+BFBC2 pins the exact ReXGlue SDK revision used by the surveyed Skate 3 Recomp
+source. The reusable native-output callback, RHI, D3D12 shader-bytecode cache,
+Vulkan support, presenter cadence diagnostics, and emulated-pass suppression
+infrastructure are already available.
+
+Skate's project-owned renderer is a title-specific capture and reconstruction
+layer:
+
+```text
+Guest engine hooks
+        |
+        v
+Per-frame submission and constant capture
+        |
+        v
+Host scene snapshot at guest Swap
+        |
+        v
+NativeGuestOutputRenderer callback
+        |
+        v
+ReXGlue nrhi and guest-output texture
+```
+
+Important lessons adopted for BFBC2:
+
+- Reach stable emulated gameplay before native renderer work.
+- Build bounded capture and A/B comparison tools first.
+- Separate guest-thread scene capture from render-thread GPU submission.
+- Return `false` for every unsupported or incomplete frame.
+- Implement D3D12 first, then move shared rendering through `nrhi` to Vulkan.
+- Port verified material families rather than attempting a universal Xenos
+  shader translator.
+- Compile/cache HLSL on D3D12 and use offline SPIR-V on Vulkan.
+- Suppress emulated passes only after their side effects are understood.
+- Measure guest frame production separately from host presentation.
+
+The surveyed Skate implementation contains tens of thousands of lines of
+game-specific mesh, entity, palette, material, UI, video, and editor handling.
+Those parts do not transfer to Frostbite. See
+[RecompProjects](./RecompProjects.md) for the full survey and adaptation
+boundary.
 
 ## Intended BFBC2 renderer shape
 
@@ -261,10 +312,12 @@ Do not bury axis swaps in individual resource decoders.
 
 ### Phase 0: instrumentation
 
-- Reach stable Game frames through emulation.
+- Reach a rendered, controllable campaign frame through emulation using the
+  deterministic gameplay-test launcher.
 - Capture frame boundaries, cameras, render targets, and draw counts.
 - Add deterministic scene/frame identifiers.
 - Establish reference screenshots and GPU captures.
+- Record guest gameplay-swap cadence separately from presenter cadence.
 
 ### Phase 1: content cache
 
@@ -371,5 +424,6 @@ Before calling the renderer "native":
 - Menus and unsupported frames fall back correctly.
 - Emulated rendering can be re-enabled live for comparison.
 
-The current title-screen milestone does not meet these criteria; it is rendered
-by the emulated Xenos path.
+The current direct-campaign milestone does not meet these criteria. Campaign
+loading starts, but a rendered gameplay frame has not been reached and all
+verified output still uses the emulated Xenos path.
