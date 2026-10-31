@@ -41,4 +41,10 @@ void Bfbc2RecompApp::OnPostLoadXexImage() {
   REXLOG_INFO("--skip_splash enabled: Default.xex will load Game.xex directly");
 }
 
+void Bfbc2RecompApp::OnPostLaunchModule(rex::system::XThread *thread) {
+  gameplay_test_.Start(runtime(), thread);
+}
+
+void Bfbc2RecompApp::OnShutdown() { gameplay_test_.Shutdown(); }
+
 REX_DEFINE_APP(bfbc2_recomp, Bfbc2RecompApp::Create)

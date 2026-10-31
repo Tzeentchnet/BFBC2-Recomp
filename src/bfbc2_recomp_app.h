@@ -4,6 +4,8 @@
 
 #include <rex/rex_app.h>
 
+#include "bfbc2_gameplay_test.h"
+
 class Bfbc2RecompApp : public rex::ReXApp {
 public:
   using rex::ReXApp::ReXApp;
@@ -19,4 +21,9 @@ public:
   }
 
   void OnPostLoadXexImage() override;
+  void OnPostLaunchModule(rex::system::XThread *thread) override;
+  void OnShutdown() override;
+
+private:
+  bfbc2::GameplayTest gameplay_test_;
 };

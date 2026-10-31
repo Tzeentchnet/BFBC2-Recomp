@@ -16,6 +16,7 @@ endif()
 include(generated/rexglue.cmake)
 
 set(BFBC2_RECOMP_SOURCES
+    src/bfbc2_gameplay_test.cpp
     src/main.cpp
 )
 

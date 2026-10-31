@@ -17,6 +17,7 @@ $SdkMigrationPatch = Join-Path $RepoRoot "patches\rexglue-migration-scan-exclusi
 $SdkOverlappingModulesPatch = Join-Path $RepoRoot "patches\rexglue-overlapping-module-codegen.patch"
 $SdkConditionalCtrPatch = Join-Path $RepoRoot "patches\rexglue-conditional-ctr-and-code-sections.patch"
 $SdkDynamicModuleUnloadPatch = Join-Path $RepoRoot "patches\rexglue-dynamic-module-unload.patch"
+$SdkGuestThreadCallbackPatch = Join-Path $RepoRoot "patches\rexglue-guest-thread-callback.patch"
 
 function Invoke-Git {
     param([string[]]$Arguments)
@@ -27,6 +28,32 @@ function Invoke-Git {
     }
 }
 
+function Test-GitPatch {
+    param(
+        [string]$Repository,
+        [string]$PatchPath,
+        [switch]$Reverse
+    )
+
+    $arguments = @(
+        "-C", $Repository,
+        "apply", "--ignore-space-change", "--check"
+    )
+    if ($Reverse) {
+        $arguments += "--reverse"
+    }
+    $arguments += $PatchPath
+
+    $previousErrorActionPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "SilentlyContinue"
+        & git @arguments 2>$null
+        return $LASTEXITCODE -eq 0
+    } finally {
+        $ErrorActionPreference = $previousErrorActionPreference
+    }
+}
+
 function Apply-GitPatch {
     param(
         [string]$Repository,
@@ -34,14 +61,12 @@ function Apply-GitPatch {
         [string]$Description
     )
 
-    & git -C $Repository apply --ignore-space-change --check $PatchPath 2>$null
-    if ($LASTEXITCODE -eq 0) {
+    if (Test-GitPatch -Repository $Repository -PatchPath $PatchPath) {
         Invoke-Git @("-C", $Repository, "apply", "--ignore-space-change", $PatchPath)
         return
     }
 
-    & git -C $Repository apply --ignore-space-change --reverse --check $PatchPath 2>$null
-    if ($LASTEXITCODE -ne 0) {
+    if (-not (Test-GitPatch -Repository $Repository -PatchPath $PatchPath -Reverse)) {
         throw "$Description patch does not apply cleanly."
     }
 }
@@ -71,6 +96,11 @@ Apply-GitPatch `
     -Repository $SdkPath `
     -PatchPath $SdkDynamicModuleUnloadPatch `
     -Description "ReXGlue dynamic module unload"
+
+Apply-GitPatch `
+    -Repository $SdkPath `
+    -PatchPath $SdkGuestThreadCallbackPatch `
+    -Description "ReXGlue guest-thread callback"
 
 $moduleLines = & git -C $SdkPath config -f .gitmodules --get-regexp "^submodule\..*\.path$"
 if ($LASTEXITCODE -ne 0) {
