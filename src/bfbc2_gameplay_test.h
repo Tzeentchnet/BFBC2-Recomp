@@ -28,6 +28,7 @@ private:
   std::condition_variable monitor_condition_;
   std::mutex monitor_mutex_;
   std::thread monitor_thread_;
+  std::thread sampler_thread_;
 };
 
 } // namespace bfbc2

@@ -220,6 +220,40 @@ soon as he has no pre-scripted location to move to next). So scripted
   behaviour with `--d3d12_present_frame_limiter=false`; (d) try the cfg order
   settings (`Order.*` from `OrderSettings`) and `Server.JobEnable false`.
 
+### Guest sampler (`--guest_sampler=true`, `--guest_sampler_window_seconds=10`)
+
+Built in `src/bfbc2_gameplay_test.cpp`: a host thread samples every guest
+thread's PPC stack (`ctx.lr` + 6 saved return addresses via the r1 back-chain) every
+50 ms and logs, per window, `[Sampler] top n= thread= lr= c0= c1=` (top 30) and an
+`[Sampler] inclusive addr:count ...` line (top 40). All guest reads go through
+`ReadProcessMemory` because the first version crashed (access violation) reading
+not-yet-committed stack pages. LLDB attach is no longer needed (it killed the game once on detach).
+Report script (not committed): maps addresses to the nearest registered
+`sub_xxxxxxxx` using `generated/game/bfbc2_recomp_init.cpp`.
+
+**Result, run `out/runs/sampler2.log`** (follow vs stall, repeated with the player
+moving in both states so player movement is not the difference):
+- Present only when stalled: `sub_83401E88` (called from `sub_833F9BD8`),
+  ~100-117 samples per 10 s window, continuous. While following it is absent or sporadic.
+- Collapses when stalled: `sub_833E1BF8` (called from `sub_833E26E0` <-
+  `sub_833E2AB8`), running on worker threads 6/8/9/10/11 at ~80 samples per window
+  while following, ~8 or 0 when stalled. `sub_832A4F58` (<- `sub_832AC008`) and
+  `sub_833FD0D8` show the same drop.
+- Generated code: all of these are vector/float heavy (VMX `lvx128`/`stvx128`,
+  `dcbt` prefetch, `fcfid`/`fdivs`, halfword grids), i.e. terrain/heightmap or
+  mask/resample work, **not obviously AI**. `sub_83401E88` is a ~1000-line function
+  that looks like a terrain-grid resample/bilinear step; `PathfindingSettings` has
+  `PathfindingTerrainData`, so nav may depend on terrain data that fails to finish.
+- Interpretation (unproven): when the squad member stops, something that normally
+  completes (terrain/mask generation) is retried continuously, and the worker job
+  `sub_833E1BF8` stops being scheduled. Could be the cause or a symptom.
+- Next: log full 7-frame stacks for the top samples (find the thread entry and
+  name thread 19); read `sub_833F9BD8`/`sub_83401E88` for loop conditions and
+  inputs; try `VisualTerrain.*`/Undergrowth settings in the cfg to see whether the
+  stall changes; compare vector-instruction semantics used in `sub_83401E88`
+  (e.g. `vrefp`, `vctsxs`, `vpkd3d`, `vmaddfp`, rounding/NaN) with the SDK's
+  `simde` implementations.
+
 ### Lessons from the second codegen
 - First codegen with 76 seeds took about 20 minutes (not 62). One seed,
   `0x83001388`, was a jump-table target inside the function at `0x830012D8` and
