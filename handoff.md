@@ -275,6 +275,31 @@ signature may be a symptom. Next: extend the sampler to log full 7-frame stacks
 and thread names for the top entries, replay to the stall, and read the
 parents of `sub_833F9BD8` to see which subsystem runs it.
 
+### AI path data is Kynapse (Kynogon HPD); sector-load mapping
+
+`game/Output/Xenon/AI/Levels/SP_01/Infantry/PathData.hpd` (10,473,228 bytes) starts
+with the magic `Kynogon HPD` (Kynapse AI middleware, little-endian fields, 126
+sectors). Layout (verified: `base + last.offset + last.size == file size`):
+- Sector table at `0x9C`, stride `0x30`: `id` (0x101..0xD0B), 6 floats bounding box,
+  `size`, `offset` (u32 LE, offset relative to a data blob), then two constants.
+- Data blob base = `file_size - sum(sizes)` = 6204.
+- `[PathData] read pos=` (added to `xboxkrnl_io.cpp`) logs the real file position, so
+  reads can be mapped to sectors (reads are 512-byte aligned and cover 3-4 sectors).
+
+Run `out/runs/hpd1.log` (stalled ~00:53:30): only **20 of 126 sectors** had been read
+(indices 18-21, 25-29, 35-37, 45-48, 56-59), all reads `status=0`, and the last read
+was 00:52:13, i.e. no new sector request around the stall. So sector streaming works
+mechanically; whether the NPC's current position needs an unloaded sector is
+unknown because player/NPC world coordinates are not available. The same read
+sequence repeats across runs (deterministic).
+- User finding: after the scripted climb and cutscene the squad still does **not**
+  follow or move on their own; they only execute scripted movement.
+- Cheap cfg experiments to try next (each needs a restart and ~6 min to reach the
+  stall): `Pathfinding.UseLocalPathfinding` (try both true and false),
+  `Pathfinding.SubgraphsToLoad` (raise it), `Server.JobEnable false`.
+- Better data: log guest memory for the player/NPC positions, or find the Kynapse
+  "query path" entry points and trace their return codes.
+
 ### Lessons from the second codegen
 - First codegen with 76 seeds took about 20 minutes (not 62). One seed,
   `0x83001388`, was a jump-table target inside the function at `0x830012D8` and
