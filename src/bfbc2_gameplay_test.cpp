@@ -41,6 +41,8 @@ REXCVAR_DEFINE_INT32(guest_sampler_window_seconds, 10, "BFBC2/Debug",
 REXCVAR_DEFINE_INT32(auto_start_campaign_hold_ms, 0, "BFBC2/Debug",
                      "Debug hold on the guest main thread before starting the campaign")
     .range(0, 60000);
+REXCVAR_DEFINE_BOOL(friendly_order_trace, false, "BFBC2/Debug",
+                    "Trace friendly squad order selection and movement execution");
 
 namespace bfbc2 {
 namespace {
@@ -48,6 +50,447 @@ namespace {
 constexpr uint32_t kGameUiSingletonAddress = 0x83CA2298;
 constexpr uint32_t kCampaignLevelStringAddress = 0x82A1D66C;
 constexpr char kDefaultCampaignLevel[] = "Levels/SP_01";
+constexpr uint32_t kFriendlyOrderUpdate192Address = 0x832278D0;
+constexpr uint32_t kFriendlyOrderUpdate168Address = 0x8322A000;
+constexpr uint32_t kFollowPlayerExecutorAddress = 0x832089D0;
+constexpr uint32_t kMovementOrderExecutorAddress = 0x83208730;
+constexpr uint32_t kMoveInFormationCreatorAddress = 0x83229B08;
+constexpr uint32_t kSquadBehaviourMemberUpdateAddress = 0x832172B8;
+constexpr uint32_t kOrderRandomWalkVtable = 0x82A8740C;
+constexpr uint32_t kOrderPatrolVtable = 0x82A87438;
+constexpr uint32_t kOrderMoveToVtable = 0x82A87464;
+constexpr uint32_t kMoveInFormationVtable = 0x82A88C24;
+
+PPCFunc* g_friendly_order_update_192 = nullptr;
+PPCFunc* g_friendly_order_update_168 = nullptr;
+PPCFunc* g_follow_player_executor = nullptr;
+PPCFunc* g_movement_order_executor = nullptr;
+PPCFunc* g_move_in_formation_creator = nullptr;
+PPCFunc* g_squad_behaviour_member_update = nullptr;
+std::mutex g_friendly_order_trace_mutex;
+std::map<uint64_t, uint32_t> g_friendly_order_manager_counts;
+std::map<uint32_t, uint32_t> g_friendly_order_modes;
+
+struct FollowPlayerExecutorTrace {
+  uint64_t calls = 0;
+  uint32_t receiver = 0;
+  uint32_t target = 0;
+  uint8_t owner_flag = 0;
+};
+
+std::map<uint32_t, FollowPlayerExecutorTrace> g_follow_player_executors;
+
+struct MovementOrderExecutorTrace {
+  uint64_t calls = 0;
+  uint32_t receiver = 0;
+  uint32_t execution_context = 0;
+  std::array<uint32_t, 3> destination{};
+};
+
+std::map<uint32_t, MovementOrderExecutorTrace> g_movement_order_executors;
+uint64_t g_move_in_formation_creator_calls = 0;
+
+struct MoveInFormationUpdateTrace {
+  uint64_t calls = 0;
+  uint32_t members = 0;
+};
+
+std::map<uint32_t, MoveInFormationUpdateTrace>
+    g_move_in_formation_updates;
+
+const char* MovementOrderName(uint32_t vtable) {
+  switch (vtable) {
+    case kOrderRandomWalkVtable:
+      return "OrderRandomWalk";
+    case kOrderPatrolVtable:
+      return "OrderPatrol";
+    case kOrderMoveToVtable:
+      return "OrderMoveTo";
+    default:
+      return "UnknownMovementOrder";
+  }
+}
+
+void TraceFriendlyOrderManager(PPCContext& ctx, uint8_t* base, PPCFunc* original,
+                               uint32_t function_address, uint32_t mode_array_offset) {
+  const uint32_t manager = ctx.r3.u32;
+  original(ctx, base);
+
+  const uint32_t begin = REX_LOAD_U32(manager + 12);
+  const uint32_t end = REX_LOAD_U32(manager + 16);
+  const uint32_t mode_array = REX_LOAD_U32(manager + mode_array_offset);
+  if (end < begin || ((end - begin) & 3) != 0 || end - begin > 4096) {
+    REXLOG_ERROR(
+        "[FriendlyOrder] invalid member array function=0x{:08X} manager=0x{:08X} "
+        "begin=0x{:08X} end=0x{:08X}",
+        function_address, manager, begin, end);
+    return;
+  }
+
+  const uint32_t count = (end - begin) / 4;
+  {
+    std::lock_guard lock(g_friendly_order_trace_mutex);
+    const uint64_t key = (static_cast<uint64_t>(function_address) << 32) | manager;
+    const auto [it, inserted] = g_friendly_order_manager_counts.emplace(key, count);
+    if (inserted || it->second != count) {
+      REXLOG_INFO(
+          "[FriendlyOrder] manager function=0x{:08X} object=0x{:08X} members={} "
+          "mode_array=0x{:08X}",
+          function_address, manager, count, mode_array);
+      it->second = count;
+    }
+  }
+
+  if (count != 0 && mode_array == 0) {
+    REXLOG_ERROR(
+        "[FriendlyOrder] null mode array function=0x{:08X} manager=0x{:08X} members={}",
+        function_address, manager, count);
+    return;
+  }
+
+  for (uint32_t entry = begin; entry != end; entry += 4) {
+    const uint32_t member = REX_LOAD_U32(entry);
+    if (member == 0) {
+      REXLOG_ERROR(
+          "[FriendlyOrder] null member function=0x{:08X} manager=0x{:08X} entry=0x{:08X}",
+          function_address, manager, entry);
+      continue;
+    }
+
+    const uint32_t slot = REX_LOAD_U32(member + 20);
+    if (slot > 4096 || mode_array > UINT32_MAX - slot * 16) {
+      REXLOG_ERROR(
+          "[FriendlyOrder] invalid slot function=0x{:08X} manager=0x{:08X} "
+          "member=0x{:08X} slot={}",
+          function_address, manager, member, slot);
+      continue;
+    }
+
+    const uint32_t state = mode_array + slot * 16;
+    const uint32_t mode = REX_LOAD_U32(state + 8);
+    const uint32_t source = REX_LOAD_U32(state);
+    const uint32_t resolver_object = source ? REX_LOAD_U32(source + 8) : 0;
+    const uint32_t resolver_vtable =
+        resolver_object ? REX_LOAD_U32(resolver_object) : 0;
+    const uint32_t eligibility_function =
+        resolver_vtable ? REX_LOAD_U32(resolver_vtable + 0x1C) : 0;
+    const uint32_t target_function =
+        resolver_vtable ? REX_LOAD_U32(resolver_vtable + 0x20) : 0;
+    const uint32_t linked_target =
+        resolver_object ? REX_LOAD_U32(resolver_object + 0x20) : 0;
+    const uint32_t linked_target_vtable =
+        linked_target ? REX_LOAD_U32(linked_target) : 0;
+    const uint32_t linked_target_type_function =
+        linked_target_vtable ? REX_LOAD_U32(linked_target_vtable + 8) : 0;
+    std::lock_guard lock(g_friendly_order_trace_mutex);
+    const auto [it, inserted] = g_friendly_order_modes.emplace(state, mode);
+    if (inserted || it->second != mode) {
+      const uint32_t previous = inserted ? 0 : it->second;
+      REXLOG_INFO(
+          "[FriendlyOrder] state=0x{:08X} member=0x{:08X} slot={} mode={}->{} "
+          "follow_player={} follow_leader_into_vehicle={} source=0x{:08X} "
+          "resolver=0x{:08X} vtable=0x{:08X} eligibility=0x{:08X} "
+          "target_getter=0x{:08X} linked_target=0x{:08X} "
+          "linked_target_vtable=0x{:08X} linked_target_type=0x{:08X}",
+          state, member, slot, previous, mode, mode != 1, mode == 3,
+          source, resolver_object, resolver_vtable, eligibility_function,
+          target_function, linked_target, linked_target_vtable,
+          linked_target_type_function);
+      it->second = mode;
+    }
+    if (mode < 1 || mode > 3) {
+      REXLOG_ERROR(
+          "[FriendlyOrder] unexpected mode function=0x{:08X} manager=0x{:08X} "
+          "state=0x{:08X} mode={}",
+          function_address, manager, state, mode);
+    }
+  }
+}
+
+void TraceFriendlyOrderUpdate192(PPCContext& ctx, uint8_t* base) {
+  TraceFriendlyOrderManager(ctx, base, g_friendly_order_update_192,
+                            kFriendlyOrderUpdate192Address, 192);
+}
+
+void TraceFriendlyOrderUpdate168(PPCContext& ctx, uint8_t* base) {
+  TraceFriendlyOrderManager(ctx, base, g_friendly_order_update_168,
+                            kFriendlyOrderUpdate168Address, 168);
+}
+
+void TraceMovementOrderExecutor(PPCContext& ctx, uint8_t* base) {
+  const uint32_t order = ctx.r3.u32;
+  const uint32_t receiver = ctx.r4.u32;
+  const uint32_t execution_context = ctx.r5.u32;
+  const uint32_t vtable = REX_LOAD_U32(order);
+  const uint32_t behaviour = REX_LOAD_U32(order + 12);
+  const uint32_t owner = REX_LOAD_U32(order + 24);
+  const std::array<uint32_t, 3> destination = {
+      REX_LOAD_U32(order + 48),
+      REX_LOAD_U32(order + 52),
+      REX_LOAD_U32(order + 56),
+  };
+
+  g_movement_order_executor(ctx, base);
+  const uint32_t result = ctx.r3.u32;
+
+  uint64_t calls = 0;
+  bool should_log = false;
+  {
+    std::lock_guard lock(g_friendly_order_trace_mutex);
+    auto [it, inserted] = g_movement_order_executors.try_emplace(order);
+    MovementOrderExecutorTrace& trace = it->second;
+    ++trace.calls;
+    calls = trace.calls;
+    should_log =
+        inserted || trace.receiver != receiver ||
+        trace.execution_context != execution_context ||
+        trace.destination != destination || calls % 300 == 0;
+    trace.receiver = receiver;
+    trace.execution_context = execution_context;
+    trace.destination = destination;
+  }
+
+  if (should_log) {
+    REXLOG_INFO(
+        "[FriendlyOrder] movement executor type={} vtable=0x{:08X} "
+        "order=0x{:08X} calls={} receiver=0x{:08X} context=0x{:08X} "
+        "behaviour=0x{:08X} owner=0x{:08X} "
+        "destination_bits=({:08X},{:08X},{:08X}) result=0x{:08X}",
+        MovementOrderName(vtable), vtable, order, calls, receiver,
+        execution_context, behaviour, owner, destination[0], destination[1],
+        destination[2], result);
+  }
+}
+
+void TraceMoveInFormationCreator(PPCContext& ctx, uint8_t* base) {
+  g_move_in_formation_creator(ctx, base);
+  const uint32_t behaviour = ctx.r3.u32;
+  const uint32_t vtable = behaviour ? REX_LOAD_U32(behaviour) : 0;
+
+  uint64_t calls = 0;
+  {
+    std::lock_guard lock(g_friendly_order_trace_mutex);
+    calls = ++g_move_in_formation_creator_calls;
+  }
+  REXLOG_INFO(
+      "[FriendlyOrder] SquadBehaviourMoveInFormation creator calls={} "
+      "behaviour=0x{:08X} vtable=0x{:08X}",
+      calls, behaviour, vtable);
+}
+
+void TraceSquadBehaviourMemberUpdate(PPCContext& ctx, uint8_t* base) {
+  const uint32_t behaviour = ctx.r3.u32;
+  const uint32_t vtable = REX_LOAD_U32(behaviour);
+  if (vtable != kMoveInFormationVtable) {
+    g_squad_behaviour_member_update(ctx, base);
+    return;
+  }
+
+  const uint32_t begin = REX_LOAD_U32(behaviour + 12);
+  const uint32_t end = REX_LOAD_U32(behaviour + 16);
+  const bool valid_members =
+      end >= begin && ((end - begin) & 3) == 0 && end - begin <= 4096;
+  const uint32_t members = valid_members ? (end - begin) / 4 : 0;
+
+  g_squad_behaviour_member_update(ctx, base);
+
+  uint64_t calls = 0;
+  bool should_log = false;
+  {
+    std::lock_guard lock(g_friendly_order_trace_mutex);
+    auto [it, inserted] = g_move_in_formation_updates.try_emplace(behaviour);
+    MoveInFormationUpdateTrace& trace = it->second;
+    ++trace.calls;
+    calls = trace.calls;
+    should_log = inserted || trace.members != members || calls % 300 == 0;
+    trace.members = members;
+  }
+
+  if (!valid_members) {
+    REXLOG_ERROR(
+        "[FriendlyOrder] invalid MoveInFormation member array "
+        "behaviour=0x{:08X} begin=0x{:08X} end=0x{:08X}",
+        behaviour, begin, end);
+  } else if (should_log) {
+    REXLOG_INFO(
+        "[FriendlyOrder] MoveInFormation member update behaviour=0x{:08X} "
+        "calls={} members={}",
+        behaviour, calls, members);
+  }
+}
+
+void TraceFollowPlayerExecutor(PPCContext& ctx, uint8_t* base) {
+  const uint32_t order = ctx.r3.u32;
+  const uint32_t receiver = ctx.r4.u32;
+  const uint32_t execution_context = ctx.r5.u32;
+  const uint32_t behaviour = REX_LOAD_U32(order + 12);
+  const uint32_t owner = REX_LOAD_U32(order + 24);
+  const uint32_t target = REX_LOAD_U32(order + 48);
+  const uint8_t owner_flag = owner ? REX_LOAD_U8(owner + 259) : 0;
+
+  g_follow_player_executor(ctx, base);
+  const uint32_t result = ctx.r3.u32;
+
+  uint64_t calls = 0;
+  bool should_log = false;
+  {
+    std::lock_guard lock(g_friendly_order_trace_mutex);
+    auto [it, inserted] = g_follow_player_executors.try_emplace(order);
+    FollowPlayerExecutorTrace& trace = it->second;
+    ++trace.calls;
+    calls = trace.calls;
+    should_log = inserted || trace.receiver != receiver || trace.target != target ||
+                 trace.owner_flag != owner_flag || calls % 300 == 0;
+    trace.receiver = receiver;
+    trace.target = target;
+    trace.owner_flag = owner_flag;
+  }
+
+  if (should_log) {
+    REXLOG_INFO(
+        "[FriendlyOrder] FollowPlayer executor order=0x{:08X} calls={} "
+        "receiver=0x{:08X} context=0x{:08X} behaviour=0x{:08X} "
+        "owner=0x{:08X} owner_flag={} target=0x{:08X} result=0x{:08X}",
+        order, calls, receiver, execution_context, behaviour, owner, owner_flag, target,
+        result);
+  }
+}
+
+bool InstallFriendlyOrderTrace(rex::runtime::FunctionDispatcher* dispatcher) {
+  if (g_friendly_order_update_192 && g_friendly_order_update_168 &&
+      g_follow_player_executor && g_movement_order_executor &&
+      g_move_in_formation_creator && g_squad_behaviour_member_update) {
+    return true;
+  }
+
+  PPCFunc* update_192 = dispatcher->GetFunction(kFriendlyOrderUpdate192Address);
+  PPCFunc* update_168 = dispatcher->GetFunction(kFriendlyOrderUpdate168Address);
+  PPCFunc* follow_player_executor =
+      dispatcher->GetFunction(kFollowPlayerExecutorAddress);
+  PPCFunc* movement_order_executor =
+      dispatcher->GetFunction(kMovementOrderExecutorAddress);
+  PPCFunc* move_in_formation_creator =
+      dispatcher->GetFunction(kMoveInFormationCreatorAddress);
+  PPCFunc* squad_behaviour_member_update =
+      dispatcher->GetFunction(kSquadBehaviourMemberUpdateAddress);
+  if (!update_192 || !update_168 || !follow_player_executor ||
+      !movement_order_executor || !move_in_formation_creator ||
+      !squad_behaviour_member_update) {
+    return false;
+  }
+
+  g_friendly_order_update_192 = update_192;
+  g_friendly_order_update_168 = update_168;
+  g_follow_player_executor = follow_player_executor;
+  g_movement_order_executor = movement_order_executor;
+  g_move_in_formation_creator = move_in_formation_creator;
+  g_squad_behaviour_member_update = squad_behaviour_member_update;
+  if (!dispatcher->SetFunction(kFriendlyOrderUpdate192Address,
+                               &TraceFriendlyOrderUpdate192)) {
+    g_friendly_order_update_192 = nullptr;
+    g_friendly_order_update_168 = nullptr;
+    g_follow_player_executor = nullptr;
+    g_movement_order_executor = nullptr;
+    g_move_in_formation_creator = nullptr;
+    g_squad_behaviour_member_update = nullptr;
+    return false;
+  }
+  if (!dispatcher->SetFunction(kFriendlyOrderUpdate168Address,
+                               &TraceFriendlyOrderUpdate168)) {
+    dispatcher->SetFunction(kFriendlyOrderUpdate192Address, update_192);
+    g_friendly_order_update_192 = nullptr;
+    g_friendly_order_update_168 = nullptr;
+    g_follow_player_executor = nullptr;
+    g_movement_order_executor = nullptr;
+    g_move_in_formation_creator = nullptr;
+    g_squad_behaviour_member_update = nullptr;
+    return false;
+  }
+  if (!dispatcher->SetFunction(kFollowPlayerExecutorAddress,
+                               &TraceFollowPlayerExecutor)) {
+    dispatcher->SetFunction(kFriendlyOrderUpdate168Address, update_168);
+    dispatcher->SetFunction(kFriendlyOrderUpdate192Address, update_192);
+    g_friendly_order_update_192 = nullptr;
+    g_friendly_order_update_168 = nullptr;
+    g_follow_player_executor = nullptr;
+    g_movement_order_executor = nullptr;
+    g_move_in_formation_creator = nullptr;
+    g_squad_behaviour_member_update = nullptr;
+    return false;
+  }
+  if (!dispatcher->SetFunction(kMovementOrderExecutorAddress,
+                               &TraceMovementOrderExecutor)) {
+    dispatcher->SetFunction(kFollowPlayerExecutorAddress,
+                            follow_player_executor);
+    dispatcher->SetFunction(kFriendlyOrderUpdate168Address, update_168);
+    dispatcher->SetFunction(kFriendlyOrderUpdate192Address, update_192);
+    g_friendly_order_update_192 = nullptr;
+    g_friendly_order_update_168 = nullptr;
+    g_follow_player_executor = nullptr;
+    g_movement_order_executor = nullptr;
+    g_move_in_formation_creator = nullptr;
+    g_squad_behaviour_member_update = nullptr;
+    return false;
+  }
+  if (!dispatcher->SetFunction(kMoveInFormationCreatorAddress,
+                               &TraceMoveInFormationCreator)) {
+    dispatcher->SetFunction(kMovementOrderExecutorAddress,
+                            movement_order_executor);
+    dispatcher->SetFunction(kFollowPlayerExecutorAddress,
+                            follow_player_executor);
+    dispatcher->SetFunction(kFriendlyOrderUpdate168Address, update_168);
+    dispatcher->SetFunction(kFriendlyOrderUpdate192Address, update_192);
+    g_friendly_order_update_192 = nullptr;
+    g_friendly_order_update_168 = nullptr;
+    g_follow_player_executor = nullptr;
+    g_movement_order_executor = nullptr;
+    g_move_in_formation_creator = nullptr;
+    g_squad_behaviour_member_update = nullptr;
+    return false;
+  }
+  if (!dispatcher->SetFunction(kSquadBehaviourMemberUpdateAddress,
+                               &TraceSquadBehaviourMemberUpdate)) {
+    dispatcher->SetFunction(kMoveInFormationCreatorAddress,
+                            move_in_formation_creator);
+    dispatcher->SetFunction(kMovementOrderExecutorAddress,
+                            movement_order_executor);
+    dispatcher->SetFunction(kFollowPlayerExecutorAddress,
+                            follow_player_executor);
+    dispatcher->SetFunction(kFriendlyOrderUpdate168Address, update_168);
+    dispatcher->SetFunction(kFriendlyOrderUpdate192Address, update_192);
+    g_friendly_order_update_192 = nullptr;
+    g_friendly_order_update_168 = nullptr;
+    g_follow_player_executor = nullptr;
+    g_movement_order_executor = nullptr;
+    g_move_in_formation_creator = nullptr;
+    g_squad_behaviour_member_update = nullptr;
+    return false;
+  }
+
+  REXLOG_INFO(
+      "[FriendlyOrder] tracing 0x{:08X} (mode array +192) and 0x{:08X} "
+      "(mode array +168); mode 1 omits FollowPlayerOrder, mode 2 enables it, "
+      "and mode 3 also enables FollowLeaderIntoVehicle",
+      kFriendlyOrderUpdate192Address, kFriendlyOrderUpdate168Address);
+  REXLOG_INFO(
+      "[FriendlyOrder] tracing OrderFollowPlayer executor 0x{:08X}; its target "
+      "at order +48 must be non-null before it dispatches movement",
+      kFollowPlayerExecutorAddress);
+  REXLOG_INFO(
+      "[FriendlyOrder] tracing OrderRandomWalk/OrderPatrol/OrderMoveTo "
+      "executor 0x{:08X}",
+      kMovementOrderExecutorAddress);
+  REXLOG_INFO(
+      "[FriendlyOrder] tracing SquadBehaviourMoveInFormation creator "
+      "0x{:08X}",
+      kMoveInFormationCreatorAddress);
+  REXLOG_INFO(
+      "[FriendlyOrder] tracing MoveInFormation member update 0x{:08X}",
+      kSquadBehaviourMemberUpdateAddress);
+  REXLOG_INFO("[FriendlyOrder] effective mnk_mode={}",
+              rex::cvar::Query<bool>("mnk_mode"));
+  return true;
+}
 
 // Points the stock single-player startup at another level by rewriting the
 // same-length level literal in the mapped Game image (once, when it matches).
@@ -321,6 +764,13 @@ void GameplayTest::Start(rex::Runtime* runtime, rex::system::XThread* thread) {
     auto* dispatcher = runtime->function_dispatcher();
     while (!stop_requested_.load()) {
       if (dispatcher->GetFunction(kStartLoadingSingleplayerAddress)) {
+        if (REXCVAR_GET(friendly_order_trace) &&
+            !InstallFriendlyOrderTrace(dispatcher)) {
+          REXLOG_ERROR(
+              "--friendly_order_trace could not install the friendly order hooks");
+          return;
+        }
+
         ApplyCampaignLevel(runtime);
         for (const PendingGameFunction& mapping : kPendingGameFunctions) {
           if (!dispatcher->GetFunction(mapping.address) &&

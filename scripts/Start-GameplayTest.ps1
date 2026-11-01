@@ -14,6 +14,12 @@ param(
 
     [switch]$UseExistingMatchingOverride,
 
+    [switch]$DisableMnkMode,
+
+    [switch]$TraceUserProfile,
+
+    [switch]$TraceFriendlyOrders,
+
     # Start another single-player level, e.g. SP_02. Adds the Server.Level and
     # Client.Level settings and selects the matching package overlay.
     [ValidatePattern("^SP_[0-9]{2}$")]
@@ -99,7 +105,6 @@ try {
         "--auto_start_campaign=true"
         "--campaign_level=$Level"
         "--auto_start_campaign_hold_ms=$CampaignHoldMilliseconds"
-        "--mnk_mode=true"
         "--resolution_scale=1"
         "--readback_resolve=fast"
         "--d3d12_present_frame_limiter=true"
@@ -108,11 +113,29 @@ try {
         "--vblank_host_clock_pacing=true"
         "--presenter_present_cadence_log=true"
     )
+    if ($DisableMnkMode) {
+        $arguments += "--no-mnk_mode"
+    } else {
+        $arguments += "--mnk_mode=true"
+    }
+    if ($TraceUserProfile) {
+        $arguments += "--xam_user_profile_trace=true"
+    }
+    if ($TraceFriendlyOrders) {
+        $arguments += "--friendly_order_trace=true"
+    }
 
     Write-Host "Starting deterministic campaign test..."
     Write-Host "  Executable: $resolvedExecutable"
     Write-Host "  Game data:  $resolvedGameDataRoot"
     Write-Host "  Timeout:    $TimeoutSeconds seconds"
+    Write-Host "  Input:      $(if ($DisableMnkMode) { 'controller only' } else { 'mouse and keyboard' })"
+    if ($TraceUserProfile) {
+        Write-Host "  Trace:      Xam user/profile calls"
+    }
+    if ($TraceFriendlyOrders) {
+        Write-Host "  Trace:      friendly squad order selection and movement"
+    }
     if ($CampaignHoldMilliseconds -gt 0) {
         Write-Host "  Campaign debug hold: $CampaignHoldMilliseconds milliseconds"
     }

@@ -21,6 +21,7 @@ $SdkConditionalCtrPatch = Join-Path $RepoRoot "patches\rexglue-conditional-ctr-a
 $SdkDynamicModuleUnloadPatch = Join-Path $RepoRoot "patches\rexglue-dynamic-module-unload.patch"
 $SdkGuestThreadCallbackPatch = Join-Path $RepoRoot "patches\rexglue-guest-thread-callback.patch"
 $SdkGameplayDiagnosticsPatch = Join-Path $RepoRoot "patches\rexglue-gameplay-diagnostics.patch"
+$SdkUserProfileTracePatch = Join-Path $RepoRoot "patches\rexglue-user-profile-trace.patch"
 $SdkHandleTablePatch = Join-Path $RepoRoot "patches\rexglue-handle-table-and-io-diagnostics.patch"
 $SdkVfsStatusCodesPatch = Join-Path $RepoRoot "patches\rexglue-vfs-status-codes.patch"
 $SdkVfsLongestSymbolicLinkPatch = Join-Path $RepoRoot "patches\rexglue-vfs-longest-symbolic-link.patch"
@@ -113,6 +114,11 @@ Apply-GitPatch `
     -Repository $SdkPath `
     -PatchPath $SdkGameplayDiagnosticsPatch `
     -Description "ReXGlue gameplay diagnostics"
+
+Apply-GitPatch `
+    -Repository $SdkPath `
+    -PatchPath $SdkUserProfileTracePatch `
+    -Description "ReXGlue user-profile trace"
 
 Apply-GitPatch `
     -Repository $SdkPath `
