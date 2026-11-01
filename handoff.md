@@ -300,6 +300,16 @@ sequence repeats across runs (deterministic).
 - Better data: log guest memory for the player/NPC positions, or find the Kynapse
   "query path" entry points and trace their return codes.
 
+### cfg experiments (user-verified)
+
+- **Mechanism confirmed:** `Render.ShadowsEnable false` in `game/XenonGameSettings.cfg`
+  visibly turned shadows off. So `Category.Property value` lines work with the
+  category = settings struct name minus `Settings`, and the graphics-settings
+  table above is usable (names still individually unverified).
+- `Pathfinding.UseLocalPathfinding true` and `false`: squad still stops at the same
+  place both times (setting read but irrelevant to this stall).
+- Next: `Server.JobEnable false`, then `Pathfinding.SubgraphsToLoad`.
+
 ### Lessons from the second codegen
 - First codegen with 76 seeds took about 20 minutes (not 62). One seed,
   `0x83001388`, was a jump-table target inside the function at `0x830012D8` and
