@@ -50,7 +50,8 @@ Rendered, controllable SP_01 gameplay has been confirmed by the user. No valid
   `59195AD4AFADC26354391148FF5DF3ADF9E409AF45E319AB06E2419B22397701`.
   The SDK owned-input changes are reproduced by
   `patches/rexglue-owned-synthetic-input.patch`.
-- The friendly squad still stalls after the automatic skip. In
+- **Before the scalar fix**, the friendly squad stalled after the automatic
+  skip. In
   `out/runs/run-20261101-123619-1b2fbbb2.log`, all three members entered
   formation and each active navigation request changed its failure byte
   `+81` from 0 to 1 in `0x832324A8`. The filtered steering query at
@@ -65,8 +66,86 @@ Rendered, controllable SP_01 gameplay has been confirmed by the user. No valid
   contained six entries, five marked active. Status tracing showed solver
   stage `4 -> 5` and reason `0 -> 1`. These
   observations do not establish whether an active volume contains either
-  point or why resolution fails. A next target is the source-point graph lookup
-  around `0x83422360`. No AI movement or navigation state is forced.
+  point or why resolution fails. No AI movement or navigation state is forced.
+- Follow-up traces (`out/runs/run-20261101-132957-e7b4f931.log` and the four runs
+  before it; all reproduce the same result) narrow the failure considerably:
+  - The "unset index" result is not the point-not-located exit of `0x83219E38`.
+    `0x832158E0` (point accepted by the volume lookup) returned 1 for both
+    points, `0x8342E1E8` returned a polygon for each point, and
+    `0x8342D200` confirmed containment. The six "volumes" are 100x100 nav tiles
+    (words 6-9 are minX, maxX, minZ, maxZ; entry 5 is an empty sentinel); the
+    squad's positions are inside tile 0 with matching Y ranges.
+  - `0x83219E38` tail-calls `0x8342C380`. When `*source_index == -1` it calls
+    `0x83422360`; if that returns 0 it still returns 1 with the index unset,
+    which is the observed result.
+  - `0x83422360` calls `0x834222E0` -> `0x83421A70` to find graph points in a
+    box of half-size R around the position, where R is the maximum of
+    `*(node+20)+56` over the actor's node list (`actor+64` links). The search
+    state object (arg `r7`) ends with `+12 = 0` (no points) and `+20 = 4`
+    (the global reason word at `0x83CD9344`, bit 4 = no candidates), and
+    the source index is set to -1.
+  - **Measured R is 0 for every node**, so the search box is degenerate (a
+    single point) and cannot contain any graph point. The five graph objects
+    (vtable `0x82ABB91C`, 60-byte elements built by `0x83429258`) have
+    plausible data: counts 613/240/215/92/118, bounds that enclose the squad
+    positions, `+56 = 0.0`. `0x83429258` initialises `+56` from the float at
+    `0x82A00D50`, so a later writer must set the real radius.
+  - At that point the intended radius and writer were unproven. Subsequent
+    tracing identified the writer and nonzero input as described below.
+  - The trace additions live in `TraceNavigationSearch` in
+    `src/bfbc2_gameplay_test.cpp` (geometry, tile/cell/polygon replica,
+    guest-function probes of `0x832158E0`/`0x8342E1E8`/`0x8342D200`, search
+    state before/after, node list). They are read-only except that the probes
+    call guest functions on a copied context.
+- In `out/runs/run-20261101-135635-77d5cc55.log`, the post-load writer
+  `0x83428738` ran on all five graph objects later used by the squad. Each
+  first record supplied `0x00007041`, which becomes the float `15.0` after
+  the writer's byte swap; the writer instead stored a zero radius and cleared
+  the input field. The intermediate bit pattern is a float32 subnormal.
+  The SDK's scalar FPSCR mode enables denormals-are-zero and flush-to-zero,
+  so the generated float32-to-float64-to-float32 load/store loses those bits
+  before the byte swap. A focused regression test reproduced the loss.
+- The SDK patch now preserves scalar subnormals by default while retaining
+  VMX flushing. `--ppc_scalar_flush_denormals=true` restores the previous
+  performance-oriented scalar mode; `-FlushScalarDenormals` selects it for a
+  launcher test and warns about the known navigation corruption. Precise mode
+  may incur an audio or CPU cost that has not been measured. The patch is
+  reproduced by `patches/rexglue-precise-scalar-fpu.patch`.
+- The friendly-order trace now includes a bounded, read-only cross-thread
+  position sampler independent of route cloning. Individual samples can be
+  torn; the existing copied-context guest probes can still write guest memory.
+- In the corrected traced run `out/runs/run-20261101-140728-c2103c65.log`,
+  all five original graphs and a sixth subsequently loaded graph received
+  radius 15.0. All three squad members produced searches with valid source
+  and destination indices; one initial search still returned failure before
+  succeeding on retry. Their sampled net displacements were 52.37, 51.09,
+  and 48.79 game units over 62, 60, and 60 seconds respectively. The user
+  also observed the AI move. This confirms the mission-2 opening advances,
+  not that every later mission sequence is correct.
+- A second run (`out/runs/run-20261101-141022-6ca1d976.log`) used only
+  `-TraceFriendlyPositions`: the single transform hook and periodic reads,
+  without the navigation or copied-context guest probes. The three members'
+  net displacements were 52.37, 50.91, and 48.62 units over 32, 30, and 30
+  seconds respectively. The original settings hash was unchanged. This is
+  lightly instrumented rather than a completely uninstrumented confirmation.
+- A controlled comparison with `-FlushScalarDenormals`
+  (`out/runs/run-20261101-141213-15323993.log`) loaded the same five initial
+  graph radii as 0.0. None of the 20 recorded navigation searches resolved
+  both indices. Over 42-44 sampled seconds, two members stayed in place and
+  the third moved 4.33 units. This verifies that the legacy option reaches the
+  runtime and reproduces the original mission-2 failure.
+- The final rebuilt default-mode smoke test
+  (`out/runs/run-20261101-141434-62a04398.log`) again loaded all five initial
+  radii as 15.0, confirmed the automatic intro skip, resolved indices for
+  all three members, and observed each move more than 20 units.
+- The first corrected traced run
+  (`out/runs/run-20261101-140551-ae5c8908.log`) exposed a diagnostic bug: the
+  graph-radius trace treated the float bits as a guest address and crashed
+  when the radius became nonzero. The trace now reads the graph field directly;
+  the later run above passed that point. On normal close it reported an
+  indirect-ringbuffer error and a shutdown-watchdog message despite exit code
+  0; those pre-existing shutdown symptoms are separate from the movement
+  evidence.
 - A bounded GPU-write trace of the monitored formation data recorded no
   overlaps in approximately 363,000 notifications, with one skipped event and
   no whole-memory invalidations. This does not rule out overlaps elsewhere or
@@ -81,10 +160,11 @@ Rendered, controllable SP_01 gameplay has been confirmed by the user. No valid
   present in this frame. This narrows the observed symptom but does not
   establish its cause or a connection to the AI failure.
 - Some normal test-window closes have triggered D3D12 aborts or a shutdown
-  watchdog. The latest traced run produced an indirect-ringbuffer error and
-  exited with code 3 after its window-close request, after the search events
-  were recorded. Preserve `bfbc2_abort_report.txt` and distinguish these
-  shutdown issues from the still-unresolved gameplay and rendering defects.
+  watchdog. An earlier traced run exited with code 3 after its window-close
+  request; the corrected runs also reported indirect-ringbuffer errors or a
+  shutdown watchdog despite exit code 0. Preserve `bfbc2_abort_report.txt`
+  and distinguish these shutdown issues from the rendering defects and the
+  mission-2 navigation failure.
 
 The sections below retain earlier investigation records. Their descriptions of
 the runner, worktree, blockers, and next steps reflect the time they were

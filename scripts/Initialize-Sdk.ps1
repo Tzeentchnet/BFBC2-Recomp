@@ -23,6 +23,7 @@ $SdkGuestThreadCallbackPatch = Join-Path $RepoRoot "patches\rexglue-guest-thread
 $SdkGameplayDiagnosticsPatch = Join-Path $RepoRoot "patches\rexglue-gameplay-diagnostics.patch"
 $SdkUserProfileTracePatch = Join-Path $RepoRoot "patches\rexglue-user-profile-trace.patch"
 $SdkOwnedSyntheticInputPatch = Join-Path $RepoRoot "patches\rexglue-owned-synthetic-input.patch"
+$SdkScalarFpuPatch = Join-Path $RepoRoot "patches\rexglue-precise-scalar-fpu.patch"
 $SdkHandleTablePatch = Join-Path $RepoRoot "patches\rexglue-handle-table-and-io-diagnostics.patch"
 $SdkVfsStatusCodesPatch = Join-Path $RepoRoot "patches\rexglue-vfs-status-codes.patch"
 $SdkVfsLongestSymbolicLinkPatch = Join-Path $RepoRoot "patches\rexglue-vfs-longest-symbolic-link.patch"
@@ -125,6 +126,11 @@ Apply-GitPatch `
     -Repository $SdkPath `
     -PatchPath $SdkOwnedSyntheticInputPatch `
     -Description "ReXGlue owned synthetic input"
+
+Apply-GitPatch `
+    -Repository $SdkPath `
+    -PatchPath $SdkScalarFpuPatch `
+    -Description "ReXGlue precise scalar floating point"
 
 Apply-GitPatch `
     -Repository $SdkPath `

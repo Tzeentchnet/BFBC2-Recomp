@@ -56,6 +56,8 @@ REXCVAR_DEFINE_INT32(auto_start_campaign_hold_ms, 0, "BFBC2/Debug",
     .range(0, 60000);
 REXCVAR_DEFINE_BOOL(friendly_order_trace, false, "BFBC2/Debug",
                     "Trace friendly squad order selection and movement execution");
+REXCVAR_DEFINE_BOOL(friendly_position_trace, false, "BFBC2/Debug",
+                    "Sample friendly formation positions without navigation probes");
 REXCVAR_DEFINE_BOOL(friendly_gpu_write_trace, false, "BFBC2/Debug",
                     "Trace GPU-written pages overlapping friendly formation routes");
 REXCVAR_DEFINE_BOOL(gameplay_intro_trace, false, "BFBC2/Debug",
@@ -98,6 +100,7 @@ constexpr uint32_t kNavigationSearchAddress = 0x83219E38;
 constexpr uint32_t kNavigationSearchCaller = 0x83437240;
 constexpr uint32_t kNavigationSearchParentQueryAddress = 0x834BAFF0;
 constexpr uint32_t kNavigationSearchParentQueryCaller = 0x8342C3C8;
+constexpr uint32_t kNavigationGraphLoadAddress = 0x83428738;
 constexpr uint32_t kSimulationClockSingletonAddress = 0x836E0574;
 constexpr uint32_t kMoveInFormationCreatorAddress = 0x8322A538;
 constexpr uint32_t kMoveInFormationScoreAddress = 0x8321B560;
@@ -166,7 +169,11 @@ PPCFunc* g_navigation_steering_query = nullptr;
 PPCFunc* g_navigation_path_query = nullptr;
 PPCFunc* g_navigation_status_update = nullptr;
 PPCFunc* g_navigation_search = nullptr;
+PPCFunc* g_probe_point_valid = nullptr;     // 0x832158E0
+PPCFunc* g_probe_tile_lookup = nullptr;     // 0x8342E1E8
+PPCFunc* g_probe_polygon_contains = nullptr;  // 0x8342D200
 PPCFunc* g_navigation_search_parent_query = nullptr;
+PPCFunc* g_navigation_graph_load = nullptr;
 PPCFunc* g_move_in_formation_creator = nullptr;
 PPCFunc* g_move_in_formation_score = nullptr;
 PPCFunc* g_squad_behaviour_member_update = nullptr;
@@ -174,6 +181,7 @@ PPCFunc* g_move_in_formation_member_enter = nullptr;
 PPCFunc* g_move_in_formation_member_exit = nullptr;
 bool g_friendly_order_hooks_installed = false;
 bool g_friendly_order_hooks_broken = false;
+bool g_friendly_position_hook_installed = false;
 std::mutex g_friendly_order_trace_mutex;
 
 struct NavigationGateContext {
@@ -188,6 +196,7 @@ std::atomic<uint64_t> g_navigation_steering_query_calls{0};
 std::atomic<uint64_t> g_navigation_path_query_calls{0};
 std::atomic<uint64_t> g_navigation_status_update_calls{0};
 std::atomic<uint64_t> g_navigation_search_calls{0};
+std::atomic<uint64_t> g_navigation_graph_load_calls{0};
 
 std::string ReadCutsceneName(uint8_t* base, uint32_t asset) {
   if (!asset) {
@@ -504,6 +513,14 @@ std::map<uint32_t, FormationRouteSetterTrace> g_formation_route_setters;
 std::map<uint32_t, uint64_t> g_formation_route_clones;
 std::map<uint32_t, uint64_t> g_formation_route_replacements;
 std::map<uint32_t, uint64_t> g_formation_actor_transforms;
+
+struct FormationPositionTrace {
+  uint32_t actor;
+  uint32_t controller;
+  uint32_t transform;
+};
+
+std::map<uint32_t, FormationPositionTrace> g_formation_positions;
 uint64_t g_move_in_formation_creator_calls = 0;
 
 struct MoveInFormationScoreTrace {
@@ -1359,6 +1376,9 @@ void TraceFormationActorTransformGetter(PPCContext& ctx, uint8_t* base) {
   {
     std::lock_guard lock(g_friendly_order_trace_mutex);
     calls = ++g_formation_actor_transforms[actor];
+    if (member && controller) {
+      g_formation_positions[member] = {actor, controller, transform};
+    }
   }
   if (!finite) {
     REXLOG_ERROR(
@@ -1719,6 +1739,58 @@ void TraceNavigationStatusUpdate(PPCContext& ctx, uint8_t* base) {
       source[2], destination[0], destination[1], destination[2], calls);
 }
 
+void TraceNavigationGraphLoad(PPCContext& ctx, uint8_t* base) {
+  const uint64_t calls = g_navigation_graph_load_calls.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (calls > 256) {
+    if (calls == 257) {
+      REXLOG_WARN("[FriendlyOrder] navigation graph load trace reached its 256-event limit");
+    }
+    g_navigation_graph_load(ctx, base);
+    return;
+  }
+
+  rex::Runtime* runtime = rex::Runtime::instance();
+  const uint32_t graph = ctx.r3.u32;
+  const uint32_t caller = static_cast<uint32_t>(ctx.lr);
+  uint32_t vtable = 0;
+  uint32_t header = 0;
+  uint32_t data = 0;
+  uint32_t radius_before = 0;
+  const bool graph_readable =
+      graph && graph <= UINT32_MAX - 56 && SafeReadGuestU32(runtime, graph, &vtable) &&
+      SafeReadGuestU32(runtime, graph + 40, &header) &&
+      SafeReadGuestU32(runtime, graph + 44, &data) &&
+      SafeReadGuestU32(runtime, graph + 56, &radius_before);
+  uint32_t count_before = 0;
+  uint32_t input_before = 0;
+  const bool count_before_readable =
+      graph_readable && header && SafeReadGuestU32(runtime, header, &count_before);
+  const bool input_before_readable = graph_readable && data && data <= UINT32_MAX - 20 &&
+                                     SafeReadGuestU32(runtime, data + 20, &input_before);
+
+  g_navigation_graph_load(ctx, base);
+
+  uint32_t count_after = 0;
+  uint32_t input_after = 0;
+  uint32_t radius_after = 0;
+  const bool count_after_readable =
+      graph_readable && header && SafeReadGuestU32(runtime, header, &count_after);
+  const bool input_after_readable = graph_readable && data && data <= UINT32_MAX - 20 &&
+                                    SafeReadGuestU32(runtime, data + 20, &input_after);
+  const bool radius_after_readable =
+      graph_readable && SafeReadGuestU32(runtime, graph + 56, &radius_after);
+  REXLOG_INFO(
+      "[FriendlyOrder] navigation graph load graph=0x{:08X} vtable=0x{:08X} "
+      "caller=0x{:08X} graph_readable={} header=0x{:08X} "
+      "count=0x{:08X}->0x{:08X} count_readable={}->{} data=0x{:08X} "
+      "input=0x{:08X}->0x{:08X} input_readable={}->{} "
+      "radius=0x{:08X}->0x{:08X} radius_value={} radius_after_readable={} calls={}",
+      graph, vtable, caller, graph_readable, header, count_before, count_after,
+      count_before_readable, count_after_readable, data, input_before, input_after,
+      input_before_readable, input_after_readable, radius_before, radius_after,
+      std::bit_cast<float>(radius_after), radius_after_readable, calls);
+}
+
 void TraceNavigationSearch(PPCContext& ctx, uint8_t* base) {
   const uint32_t searcher = ctx.r3.u32;
   const uint32_t steering = g_navigation_gate_context.steering;
@@ -1791,6 +1863,201 @@ void TraceNavigationSearch(PPCContext& ctx, uint8_t* base) {
   }
   const uint32_t source_before = REX_LOAD_U32(source_index);
   const uint32_t target_before = REX_LOAD_U32(target_index);
+  if (calls <= 3) {
+    const uint32_t from = ctx.r4.u32;
+    const uint32_t to = ctx.r5.u32;
+    REXLOG_INFO(
+        "[FriendlyOrder] navigation search geometry member=0x{:08X} from=0x{:08X} "
+        "to=0x{:08X} from_pos=({},{},{}) to_pos=({},{},{}) calls={}",
+        g_navigation_gate_context.member, from, to,
+        std::bit_cast<float>(REX_LOAD_U32(from + 4)),
+        std::bit_cast<float>(REX_LOAD_U32(from + 8)),
+        std::bit_cast<float>(REX_LOAD_U32(from + 12)),
+        std::bit_cast<float>(REX_LOAD_U32(to + 4)),
+        std::bit_cast<float>(REX_LOAD_U32(to + 8)),
+        std::bit_cast<float>(REX_LOAD_U32(to + 12)), calls);
+    if (g_probe_point_valid) {
+      for (const uint32_t point : {from + 4, to + 4}) {
+        PPCContext probe = ctx;
+        probe.r1.u32 = ctx.r1.u32 - 1024;
+        probe.r3.u32 = parent;
+        probe.r4.u32 = point;
+        g_probe_point_valid(probe, base);
+        REXLOG_INFO("[FriendlyOrder] probe point_valid(parent=0x{:08X}, 0x{:08X}) -> {} calls={}",
+                    parent, point, probe.r3.u32 & 0xFF, calls);
+      }
+    }
+    if (volume_scan_complete) {
+      const auto f32 = [base](uint32_t address) {
+        return std::bit_cast<float>(REX_LOAD_U32(address));
+      };
+      for (const uint32_t point : {from + 4, to + 4}) {
+        const float px = f32(point), py = f32(point + 4), pz = f32(point + 8);
+        for (uint32_t i = 0; i < volume_count; ++i) {
+          const uint32_t tile = volume_data + 64 * i + 4;
+          if (!REX_LOAD_U8(tile - 4)) continue;
+          const float margin = f32(tile + 16), min_x = f32(tile + 20),
+                      max_x = f32(tile + 24), min_z = f32(tile + 28),
+                      max_z = f32(tile + 32), inverse_cell = f32(tile + 12);
+          if (px < min_x - margin || px >= max_x + margin || pz < min_z - margin ||
+              pz >= max_z + margin) {
+            continue;
+          }
+          const int32_t columns = static_cast<int32_t>(REX_LOAD_U32(tile + 36));
+          const int32_t stride = static_cast<int32_t>(REX_LOAD_U32(tile + 40));
+          const uint32_t cells = REX_LOAD_U32(tile + 48);
+          const int32_t ix = std::clamp(static_cast<int32_t>((px - min_x) * inverse_cell), 0, columns - 1);
+          const int32_t iz = std::clamp(static_cast<int32_t>((pz - min_z) * inverse_cell), 0, stride - 1);
+          const uint32_t cell = REX_LOAD_U32(cells + 4 * (ix * stride + iz));
+          const uint32_t count = cell ? REX_LOAD_U32(cell) : 0;
+          REXLOG_INFO(
+              "[FriendlyOrder] navigation point=({},{},{}) tile={} cell=({},{}) "
+              "cell=0x{:08X} entries={} calls={}",
+              px, py, pz, i, ix, iz, cell, count, calls);
+          if (g_probe_tile_lookup) {
+            PPCContext probe = ctx;
+            probe.r1.u32 = ctx.r1.u32 - 1024;
+            probe.r3.u32 = tile;
+            probe.r4.u32 = point;
+            g_probe_tile_lookup(probe, base);
+            REXLOG_INFO("[FriendlyOrder] probe tile_lookup(0x{:08X}) -> 0x{:08X} calls={}",
+                        tile, probe.r3.u32, calls);
+          }
+          for (uint32_t e = 0; e < std::min<uint32_t>(count, 8); ++e) {
+            const uint32_t entry = cell + 4 + 12 * e;
+            const uint32_t poly = REX_LOAD_U32(entry);
+            if (g_probe_polygon_contains) {
+              for (const double tolerance : {static_cast<double>(f32(poly + 20)), 5.0}) {
+                PPCContext probe = ctx;
+                probe.r1.u32 = ctx.r1.u32 - 1024;
+                probe.r3.u32 = poly;
+                probe.r4.u32 = point;
+                probe.f1.f64 = tolerance;
+                g_probe_polygon_contains(probe, base);
+                REXLOG_INFO(
+                    "[FriendlyOrder] probe polygon_contains(0x{:08X}, tol={}) -> {} calls={}",
+                    poly, tolerance, probe.r3.u32 & 0xFF, calls);
+              }
+            }
+            std::string words;
+            for (uint32_t w = 0; w < 24; ++w) {
+              words += fmt::format(" {:08X}", REX_LOAD_U32(poly + 4 * w));
+            }
+            REXLOG_INFO(
+                "[FriendlyOrder] navigation cell entry[{}] poly=0x{:08X} y=[{},{}] "
+                "y_ok={} tolerance={} words:{} calls={}",
+                e, poly, f32(entry + 4), f32(entry + 8),
+                py >= f32(entry + 4) && py <= f32(entry + 8), f32(poly + 20), words, calls);
+          }
+        }
+      }
+      for (uint32_t i = 0; i < volume_count; ++i) {
+        std::string words;
+        for (uint32_t w = 0; w < 16; ++w) {
+          words += fmt::format(" {:08X}", REX_LOAD_U32(volume_data + 64 * i + 4 * w));
+        }
+        REXLOG_INFO("[FriendlyOrder] navigation volume[{}]{} calls={}", i, words, calls);
+      }
+    }
+  }
+  const uint32_t search_actor = ctx.r6.u32;
+  const uint32_t search_state = ctx.r7.u32;
+  const auto dump_state = [base](uint32_t address) {
+    std::string words;
+    if (!address) return std::string("null");
+    for (uint32_t w = 0; w < 8; ++w) {
+      words += fmt::format(" {:08X}", REX_LOAD_U32(address + 4 * w));
+    }
+    return words;
+  };
+  const std::string state_before = dump_state(search_state);
+  const uint32_t actor_vtable = search_actor ? REX_LOAD_U32(search_actor) : 0;
+  if (calls == 1 && search_actor) {
+    const auto hex_words = [base](uint32_t address, uint32_t count) {
+      std::string words;
+      for (uint32_t w = 0; w < count; ++w) {
+        words += fmt::format(" {:08X}", REX_LOAD_U32(address + 4 * w));
+      }
+      return words;
+    };
+    const uint32_t descriptor = REX_LOAD_U32(search_actor + 20);
+    REXLOG_INFO("[FriendlyOrder] search actor 0x{:08X} words:{}", search_actor,
+                hex_words(search_actor, 24));
+    if (descriptor) {
+      const uint32_t slots = REX_LOAD_U32(descriptor + 4);
+      REXLOG_INFO("[FriendlyOrder] search actor descriptor 0x{:08X} words:{}", descriptor,
+                  hex_words(descriptor, 24));
+      if (slots) {
+        REXLOG_INFO("[FriendlyOrder] search actor slots 0x{:08X} words:{}", slots,
+                    hex_words(slots, 24));
+      }
+    }
+  }
+  if (calls <= 2 && search_actor) {
+    const auto f32 = [base](uint32_t address) {
+      return std::bit_cast<float>(REX_LOAD_U32(address));
+    };
+    const auto call_vtable = [base](PPCContext& ctx, uint32_t target) {
+      REX_CALL_INDIRECT_FUNC(target);
+    };
+    float radius = f32(0x82A00D50);
+    bool valid_graphs = true;
+    for (uint32_t node = search_actor, n = 0; node && n < 32; node = REX_LOAD_U32(node + 64), ++n) {
+      const uint32_t graph = REX_LOAD_U32(node + 20);
+      if (!graph || graph > UINT32_MAX - 56) {
+        REXLOG_ERROR("[FriendlyOrder] invalid search graph node=0x{:08X} graph=0x{:08X}",
+                     node, graph);
+        valid_graphs = false;
+        break;
+      }
+      radius = std::max(radius, f32(graph + 56));
+    }
+    if (valid_graphs) {
+      const uint32_t from_ptr = ctx.r4.u32;
+      REXLOG_INFO(
+          "[FriendlyOrder] search box radius={} center=({},{},{}) calls={}", radius,
+          f32(from_ptr + 4), f32(from_ptr + 8), f32(from_ptr + 12), calls);
+    }
+    uint32_t param = 0xFFFFFFFF;
+    const uint32_t descriptor = valid_graphs ? REX_LOAD_U32(search_actor + 20) : 0;
+    const uint32_t slots = descriptor ? REX_LOAD_U32(descriptor + 4) : 0;
+    for (uint32_t i = 0; slots && i < 4; ++i) {
+      if (REX_LOAD_U32(slots + 12 * i + 28) == 2) {
+        param = REX_LOAD_U32(slots + 12 * i + 32);
+        break;
+      }
+    }
+    if (valid_graphs && param == UINT32_MAX) {
+      REXLOG_WARN("[FriendlyOrder] search graph header parameter not found actor=0x{:08X}",
+                  search_actor);
+    }
+    uint32_t index = 0;
+    for (uint32_t node = valid_graphs && param != UINT32_MAX ? search_actor : 0;
+         node && index < 32;
+         node = REX_LOAD_U32(node + 64), ++index) {
+      const uint32_t graph = REX_LOAD_U32(node + 20);
+      const uint32_t vtable = REX_LOAD_U32(graph);
+      PPCContext probe = ctx;
+      probe.r1.u32 = ctx.r1.u32 - 1024;
+      probe.r3.u32 = graph;
+      call_vtable(probe, REX_LOAD_U32(vtable + 16));
+      const uint32_t count = probe.r3.u32;
+      const uint32_t data = REX_LOAD_U32(graph + 44);
+      const uint32_t stride = REX_LOAD_U32(REX_LOAD_U32(graph + 4) + 124);
+      std::string header;
+      for (uint32_t h = 0; h < 4; ++h) {
+        const uint32_t base_header = data + 28 + param;
+        const uint32_t idx = (static_cast<uint32_t>(REX_LOAD_U8(base_header + 2 * h)) << 8) |
+                             REX_LOAD_U8(base_header + 2 * h + 1);
+        const uint32_t pt = data + idx * stride;
+        header += fmt::format(" [{}: ({},{},{})]", idx, f32(pt + 4), f32(pt + 8), f32(pt + 12));
+      }
+      REXLOG_INFO(
+          "[FriendlyOrder] search node[{}]=0x{:08X} graph=0x{:08X} vtable=0x{:08X} "
+          "count={} data=0x{:08X} stride={} param={} bounds:{} calls={}",
+          index, node, graph, vtable, count, data, stride, param, header, calls);
+    }
+  }
   const bool previous_search_active = g_navigation_search_active;
   const bool previous_parent_query_called = g_navigation_search_parent_query_called;
   g_navigation_search_active = true;
@@ -1798,6 +2065,11 @@ void TraceNavigationSearch(PPCContext& ctx, uint8_t* base) {
   g_navigation_search(ctx, base);
   const bool parent_query_called = g_navigation_search_parent_query_called;
   g_navigation_search_active = previous_search_active;
+  REXLOG_INFO(
+      "[FriendlyOrder] navigation search state member=0x{:08X} actor=0x{:08X} "
+      "actor_vtable=0x{:08X} state=0x{:08X} before:{} after:{} calls={}",
+      g_navigation_gate_context.member, search_actor, actor_vtable, search_state,
+      state_before, dump_state(search_state), calls);
   g_navigation_search_parent_query_called = previous_parent_query_called;
   REXLOG_INFO(
       "[FriendlyOrder] navigation search member=0x{:08X} searcher=0x{:08X} "
@@ -2021,9 +2293,48 @@ void TraceFollowPlayerExecutor(PPCContext& ctx, uint8_t* base) {
   }
 }
 
+bool InstallFriendlyPositionTrace(rex::runtime::FunctionDispatcher* dispatcher) {
+  if (g_friendly_position_hook_installed || g_friendly_order_hooks_installed) {
+    return true;
+  }
+  if (g_friendly_order_hooks_broken) {
+    REXLOG_ERROR("[FriendlyOrder] a previous hook installation could not be rolled back");
+    return false;
+  }
+  g_formation_actor_transform_getter =
+      dispatcher->GetFunction(kFormationActorTransformGetterAddress);
+  if (!g_formation_actor_transform_getter) {
+    REXLOG_ERROR("[FriendlyOrder] missing position hook target 0x{:08X}",
+                 kFormationActorTransformGetterAddress);
+    return false;
+  }
+  if (!dispatcher->SetFunction(kFormationActorTransformGetterAddress,
+                               &TraceFormationActorTransformGetter)) {
+    REXLOG_ERROR("[FriendlyOrder] could not install position hook 0x{:08X}",
+                 kFormationActorTransformGetterAddress);
+    if (!dispatcher->SetFunction(kFormationActorTransformGetterAddress,
+                                 g_formation_actor_transform_getter)) {
+      REXLOG_ERROR("[FriendlyOrder] could not restore position hook target 0x{:08X}",
+                   kFormationActorTransformGetterAddress);
+      g_friendly_order_hooks_broken = true;
+    } else {
+      g_formation_actor_transform_getter = nullptr;
+    }
+    return false;
+  }
+  g_friendly_position_hook_installed = true;
+  REXLOG_INFO("[FriendlyOrder] sampling formation positions via 0x{:08X} at caller 0x{:08X}",
+              kFormationActorTransformGetterAddress, kFormationActorTransformGetterCaller);
+  return true;
+}
+
 bool InstallFriendlyOrderTrace(rex::runtime::FunctionDispatcher* dispatcher) {
   if (g_friendly_order_hooks_installed) {
     return true;
+  }
+  if (g_friendly_position_hook_installed) {
+    REXLOG_ERROR("[FriendlyOrder] full tracing requires a restart after position-only tracing");
+    return false;
   }
   if (g_friendly_order_hooks_broken) {
     REXLOG_ERROR("[FriendlyOrder] a previous hook installation could not be rolled back");
@@ -2035,7 +2346,7 @@ bool InstallFriendlyOrderTrace(rex::runtime::FunctionDispatcher* dispatcher) {
     PPCFunc* replacement;
     PPCFunc** original;
   };
-  const std::array<TraceHook, 25> hooks{{
+  const std::array<TraceHook, 26> hooks{{
       {kFriendlyOrderUpdate192Address, &TraceFriendlyOrderUpdate192,
        &g_friendly_order_update_192},
       {kFriendlyOrderUpdate168Address, &TraceFriendlyOrderUpdate168,
@@ -2072,6 +2383,7 @@ bool InstallFriendlyOrderTrace(rex::runtime::FunctionDispatcher* dispatcher) {
       {kNavigationSearchAddress, &TraceNavigationSearch, &g_navigation_search},
       {kNavigationSearchParentQueryAddress, &TraceNavigationSearchParentQuery,
        &g_navigation_search_parent_query},
+      {kNavigationGraphLoadAddress, &TraceNavigationGraphLoad, &g_navigation_graph_load},
       {kMoveInFormationCreatorAddress, &TraceMoveInFormationCreator,
        &g_move_in_formation_creator},
       {kMoveInFormationScoreAddress, &TraceMoveInFormationScore,
@@ -2084,6 +2396,9 @@ bool InstallFriendlyOrderTrace(rex::runtime::FunctionDispatcher* dispatcher) {
        &g_move_in_formation_member_exit},
   }};
 
+  g_probe_point_valid = dispatcher->GetFunction(0x832158E0);
+  g_probe_tile_lookup = dispatcher->GetFunction(0x8342E1E8);
+  g_probe_polygon_contains = dispatcher->GetFunction(0x8342D200);
   for (const TraceHook& hook : hooks) {
     *hook.original = dispatcher->GetFunction(hook.address);
     if (!*hook.original) {
@@ -2289,6 +2604,57 @@ bool SafeReadGuestU32(rex::Runtime* runtime, uint32_t guest_address, uint32_t* o
   return true;
 }
 
+size_t SampleFormationPositions(rex::Runtime* runtime) {
+  std::vector<std::pair<uint32_t, FormationPositionTrace>> positions;
+  {
+    std::lock_guard lock(g_friendly_order_trace_mutex);
+    positions.assign(g_formation_positions.begin(), g_formation_positions.end());
+  }
+  for (const auto& [member, trace] : positions) {
+    uint32_t controller = 0;
+    std::array<uint32_t, 3> words{};
+    const bool readable =
+        member <= UINT32_MAX - 128 &&
+        SafeReadGuestU32(runtime, member + 128, &controller) &&
+        SafeReadGuestU32(runtime, trace.transform + 48, &words[0]) &&
+        SafeReadGuestU32(runtime, trace.transform + 52, &words[1]) &&
+        SafeReadGuestU32(runtime, trace.transform + 56, &words[2]);
+    if (!readable) {
+      REXLOG_WARN("[FriendlyOrder] formation position sample unreadable member=0x{:08X} "
+                  "transform=0x{:08X}",
+                  member, trace.transform);
+      continue;
+    }
+    if (controller != trace.controller) {
+      REXLOG_INFO("[FriendlyOrder] formation position sample retired member=0x{:08X} "
+                  "controller=0x{:08X}->0x{:08X}",
+                  member, trace.controller, controller);
+      std::lock_guard lock(g_friendly_order_trace_mutex);
+      const auto it = g_formation_positions.find(member);
+      if (it != g_formation_positions.end() && it->second.controller == trace.controller &&
+          it->second.transform == trace.transform) {
+        g_formation_positions.erase(it);
+      }
+      continue;
+    }
+    const std::array<float, 3> translation = {
+        std::bit_cast<float>(words[0]), std::bit_cast<float>(words[1]),
+        std::bit_cast<float>(words[2])};
+    const bool finite = std::all_of(translation.begin(), translation.end(),
+                                    [](float value) { return std::isfinite(value); });
+    if (!finite) {
+      REXLOG_WARN("[FriendlyOrder] non-finite formation position sample member=0x{:08X}",
+                  member);
+    }
+    REXLOG_INFO(
+        "[FriendlyOrder] formation position sample member=0x{:08X} controller=0x{:08X} "
+        "actor=0x{:08X} transform=0x{:08X} translation=({:.4f},{:.4f},{:.4f}) finite={}",
+        member, controller, trace.actor, trace.transform, translation[0], translation[1],
+        translation[2], finite);
+  }
+  return positions.size();
+}
+
 bool SampleThread(rex::Runtime* runtime, rex::system::XThread* thread, StackSample* out) {
   auto* state = thread->thread_state();
   if (!state || !state->context()) {
@@ -2418,6 +2784,12 @@ void GameplayTest::Start(rex::Runtime* runtime, rex::system::XThread* thread) {
     if (REXCVAR_GET(auto_skip_mission_intro)) {
       REXLOG_ERROR("--auto_skip_mission_intro requires --auto_start_campaign");
     }
+    if (REXCVAR_GET(friendly_order_trace)) {
+      REXLOG_ERROR("--friendly_order_trace requires --auto_start_campaign");
+    }
+    if (REXCVAR_GET(friendly_position_trace)) {
+      REXLOG_ERROR("--friendly_position_trace requires --auto_start_campaign");
+    }
     return;
   }
   if (!runtime || !thread) {
@@ -2453,6 +2825,12 @@ void GameplayTest::Start(rex::Runtime* runtime, rex::system::XThread* thread) {
             !InstallFriendlyOrderTrace(dispatcher)) {
           REXLOG_ERROR(
               "--friendly_order_trace could not install the friendly order hooks");
+          return;
+        }
+        if (!REXCVAR_GET(friendly_order_trace) && REXCVAR_GET(friendly_position_trace) &&
+            !InstallFriendlyPositionTrace(dispatcher)) {
+          REXLOG_ERROR(
+              "--friendly_position_trace could not install the position hook");
           return;
         }
         if (REXCVAR_GET(friendly_gpu_write_trace) &&
@@ -2551,6 +2929,18 @@ void GameplayTest::Start(rex::Runtime* runtime, rex::system::XThread* thread) {
           UpdateIntroSkip(true);
           break;
         }
+      }
+    }
+    if (REXCVAR_GET(friendly_order_trace) || REXCVAR_GET(friendly_position_trace)) {
+      bool observed_positions = false;
+      for (uint32_t sample = 0; sample < 90; ++sample) {
+        if (wait_or_stop(std::chrono::seconds(2))) {
+          return;
+        }
+        observed_positions |= SampleFormationPositions(runtime) != 0;
+      }
+      if (!observed_positions) {
+        REXLOG_WARN("[FriendlyOrder] position sampler observed no formation members");
       }
     }
   });

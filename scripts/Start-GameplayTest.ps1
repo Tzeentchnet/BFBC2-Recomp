@@ -16,9 +16,13 @@ param(
 
     [switch]$DisableMnkMode,
 
+    [switch]$FlushScalarDenormals,
+
     [switch]$TraceUserProfile,
 
     [switch]$TraceFriendlyOrders,
+
+    [switch]$TraceFriendlyPositions,
 
     [switch]$TraceIntro,
 
@@ -139,11 +143,22 @@ try {
     } else {
         $arguments += "--mnk_mode=true"
     }
+    if ($FlushScalarDenormals) {
+        $arguments += "--ppc_scalar_flush_denormals=true"
+        Write-Warning "Flushing scalar denormals is known to break mission-2 squad navigation."
+    } else {
+        $arguments += "--no-ppc_scalar_flush_denormals"
+    }
     if ($TraceUserProfile) {
         $arguments += "--xam_user_profile_trace=true"
     }
     if ($TraceFriendlyOrders) {
         $arguments += "--friendly_order_trace=true"
+    } elseif ($TraceFriendlyPositions) {
+        $arguments += "--no-friendly_order_trace"
+    }
+    if ($TraceFriendlyPositions) {
+        $arguments += "--friendly_position_trace=true"
     }
     if ($TraceIntro) {
         $arguments += "--gameplay_intro_trace=true"
@@ -169,11 +184,15 @@ try {
     Write-Host "  Intro:      $(if ($skipRecognizedIntro) { 'skip recognized opening once (Xbox Back)' } else { 'preserved' })"
     Write-Host "  Timeout:    $TimeoutSeconds seconds"
     Write-Host "  Input:      $(if ($DisableMnkMode) { 'controller only' } else { 'mouse and keyboard' })"
+    Write-Host "  Scalar FP:  $(if ($FlushScalarDenormals) { 'flush denormals' } else { 'preserve denormals' })"
     if ($TraceUserProfile) {
         Write-Host "  Trace:      Xam user/profile calls"
     }
     if ($TraceFriendlyOrders) {
         Write-Host "  Trace:      friendly squad order selection and movement"
+    }
+    if ($TraceFriendlyPositions) {
+        Write-Host "  Trace:      friendly squad positions"
     }
     if ($TraceIntro) {
         Write-Host "  Trace:      mission cutscene playback and input"

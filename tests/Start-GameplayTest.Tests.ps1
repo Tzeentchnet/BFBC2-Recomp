@@ -116,8 +116,39 @@ Describe "Start-GameplayTest" {
         ($global:bfbc2LauncherTest.LaunchArguments -contains "--auto_skip_mission_intro=true") | Should Be $true
         ($global:bfbc2LauncherTest.LaunchArguments -contains "--campaign_level=SP_02") | Should Be $true
         ($global:bfbc2LauncherTest.LaunchArguments -contains "--no-mnk_mode") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--no-ppc_scalar_flush_denormals") | Should Be $true
         ($global:bfbc2LauncherTest.LaunchArguments -contains "--gameplay_intro_trace=true") | Should Be $true
         Test-Path -LiteralPath $global:bfbc2LauncherTest.SettingsDirectory | Should Be $false
+    }
+
+    It "warns when scalar denormal flushing is explicitly enabled" {
+        Mock Write-Warning {}
+        & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+            -Level SP_02 -FlushScalarDenormals
+
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--ppc_scalar_flush_denormals=true") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--no-ppc_scalar_flush_denormals") | Should Be $false
+        Assert-MockCalled Write-Warning -Times 1 -Exactly -ParameterFilter {
+            $Message -match "known to break mission-2 squad navigation"
+        }
+    }
+
+    It "can sample friendly positions without enabling the order probes" {
+        & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+            -Level SP_02 -TraceFriendlyPositions
+
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--friendly_position_trace=true") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--friendly_order_trace=true") | Should Be $false
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--no-friendly_order_trace") | Should Be $true
+    }
+
+    It "preserves full order tracing when both friendly trace switches are used" {
+        & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+            -Level SP_02 -TraceFriendlyOrders -TraceFriendlyPositions
+
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--friendly_order_trace=true") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--friendly_position_trace=true") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--no-friendly_order_trace") | Should Be $false
     }
 
     It "can preserve the intro and create settings when none exist" {

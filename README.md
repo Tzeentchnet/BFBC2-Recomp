@@ -23,9 +23,9 @@ The project is in early runtime bring-up:
   Lua/CRT bootstrap and invokes the stock single-player startup routine on the
   main guest thread. Frostbite creates its server-load and read-ahead workers,
   proving that campaign loading begins.
-- Campaign missions now reach rendered, controllable gameplay. The primary
-  gameplay blocker is that friendly squad members do not execute expected
-  mission movement.
+- Campaign missions now reach rendered, controllable gameplay. A fix for
+  stalled friendly squad movement has been validated at the opening of mission
+  2; other mission sequences remain to be tested.
 - The initial renderer path uses ReXGlue's Xenos emulation as a correctness
   reference.
 - A Frostbite-specific native renderer will target ReXGlue's
@@ -38,76 +38,38 @@ rendering are not yet complete.
 
 ## Known gameplay issues
 
-### Friendly squad members do not advance
+### Friendly squad movement
 
-Friendly AI can acquire and shoot enemies, and enemy AI moves normally.
-Friendly movement also works when a mission supplies a scripted waypoint, but
-the squad otherwise stands still. Mission 2 reproduces the problem at its
-opening `Follow squad` objective: the squad should lead the player along its
-route but does not advance. The bug is therefore not specific to mission 1 or
-its cliff sequence.
+Previously, friendly AI could shoot and follow some scripted waypoints but
+would otherwise stall. Mission 2 reproduced the problem at its opening
+`Follow squad` objective. The squad received nonempty formation routes, but
+navigation could not resolve the graph points needed to follow them.
 
-Targeted tracing has established:
+The graph loader receives the radius as a byte-swapped float whose intermediate
+representation is a subnormal. The SDK's scalar flush-to-zero mode erased
+those bits before the byte swap, reducing all five relevant graph search radii
+from 15.0 to zero. The SDK patch now preserves scalar subnormals by default.
 
-- All three observed mission-2 friendly members resolve to follow mode 1.
-- Mode 1 omits `FollowPlayerOrder`; modes 2 and 3 install it.
-- The `OrderFollowPlayer` executor is never called.
-- The local user reports signed-in state 1 and a successful nonzero XUID.
-- The failure still reproduces with effective `mnk_mode=false`.
+In a traced windowed mission-2 run with the fix, the five original graphs and
+one subsequently loaded graph all received radius 15.0, and valid navigation
+indices were observed for all three squad members. Independent position
+samples over 60-62 seconds showed net displacements of approximately 49-52
+game units; the user also observed the squad move. A second run with only the
+position sampler, without the navigation probes, reproduced approximately
+49-52 units of advance over 30-32 seconds. Later mission sequences still need
+validation. No AI behavior or navigation state is forced.
 
-Because mission 2 instructs the player to follow the squad, the absence of
-`FollowPlayerOrder` may be correct for that sequence and is not by itself the
-root cause. The current trace target is the squad-led movement path, including
-`SquadBehaviourMoveInFormation`, `OrderMoveTo`, and the scripted route order
-that should start the advance.
+An A/B run with the legacy scalar-flush option restored all five initial
+search radii to zero. No recorded search resolved both indices, and over
+42-44 seconds two members remained stationary while the third moved about
+4.3 units.
 
-The latest trace reached the following boundary:
-
-- The three observed one-member managers use `SquadBehaviourMoveInFormation`;
-  each member enters the behavior, its score is 1, and its manager continues
-  updating.
-- An earlier trace mislabeled `SquadBehaviourAirCombat` as formation behavior.
-  Its missing member-update events do not establish whether the real formation
-  behavior was updated.
-- No `OrderRandomWalk`, `OrderPatrol`, or `OrderMoveTo` executor call was
-  observed during the opening objective.
-- The `OrderMoveTo` factory starts at `0x8321C130`; its constructor call is at
-  `0x8321C190`. Formation also has a separate route-object path, so the absence
-  of a generic `OrderMoveTo` does not prove that no movement was requested.
-- The three active formation managers have nonempty routes of 11, 7, and 6
-  nodes, respectively, and their member controllers hold route objects.
-- Position samples show one member initially moving about 4.3 game units; the
-  other two move very little. After the first ten seconds, all three remain
-  essentially stationary for the rest of the roughly 26-second observation.
-- Each controller repeatedly alternates between its nonempty formation route
-  and an empty route. `GoalMoveTo` clears the route when a per-member counter
-  reaches 6; the formation manager then reinstalls a copy. The counter's
-  identified increment path follows a plan reporting status 2. Why that plan
-  fails, and whether the clearing loop is a cause or a consequence, remain
-  under investigation.
-- A fresh mission-2 trace shows all three navigation requests becoming active,
-  then setting their failure byte during the request update. Their steering
-  query at `0x8343F868` returned 0, the associated status byte was 0, and the
-  controller's configuration gate was 1.
-- The underlying search at `0x83219E38` returned with both point indices
-  unset for all three members. The graph-query path was reached and the shared
-  navigation data contained six volume entries, five marked active. Why the
-  point lookup fails remains unverified; the volume count does not establish
-  that any volume contains the requested points.
-- A controlled run with synchronous GPU memexport readback enabled showed the
-  same movement stall. This does not rule out other GPU-related causes or
-  establish whether the game used memexports during the affected sequence.
-- A bounded trace of GPU-write notifications found no overlap with the tracked
-  formation data. The final summaries covered about 363,000 notifications and
-  recorded one skipped event. Other memory ranges, times, and common causes
-  remain untested.
-
-No AI behavior is currently forced or overridden; the added code is
-diagnostic only.
-
+The earlier stall also reproduced with mouse-and-keyboard mode disabled and
+with synchronous GPU memexport readback. A bounded GPU-write trace found no
+overlap with monitored formation data across approximately 363,000
+notifications, with one skipped event; it did not cover all memory ranges.
 Changing local pathfinding, disabling server jobs, and experimenting with bad
-goal rejection, trace-line fallback, and nearest-point search radii did not
-restore movement.
+goal rejection, trace-line fallback, and search radii did not restore movement.
 
 ### Intermittent mission 2 rendering defects
 
@@ -117,6 +79,13 @@ the screen sometimes turning black while the HUD remains visible. The cause is
 unknown; a connection to the AI movement problem is possible but unproven.
 Single captured frames from the baseline and memexport-readback runs showed the
 weapon and scenery, but do not rule out the intermittent rendering defects.
+
+### Test-window shutdown
+
+Some normal test-window closes log a D3D12 indirect-ringbuffer error or trigger
+the shutdown watchdog. The launcher can report exit code 0 after the watchdog,
+so a zero exit alone does not establish a clean shutdown. A connection to the
+gameplay or rendering defects has not been established.
 
 ## Documentation
 
@@ -159,7 +128,8 @@ The Skate SDK currently references an ImGui docking commit that was removed by
 an upstream history rewrite. The script uses a surviving docking revision from
 the same snapshot date and reapplies the SDK's small font-rasterizer gamma patch
 until the SDK fork updates its pin. It also applies BFBC2's reproducible
-codegen, dynamic-module, and guest-thread callback patches.
+codegen, dynamic-module, guest-thread callback, and precise scalar
+floating-point patches.
 
 Extract the supported image into the ignored `game` directory:
 
@@ -225,6 +195,8 @@ The launcher:
 - Starts in a window and skips the recognized mission-2 opening once using
   Xbox Back/View. Later cutscenes and movies are not disabled by the test.
 - Enables `--skip_splash` and `--auto_start_campaign`.
+- Preserves scalar floating-point subnormals, independently of saved runtime
+  configuration.
 - Runs the emulated renderer at native scale with 30 FPS pacing and presenter
   cadence logging.
 - Waits for the game process and removes only its own unchanged snapshot.
@@ -254,7 +226,32 @@ driver and trace the local profile and squad movement:
 `--no-mnk_mode`, so configuration cannot silently re-enable it. A connected
 controller is needed for manual gameplay input; the automatic opening skip was
 also verified with mouse-and-keyboard mode disabled. The trace switches are
-opt-in and leave normal runs unchanged.
+opt-in and leave normal runs unchanged. The formation position sampler reads
+guest memory periodically from another thread, so individual samples may be
+torn. Some additional navigation probes invoke guest functions on copied
+contexts and may still write guest memory.
+
+To sample squad movement without the additional navigation probes, use
+`-TraceFriendlyPositions` instead of `-TraceFriendlyOrders`.
+
+The default runtime mode preserves scalar PPC subnormals; VMX flushing is
+unchanged. For comparative testing only, `-FlushScalarDenormals` restores the
+SDK's faster scalar flush-to-zero mode and warns because it reproduces the
+mission-2 navigation radius corruption. A normal executable launch can select
+the same legacy mode with `--ppc_scalar_flush_denormals=true`. Preserving
+subnormals may affect audio or CPU performance; that tradeoff has not yet been
+measured for BFBC2.
+
+## Focused regression tests
+
+```powershell
+cmake --build --preset win-amd64-debug --target bfbc2_ppc_fpscr_test
+.\out\build\win-amd64-debug\bfbc2_ppc_fpscr_test.exe
+Invoke-Pester .\tests\Start-GameplayTest.Tests.ps1
+```
+
+The floating-point test covers the graph-radius bit pattern, scalar
+subnormals, VMX mode, FPSCR updates, and the optional legacy flush mode.
 
 ## Bring-up order
 
