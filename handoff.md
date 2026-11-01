@@ -398,6 +398,83 @@ Ideas to test, in order of cost:
   4. `--mnk_mode=true` is on for all runs; try without it in case friendly follow
      reads gamepad-derived state.
 
+### Friendly-order diagnostics added after the mission-2 result
+
+- `scripts/Start-GameplayTest.ps1` now accepts `-DisableMnkMode`,
+  `-TraceUserProfile`, and `-TraceFriendlyOrders`. The combined mission-2 run is:
+  `scripts/Start-GameplayTest.ps1 -Level SP_02 -DisableMnkMode
+  -TraceUserProfile -TraceFriendlyOrders`. `-DisableMnkMode` explicitly passes
+  CLI11's negated boolean form, `--no-mnk_mode`. The earlier conclusion that
+  omission left MnK enabled was incorrect: `MnK input driver initialized` is an
+  unconditional setup message even when `mnk_mode` is false. The friendly-order
+  trace now logs the effective `mnk_mode` value to make the test conclusive.
+- The user/profile trace is opt-in through `--xam_user_profile_trace=true` and
+  logs results plus guest LR for `XamUserGetXUID`, `XamUserGetSigninState`,
+  `XamUserGetSigninInfo`, gamertag/name, profile-setting reads, and sign-in UI.
+  Duplicate sign-in-state polling is logged only on the first call, a state
+  change, and every 300 calls.
+- Static analysis found a direct discriminator for the friendly order path:
+  `sub_831F4F48` adds `FollowPlayerOrder` when a per-squad state mode is 2 or 3,
+  omits it for mode 1, and adds `FollowLeaderIntoVehicle` for mode 3.
+  `--friendly_order_trace=true` hooks the indirect manager entry points
+  `0x832278D0` (mode array at manager +192) and `0x8322A000` (+168), logging
+  each state on first observation and whenever its mode changes. This should
+  distinguish "the player/squad link never enables FollowPlayerOrder" from
+  "FollowPlayerOrder is enabled but its executor does not move friendlies."
+- The `OrderFollowPlayer` vtable is at `0x82A874E8`. Its unique virtual method
+  `0x832089D0` has no direct callers, so the same trace replaces that dispatcher
+  entry and logs first/change/periodic calls. The method only invokes the order
+  receiver's movement slot when the target pointer at order `+48` is non-null;
+  the trace records that target, receiver, owner, context, and result.
+- The valid controller-only mission-2 run is
+  `out\runs\sp02-controller-trace-20261101-010228.log`. It confirmed
+  `effective mnk_mode=false`, while the user observed that all friendlies still
+  stood in place at the start of the mission. The objective marker says
+  `Follow squad`: the squad should lead the player along a scripted route, not
+  follow the player. The first-person gun also disappeared in that run, leaving
+  only the scope rendered; treat that as a separate rendering observation
+  unless it reproduces independently.
+- Only manager `0x832278D0` ran, once for each of three one-member objects, and
+  all three states changed from mode 0 to mode 1 (slots 1, 2, and 0). Mode 1
+  omits `FollowPlayerOrder`, and the `0x832089D0` follow executor was never
+  called. This is useful negative evidence, but it is not proof of the root
+  cause because `FollowPlayerOrder` may be intentionally absent while the
+  player is told to follow the squad.
+- Follow-up pointer tracing showed that resolver `0x831FCBB8` has a valid linked
+  target for all three members. The immediate next target is instead the
+  squad-led movement path: `SquadBehaviourMoveInFormation`, `OrderMoveTo`, and
+  the scripted route order that should start the mission-2 advance.
+- The same run reported local sign-in state 1 and a successful, nonzero XUID
+  for user 0. Users 1-3 remained signed out. No other traced profile API was
+  called, making a completely stubbed local profile unlikely to be the cause.
+
+### Squad-led movement trace stopping point
+
+- The mission-2 opening objective is `Follow squad`. The squad is expected to
+  lead the player along its route, so the absence of `FollowPlayerOrder` is not
+  sufficient evidence of a fault in this sequence.
+- `friendly_order_trace` now also hooks the shared
+  `OrderRandomWalk`/`OrderPatrol`/`OrderMoveTo` executor at `0x83208730`.
+  No call reached that executor during the opening objective, including a
+  30-second window after all three squad-member states initialized.
+- The `SquadBehaviourMoveInFormation` factory at `0x83229B08` was called twice,
+  producing objects with vtable `0x82A88C24`. This proves the behavior type is
+  registered and instantiated; the failure is later than behavior creation.
+- The shared formation member-update virtual at `0x832172B8` is also traced,
+  filtered to vtable `0x82A88C24`. No actual member-update call was observed.
+  The capture that added this hook later exited with a D3D12 device-loss abort
+  on the graphics worker. The abort stack did not involve AI instrumentation,
+  but the run should not be used as evidence beyond the events logged before
+  the device loss.
+- Static analysis located the `OrderMoveTo` constructor at `0x83205A80`. Its
+  only direct caller is the type-gated factory at `0x8321C190`, which allocates
+  a 0x38-byte order and passes its destination/owner inputs to the constructor.
+  Related constructor variants are called from `0x8321AD04` and `0x8321C320`.
+- No behavior-forcing workaround or gameplay fix has been applied. The next
+  investigation should trace the `0x8321C190` factory gate and the scheduling
+  path that should call the MoveInFormation member update, then determine why
+  neither produces an executable movement order.
+
 ### Lessons from the second codegen
 - First codegen with 76 seeds took about 20 minutes (not 62). One seed,
   `0x83001388`, was a jump-table target inside the function at `0x830012D8` and
@@ -847,4 +924,3 @@ C:\Users\KENP\.copilot\session-state\b0994f26-eb22-4e87-854d-5c87dc373e84\files
 The most recent partial visual captures are
 `bfbc2-before-exit3.png` and `bfbc2-exit3-visible.png`. They are diagnostic
 evidence only and do not prove controllable gameplay.
-
