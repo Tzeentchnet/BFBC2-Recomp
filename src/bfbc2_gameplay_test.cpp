@@ -11,10 +11,10 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <map>
 #include <thread>
-#include <tuple>
 #include <vector>
 #include <utility>
 
@@ -170,7 +170,7 @@ bool SampleThread(rex::Runtime* runtime, rex::system::XThread* thread, StackSamp
 
 void RunGuestSampler(rex::Runtime* runtime, std::atomic<bool>& stop,
                      std::condition_variable& cv, std::mutex& mutex) {
-  using Key = std::tuple<uint32_t, uint32_t, uint32_t, uint32_t>;  // thread, lr, caller0, caller1
+  using Key = std::array<uint32_t, 8>;  // thread id, lr, then six saved return addresses
   std::map<Key, uint32_t> tops;
   std::map<uint32_t, uint32_t> inclusive;  // any frame address -> samples containing it
   uint32_t samples = 0;
@@ -195,7 +195,12 @@ void RunGuestSampler(rex::Runtime* runtime, std::atomic<bool>& stop,
         continue;
       }
       ++samples;
-      ++tops[{sample.thread_id, sample.frames[0], sample.frames[1], sample.frames[2]}];
+      Key key{};
+      key[0] = sample.thread_id;
+      for (int i = 0; i < 7; ++i) {
+        key[i + 1] = sample.frames[i];
+      }
+      ++tops[key];
       for (uint32_t frame : sample.frames) {
         if (frame) {
           ++inclusive[frame];
@@ -214,8 +219,10 @@ void RunGuestSampler(rex::Runtime* runtime, std::atomic<bool>& stop,
                   tops.size());
       for (size_t i = 0; i < sorted_tops.size() && i < 30; ++i) {
         const auto& [count, key] = sorted_tops[i];
-        REXLOG_INFO("[Sampler] top n={} thread={} lr={:08X} c0={:08X} c1={:08X}", count,
-                    std::get<0>(key), std::get<1>(key), std::get<2>(key), std::get<3>(key));
+        REXLOG_INFO(
+            "[Sampler] top n={} thread={} lr={:08X} c0={:08X} c1={:08X} c2={:08X} c3={:08X} "
+            "c4={:08X} c5={:08X}",
+            count, key[0], key[1], key[2], key[3], key[4], key[5], key[6], key[7]);
       }
       std::vector<std::pair<uint32_t, uint32_t>> sorted_incl;
       for (const auto& [addr, count] : inclusive) {

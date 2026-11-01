@@ -310,6 +310,32 @@ sequence repeats across runs (deterministic).
   place both times (setting read but irrelevant to this stall).
 - Next: `Server.JobEnable false`, then `Pathfinding.SubgraphsToLoad`.
 
+### Clarified model of the stall (user, 01:26)
+
+The squad member does **not** follow the player at any point: he walks a
+pre-scripted path of checkpoint locations, and he stops when the scripted sequence
+stops advancing (no next scripted destination), not because free-follow AI fails.
+This supersedes the "follow behaviour is broken" framing. Consequences:
+- Pathfinding/AI-planner experiments are unlikely to help. Negative results so far:
+  `Pathfinding.UseLocalPathfinding` true/false and `Server.JobEnable false` (squad
+  stopped at the same place each time).
+- The thing to find is **what fires the next scripted order**: a level-logic
+  event/trigger volume (player or NPC entering an area), a timer, a Lua/logic-graph
+  node, or a dialogue/VO completion. Pushing him into the vignette area makes the
+  vignette play, so entity-in-area detection works for the NPC; check the
+  **player**-based triggers, timers and the event that should send him to the next
+  checkpoint.
+- Sampler stall signature decoded with full stacks (`out/runs/sampler3.log`):
+  `sub_83401E88 < 833F9BD8 < 833F6BB0 < 833EC378 < 833EC4D0 < 833EC7B8 < 82BDB858`
+  on thread 19 (~115 samples/10 s), i.e. a normal **job-queue task** (same entry
+  `82BDB858` as other worker jobs), terrain/vector heavy, not AI. Likely a side
+  effect of the game state after the sequence stalls, or an unrelated render/
+  terrain job. Thread 10 runs `82B5E588 < 82B5A1D8 < 82B59488 < ... < 82B68AD0`.
+- Questions for the user to check at the stall: Is there an objective marker or
+  text? Does radio/VO dialogue stop playing at the stall? Does entering any area
+  produce chatter? Does the original game make the squad wait for the player to
+  reach a spot, or for dialogue to finish?
+
 ### Lessons from the second codegen
 - First codegen with 76 seeds took about 20 minutes (not 62). One seed,
   `0x83001388`, was a jump-table target inside the function at `0x830012D8` and
