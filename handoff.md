@@ -254,6 +254,27 @@ moving in both states so player movement is not the difference):
   (e.g. `vrefp`, `vctsxs`, `vpkd3d`, `vmaddfp`, rounding/NaN) with the SDK's
   `simde` implementations.
 
+**Vector/atomic instruction audit (result: no bug found).** Instruction mix of the
+stall-signature functions (`sub_83401E88`, `sub_833F9BD8`, `sub_833E1BF8`,
+`sub_833E26E0`, `sub_832A4F58`) was reviewed against the SDK builders
+(`third_party/rexglue-sdk/src/codegen/builders/{vector,memory}.cpp`):
+- `generated/game` contains **zero** `REX_UNIMPLEMENTED` stubs.
+- `vrefp` (exact divide, as Xenia), `vcfsx`/`vctsxs`/`vcsxwfp128`, `vminfp`,
+  `vcmpgefp*`, `vupk{h,l}s{b,h}` (including the intentional `0x60` operand
+  misidentification fixup), `lvlx/lvrx/stvlx/stvrx` (byte reversal handled
+  correctly) and `vupkd3d128 ...,4` (NORMSHORT2, used to build a splat-of-1.0
+  constant; checked lane by lane) all match the PowerPC/Xenia semantics.
+- `mtmsrd`/`mfmsr` + `lwarx`/`stwcx.` in `sub_833E1BF8`/`sub_833E26E0` follow the
+  Xenia convention (`mtmsrd r13` = enter the SDK global lock, other register =
+  leave) with the `stwcx.` retried under that lock; not obviously wrong.
+- Not yet reviewed: `vmsum4fp128` helper, `vrlimi128`, `vperm128/vpermwi128`,
+  `vmaddcfp128`, `vcmpequw128.`, NaN/denormal flush behaviour (`enableFlushMode`).
+So the recompiler is probably not the cause; the stall may be game-level state
+(e.g. an order or navigation request that never completes) and the sampler
+signature may be a symptom. Next: extend the sampler to log full 7-frame stacks
+and thread names for the top entries, replay to the stall, and read the
+parents of `sub_833F9BD8` to see which subsystem runs it.
+
 ### Lessons from the second codegen
 - First codegen with 76 seeds took about 20 minutes (not 62). One seed,
   `0x83001388`, was a jump-table target inside the function at `0x830012D8` and
