@@ -1,0 +1,672 @@
+# BFBC2 Recomp Handoff
+
+## Objective
+
+Reach real, rendered, controllable `SP_01` gameplay without Splash, menus,
+intro movies, or the in-level historical introduction during test runs. Once
+gameplay is stable, verify both guest output and successful D3D12 presentation
+at an average of 29-31 FPS over 60 active seconds.
+
+Menu rendering, video playback, loading screens, and the SP_01 title sequence
+do not satisfy the gameplay milestone.
+
+## Current verified state
+
+- `Default.xex` loads `Game.xex` directly with `--skip_splash=true`.
+- `--auto_start_campaign=true` schedules BFBC2's stock single-player startup
+  routine (`0x82DCBA60`) on the guest main thread.
+- Campaign startup reaches Frostbite `ServerLoad` and `ClientLoad` workers.
+- The original weather null-pointer failure is fixed by reconstructing the
+  level package as a common base plus the SP_01 delta.
+- The runtime package cache mounts three SP_01 composites and reports:
+  - 330 manifest sources.
+  - 234 aliases.
+  - 3 selected-level overlays.
+  - 96 physical sources.
+- The latest debug build succeeds after the package, target-closure, and
+  dirty-disc diagnostic changes.
+- No `bfbc2_recomp` process was left running when this handoff was written.
+
+Rendered, controllable gameplay has not been verified. No valid 60-second
+gameplay cadence measurement exists.
+
+## Milestone (session 2): SP_01 reached, user-confirmed playable
+
+After the handle fix, the thunk seeding and a second Game codegen, the debug
+build boots straight into SP_01. The user confirmed they could move, look around
+and attack at the mission start (they did not leave the starting area).
+`present-cadence` in `out/runs/long1.log` shows about 33.4 ms average between
+swaps (about 30 FPS) with periodic spikes up to 200 ms, in a **debug** build.
+
+Not yet proven: guest-output frame counter vs D3D12 presents, a 60-second
+active-gameplay average in `RelWithDebInfo`, automated control proof, and
+stability beyond the starting area.
+
+### Playtest feedback (user, same build)
+
+1. **Minor graphical issues: white flashes.** No related warnings in
+   `out/runs/long1.log` (only the long-standing `dvd-prb`, `Default.xexp`,
+   `Game.xexp`, XexGetProcedureAddress ordinal 2 lines). Leads, in order:
+   - Test runs use `--readback_resolve=fast` (and `--resolution_scale=1`). Retry
+     with the default resolve mode and compare; white frames are a classic
+     missing/incorrect EDRAM resolve or render-target clear.
+   - Check the D3D12 backend for fallback/"unsupported" counters or shader
+     translation failures at the flash timestamps; capture with RenderDoc/PIX
+     (frame with a flash) and see which pass outputs white.
+   - Debug build only? Re-check in `RelWithDebInfo`.
+2. **Could not progress after the first combat encounters: the scripted
+   vignette to climb the cliff never activated.** Strongest suspect is our own
+   test config: `scripts/Start-GameplayTest.ps1` writes
+   `game/XenonGameSettings.cfg` with `Server.DisableCutscenes true` and
+   `Client.DisableMovies true`. A scripted climb may be a cutscene-class
+   sequence that the server then skips and never completes, leaving the
+   objective stuck. Next experiment: run with only `Client.LoadMenu false`
+   (remove `Server.DisableCutscenes`), then separately test movies. The
+   settings file currently on disk is the 3-line test override; the runner
+   refuses to overwrite it, so edit/remove it deliberately.
+   Other candidates if that is not it: a trigger/volume or script event that
+   depends on a missing recompiled function (watch for `Missing function` /
+   `Unresolved branch`; none logged in this session), or a timing-dependent
+   game-state callback. Capture a log with `--log_level=debug` limited to
+   `krnl`/`core` around the encounter if config is not the cause.
+   Note: a bypass of the historical intro is still wanted for automated tests,
+   so keep a separate "full-fidelity" run mode for progression testing.
+
+### Graphics settings investigation (static, from the Game image strings)
+
+**Mechanism.** BFBC2 is Frostbite 1.x. `game/XenonGameSettings.cfg` is read by the
+game's settings system as lines of `Category.Property value` (we already use
+`Client.LoadMenu false`). The category is the registered settings struct name
+without the `Settings` suffix (literal strings `StaticCull.Enable`,
+`StaticCull.MergePassCount`, `Render.EdgeModelLodScale` confirm it). The cfg
+file is read at launch, so changes need a restart. Also a Lua hook exists
+(`dice.SettingsManager:globalApplySettings`) and `resetSettings/saveSettings`.
+Everything below is **unverified at runtime** (names taken from the struct
+property string tables; categories are inferred). Test each by adding the line
+to the cfg and checking for a visible change.
+
+| Want | Candidate setting(s) | Notes |
+|---|---|---|
+| Shadow distance | `WorldRender.ShadowmapViewDistance` | main shadow range |
+| Shadow quality | `WorldRender.ShadowmapWidth`, `ShadowmapHeight`, `ShadowmapSliceCount`, `ShadowmapSliceSchemeWeight`, `ShadowmapFirstSliceScale`, `ShadowViewportScale`, `ShadowmapMinScreenArea` | cascade resolution/count |
+| Shadows on/off | `WorldRender.ShadowmapsEnable`, `Render.ShadowsEnable`, `Render.NiceShadowsEnable` | |
+| Terrain shadow range | weather/level data `LowResShadowViewDistanceMultiplier`, `ExtendedTerrainShadowsEnable` | level data, not cfg |
+| Overall view distance | `Render.ViewDistance`, `Render.ForceFov`; weather data `WorldViewDistance` | |
+| Mesh LOD | `Render.EdgeModelLodScale`, `Render.EdgeModelForceLod`, `Render.EdgeModelScreenAreaScale`, `Render.EdgeModelUseMainLodEnable` | dynamic/edge models |
+| Terrain LOD | `VisualTerrain.GeometryLodScale`, `VisualTerrain.ForceGeometryLodLevel`, `VisualTerrain.ZPassDistance`, `VisualTerrain.PatchLodTransitionsEnable` | category prefix unverified (`VisualTerrain` vs `Terrain`) |
+| Vegetation LOD | `Overgrowth.GlobalLodScale`, `UseMaxShadowLOD`, `HiLodEnable`, `AdaptiveLod*`, `LodBlendEnable`; `VisualTerrain.UndergrowthDensityScale` | `OvergrowthSettings` struct |
+| Per-asset LOD distances | `LodDistance0-4` / `LodScale` are **asset data** inside the level bundles, not cfg settings | would need patching the package or hooking |
+| Texture filtering | `ShaderSystem.MaxAnisotropy`, `MipmapBias`, `ForcePointFiltering`, `SimpleTexturesEnable`, `XenonTrilinearThreshold` | struct inferred from neighbouring strings |
+| Texture size/quality | no obvious cfg setting; textures are streamed per-asset (mesh streaming: `MeshStreaming.PoolSize`, `MaxPendingLoadCount`) | host-side below |
+
+**Host-side knobs (ReXGlue SDK cvars, command line):** `--resolution_scale`
+(draw resolution scale), `--anisotropic_override`, `--draw_resolution_scale_x/y`,
+`--native_2x_msaa`, `--texture_cache_memory_limit_soft/hard`,
+`--present_fsr_*`. These apply to any game with no guest changes and are the
+most reliable route for texture filtering/resolution.
+
+**Not possible from the cfg:** Xbox 360 texture resolution baked into assets.
+Raising it requires higher-res source data that does not exist on the disc.
+
+**Experiment plan (needs a restart each):**
+1. Baseline run, then add one candidate per run, e.g.
+   `WorldRender.ShadowmapViewDistance 400`, and compare screenshots.
+2. If a name is wrong the loader may log or silently ignore it. Check
+   `out/runs/*.log` at debug level for settings messages; if nothing, use the
+   Lua `dice.SettingsManager` path or hook `loadSettings` to dump the registered
+   property table (this would give the authoritative list).
+3. Prefer `--anisotropic_override=16` and `--resolution_scale=2` as safe first
+   tests of the host-side route.
+
+### Experiment results (cutscenes enabled, user playtest)
+
+- **Darkness was `--readback_resolve` left at default.** With the 3-line test
+  config or the 1-line config, the game is only correctly lit with
+  `--readback_resolve=fast`. Keep it in every launch. The default mode is a real
+  renderer bug (resolve readback gives a too-dark image) worth fixing in the SDK
+  later; it may also explain the earlier "white flashes" (different resolve path).
+- **Enabling cutscenes/movies (config reduced to `Client.LoadMenu false`) did
+  not fix the cliff vignette**, and the user reports no NPC appears on top of the
+  cliff. So `Server.DisableCutscenes` is not the cause. The "more broken" look
+  is probably the game now playing (or trying to play) its cutscene path.
+- Log evidence (`out/runs/cutscenes-on-fast.log`): no failed opens, no short
+  reads, no `Missing function`/`Unresolved branch`, no abort. Only 5 of the 17
+  `dist/xenon/async/levels/sp_01/cutscene/c_*.fbrb` bundles were opened, plus
+  `Output/Xenon/AI/Levels/SP_01/{Infantry,Vehicle}/PathData.hpd`. The game never
+  *requested* the vignette's data, so the trigger is not firing rather than
+  failing to load.
+- Leading hypotheses (untested):
+  1. Mission logic is waiting on an event we never deliver, most likely audio:
+     BFBC2 SP progression is tied to dialogue/VO completion
+     (`streaming_vo_en-00.fbrb` opened 16 times). Check that sound-finished
+     notifications/XMA stream-complete callbacks reach the game.
+  2. Kill/objective counting after the first encounter (AI death events).
+  3. A host-timing dependency (timers, `KeWaitForSingleObjectEx` timeouts,
+     vblank pacing) that stalls a server job.
+  4. AI/pathfinding for the climbing NPC (PathData.hpd was loaded; navmesh use
+     could still fail).
+- Next diagnostics: run with `--log_level=debug` but filter out XMA noise; log
+  `KeSetEvent`/notification traffic and `XamNotify` broadcasts around the
+  encounter; attach LLDB when stuck and list the guest main/server thread stacks
+  to see what they wait on; ask the user what happened right before (all enemies
+  dead? any VO line or objective text?).
+
+**Root cause of the blocked mission (user finding): the squad member stops
+moving halfway through the mission.** If the player manually pushes them to the
+vignette point the vignette plays and the mission continues. So the trigger,
+script and cutscene data all work; the **squad AI movement/follow** stalls.
+This supersedes hypotheses 1-3 above (audio/timing/kill counts); hypothesis 4
+(AI pathfinding) is now the lead. Notes:
+- `PathfindingSettings` exposes `SubgraphsToLoad`, `PathdataSectorOffsets`,
+  `UseLocalPathfinding`, `AccidentDetection`: path data is loaded in sectors
+  around the player from `GAME:\Output\Xenon\AI\Levels\SP_01\Infantry\PathData.hpd`
+  (opened once per run). A stall could be a sector/subgraph not (re)loading,
+  a failed async request, or a read that returns data the game rejects.
+- Added an INFO trace `[PathData] read offset= len= got= status= path=` for
+  every NtReadFile on `.hpd` files (`xboxkrnl_io.cpp`). Compare the read
+  pattern when the squad moves vs. when it stalls (do reads stop? is the
+  last offset the end of a sector?). `[HandleTrace]` logging was removed.
+- Other suspects: Havok jobs (`Server.JobEnable`, SPU-style job emulation),
+  fixed-timestep/frame pacing in the server AI update (the 30 FPS limiter),
+  Havok raycast/collision differences blocking the squad member, animation
+  or locomotion states not advancing.
+- Cheap experiments: `Server.JobEnable false` in the cfg; run without
+  `--d3d12_present_frame_limiter` to see if the AI is time-dependent; compare
+  against holding the player still vs. moving fast (does the squad follow only
+  while the player is within a range?).
+
+**Squad-stall evidence (run `out/runs/squad-stall.log`, ~23:47-23:54):**
+- 17 `[PathData]` reads in total, all `status=0 got==len`, sequential stream
+  reads (offset -1). Infantry file is 10,473,228 bytes; only ~876 KB had been
+  read when the squad stopped following (bursts at 23:47:17 start, 23:50:45
+  big sector load of ~560 KB, then 23:52:07/30/32). No failed or short read, so
+  path-data I/O is not the failure. The last read was ~2 minutes before the
+  stall report, so the AI had stopped requesting new sectors, or never needed
+  them.
+- LLDB snapshot while stalled (`lldb --batch ... thread backtrace all`, 58
+  threads, ~20 s, game survived): **no deadlock.** Guest main thread running
+  (`sub_832DCB90` ... `sub_82010158`), job workers idle in the normal wait
+  `sub_82FA4738`, others running `sub_831E0D48`, `sub_833FD0D8` (SIMD math,
+  likely animation/physics) and `sub_830F2328`. The AI is alive but not
+  advancing. Next: map those guest functions, then take 2-3 snapshots a few
+  seconds apart to see whether the same functions repeat (a spin) or vary.
+- Open question: does the NPC stop at the same place every run? If yes, it is
+  deterministic (nav data / collision / trigger at that spot); if not, timing.
+
+**Squad stall is deterministic** (user: stops at the same place every run, as
+soon as he has no pre-scripted location to move to next). So scripted
+`MoveTo` orders work, the free "follow the player" behaviour does not.
+- Resource check: the reconstructed `levels/sp_01/level-00.fbrb` composite
+  (`out/game-composite-concat-test`, 3 gzip members, 434 MB decompressed) contains
+  `AI/Squads.dbx`, `AI/Formations.dbx`, `SquadBehaviours`, `FollowPlayerOrder`,
+  `FollowPlayer` (OrderSettings) and `FollowLeaderIntoVehicle`. Names are in the
+  bundle; **data bodies were not verified**. A missing-resource cause is less
+  likely but not eliminated. (FbRB layout: `FbRB` + 4-byte size, then 3 gzip
+  members; scan with `zlib.decompressobj(31)` in a loop.)
+- So the failing part is probably code behaviour, not data. Hypotheses:
+  1. Follow logic issues a *dynamic* path query to the player's position (scripted
+     moves use pre-set nodes). A pathfinding query/A* step returns failure, e.g. a
+     float/vector instruction mismatch in recompiled code (`vrsqrtefp`,
+     `vrefp`, `fsel`, `fcfid`, compare/NaN handling) or Havok ray/collision
+     query returning no hit.
+  2. The follow order needs the player's velocity/position history, which depends
+     on a timing source (`KeQueryPerformanceFrequency`, `KeQuerySystemTime`,
+     tick/time-base) that is wrong or coarse.
+  3. The order system waits on a notification/event that never fires.
+- Next steps: (a) relaunch, wait at the stall, and take 3 LLDB snapshots 5 s apart
+  (the game was closed before this could be done); identify guest functions that
+  recur, then read their generated code for vector/float ops; (b) log
+  `KeQueryPerformanceCounter`/time calls near the AI thread; (c) compare
+  behaviour with `--d3d12_present_frame_limiter=false`; (d) try the cfg order
+  settings (`Order.*` from `OrderSettings`) and `Server.JobEnable false`.
+
+### Lessons from the second codegen
+- First codegen with 76 seeds took about 20 minutes (not 62). One seed,
+  `0x83001388`, was a jump-table target inside the function at `0x830012D8` and
+  produced `Unresolved branch from 0x830013F8 to 0x830012D8` (exit 3). Fix: drop
+  seeds that follow a plain `b` and are longer than a 4-word thunk. Ten were
+  dropped (`0x82C0C368 0x82C41CF0 0x82F991F8 0x82F9E4E0 0x82F9E658 0x82F9F1C4
+  0x82FA899C 0x82FCD220 0x83001388 0x8351C6CC`); 66 stay seeded. If one of the
+  dropped ones turns out to be a real function, bridge or re-seed it.
+- A run ends cleanly in this state; exit 3 after seeding means check the
+  `Unresolved branch` / `Missing function` FATAL line first.
+
+### Next
+1. Remove the `[HandleTrace]` INFO logging and fold SDK diagnostics into `patches/`.
+2. Gameplay-proof automation: detect local player/camera, inject movement, frame diffs.
+3. Walk beyond the starting area to find further missing functions or crashes.
+4. `RelWithDebInfo` build, then the 60 s cadence measurement with separate
+   guest-frame and present counters.
+
+## Investigation log: stall / dirty-disc / exit code 3 (session 2)
+
+Rule of thumb learned: the three symptoms below were **different bugs**, and
+the exit-code-3 / silent-stall ones are now explained.
+
+### Findings (all verified in logs or LLDB, not guesses)
+
+1. **Silent stall = modal CRT assert dialog.** LLDB batch attach
+   (`lldb --batch -o "process attach --pid N" -o "thread backtrace all" -o detach`,
+   about 20 s, no `lldb-server` trouble) showed the guest main thread and three
+   worker threads blocked in `MessageBoxW` <- `_wassert` <-
+   `xeKeWaitForSingleObject` (`xboxkrnl_threading.cpp:826`, `assert_always`
+   because `XObject::GetNativeObject` returned null) <-
+   `RtlEnterCriticalSection` <- guest `sub_82BDA7C0`. In a debug build the
+   assert is a modal dialog, so the process looks hung. The `GetNativeObject`
+   `default:` case fires for an unsupported dispatch-header type. A diagnostic
+   in `xobject.cpp` now logs type, guest address, thread and the 28 header
+   bytes before asserting. **Not yet captured with the new diagnostic**
+   (the handle bug below masked it), so the offending CS header is still
+   unexplained. It was seen only in one LLDB capture, so it may be a
+   consequence of the handle-reuse bug (a closed/recycled object).
+2. **Exit code 3 = `REX_FATAL` for an unregistered indirect call target**
+   (`InvalidFunctionTrap` -> abort), not a CRT assert. Earlier runs lost the
+   FATAL line to log rotation. Confirmed with the new abort report plus log:
+   `Call to invalid or unregistered function at guest address 0x82EB2928`.
+3. **Dirty-disc = NtClose double-close + immediate handle reuse.**
+   `Dirty-disc guest context` gave caller `sub_82BC1710` (a file stream
+   position query, calls `NtQueryInformationFile` class 14). New warnings
+   showed `[NtQueryInformationFile] INVALID_HANDLE handle=0xf80000c8 class=14
+   other_type=2`. `[HandleTrace]` showed:
+   - thread 15 closes file handle `0xf80000c8`, reopens
+     `GAME:\dist\xenon\async\ondemand_sounds-00.fbrb`, which receives the same
+     value `0xf80000c8`;
+   - thread 6 then runs a stale cleanup batch (`c8`, `314`, `318`, `31c`) and
+     closes `0xf80000c8` again, destroying the new file;
+   - the next query on thread 15 hits an Event that took the slot.
+   Root cause: guest closes the same handle twice and
+   `ObjectTable::FindFreeSlot` always reuses the lowest free slot immediately
+   (`last_free_entry_` was never advanced after allocation).
+   **Fix applied:** `ObjectTable::AddHandle` now allocates round-robin
+   (`src/system/util/object_table.cpp`). After it, 6/6 runs had no dirty-disc
+   and no INVALID_HANDLE, and loading progressed far enough to hit missing
+   function targets instead.
+
+### Newly found missing guest functions (temporary bridges)
+
+Hit one at a time via `Missing function 0x... words: ...` (raw big-endian words
+dumped by `InvalidFunctionTrap`, patch in `rexglue-gameplay-diagnostics.patch`).
+Each is seeded in `config/game_functions.toml` and bridged in
+`src/bfbc2_gameplay_test.cpp` until the next Game codegen run:
+
+| Address | What it is |
+|---|---|
+| `0x82EB2928` | vtable thunk, tail-calls slot +0x18 of object at `[this+4]+288` |
+| `0x82EB2940` | vtable thunk, picks `[x+544]`/`[x+548]` from bit 7 of byte `[x+276]`, tail-calls slot +0x1C |
+| `0x83053CC8` | arg-shift thunk -> `0x834ECFE0` |
+| `0x83053CE0` | arg-shift thunk -> `0x834ED090` |
+
+Plus the five older ones listed under blocker 3 below. **More are likely**:
+codegen's function discovery misses tiny tail-branch thunks following a
+discovered function (padding word `00000000` then the next function). Every new
+miss costs one ~3-4 minute run, so batch work: after the next miss, scan the
+neighbours of the fault address for the same pattern and seed them all, then
+run the 62-minute codegen once rather than bridging indefinitely.
+
+A fifth miss, `0x83053CB8` (`mr r11,r3; mr r3,r4; addi r4,r11,16; b 0x834ED1F0`),
+was hit right after the first four. Instead of continuing one-per-run, an offline
+scan of the Game image found likely further misses:
+
+- Image dump: `C:\Users\KENP\.copilot\session-state\b0994f26-eb22-4e87-854d-5c87dc373e84\files\game-xex-dump\Game_82A00000_01400000.bin`
+  (base `0x82A00000`, size `0x1400000`, big-endian).
+- Method: find 4-byte-aligned big-endian words **in data** whose value lies in
+  the registered code range, is not a registered function (`generated/game/bfbc2_recomp_init.cpp`)
+  and is not already seeded. These are vtable / adjustor-thunk entries that
+  codegen never saw. 432 hits; 115 follow a terminator (`blr`/`bctr`/`b`/padding).
+  Filtered to short (<= 8 words), 8-byte-aligned, no `bl`, not in the import
+  stub area (`>= 0x8353E000`) and not the register save/restore helpers
+  (`0x82F8B000-0x82F8C700`): **76 addresses were appended to
+  `config/game_functions.toml`** (after `0x831887F8`).
+- Script lived in the session scratchpad (not committed). Re-create it from the
+  description above if more misses appear. False positives (jump-table targets
+  that were seeded as functions) are possible; if codegen or a later run
+  misbehaves around a newly seeded address, check that first.
+- The Game codegen was started in the background right after seeding
+  (`out/runs/codegen.log`, ~62 minutes). **After it finishes:** regenerate
+  (`cmake --preset win-amd64-debug`), rebuild `bfbc2_recomp`, then rerun the
+  campaign. The temporary bridges in `src/bfbc2_gameplay_test.cpp` are guarded by
+  `!dispatcher->GetFunction(addr)`, so they become inert automatically once the
+  generated versions exist; remove them only after an equivalence run passes.
+
+### Tooling added this session
+
+- `src/main.cpp`: SIGABRT / `std::terminate` / CRT-assert hooks write
+  `bfbc2_abort_report.txt` (reason, assert text, symbolized native stack) and
+  exit 3. Lives in repo root; ignore/delete between runs.
+- `scripts/Start-GameplayTest.ps1`: unique `out/runs/run-<ts>.log`, redirected
+  stdout/stderr, rotation warning, prints abort report, classifies exit code
+  (timeout / abort=3 / exit 1 / access violation). Use
+  `-UseExistingMatchingOverride` because `game/XenonGameSettings.cfg` is
+  already present with the exact required content.
+- SDK diagnostics (all intentionally dirty in `third_party/rexglue-sdk`):
+  `xobject.cpp` (GetNativeObject header dump), `xboxkrnl_io_info.cpp` (warn on
+  Query/SetInformationFile failures), `xboxkrnl_io.cpp` (warn on short/failed
+  NtReadFile and `[HandleTrace] create`), `xboxkrnl_ob.cpp` (`[HandleTrace]
+  close` with object type), `function_dispatcher.cpp` (missing-function word
+  dump), `object_table.cpp` (round-robin fix, **keep**).
+  **TODO:** fold these into `patches/*.patch`; the `[HandleTrace]` INFO lines
+  are noisy and should be demoted to trace/debug or removed once stable.
+
+### Areas still worth investigating
+
+- Run time: from "campaign executed" to the next fault takes about 3.5 minutes.
+  Something in `ServerLoad`/`ClientLoad` is slow (debug build, heavy logging, or
+  waits). Profile once the load completes.
+- Why the guest double-closes handle `0xf80000c8`: thread 6's cleanup batch
+  holds a stale file handle. Round-robin allocation hides it; if a hardware
+  trace is ever available, compare handle numbering. Also consider whether
+  NtClose should return an error code the guest relies on.
+- The `GetNativeObject` unsupported-type assert (finding 1) if it recurs.
+- Build is **debug**: asserts become modal dialogs. Consider
+  `_CrtSetReportMode(_CRT_ASSERT, 0)` or an abort-on-assert switch in test runs
+  so failures exit instead of hanging.
+
+## Current blockers
+
+### 1. Intermittent dirty-disc failure during `ClientLoad`
+
+The run captured in `out/abort-capture.log` reached:
+
+- Campaign callback execution.
+- `ServerLoad`.
+- `ClientLoad`.
+- `XamShowDirtyDiscErrorUI` approximately two seconds after `ClientLoad`
+  started.
+
+Relevant final events:
+
+```text
+20:55:06.287 SetThreadName(24, ClientLoad)
+20:55:08.250 XamShowDirtyDiscErrorUI called! user_index=0
+20:55:08.250 This indicates a disc/file read error
+```
+
+That process returned exit code `1`. Standard output and standard error were
+empty. The only logged failed `NtCreateFile` before the level load was the
+long-standing writable probe for `GAME:\dvd-prb`; no level archive open failure
+was logged.
+
+`XamShowDirtyDiscErrorUI` is reached through guest wrapper
+`sub_82FA3BE0`. There are ten generated callers. The exact caller was not
+captured in this run.
+
+An SDK diagnostic was added to log the guest thread, LR, SP, and four PPC stack
+return addresses when `XamShowDirtyDiscErrorUI` is called:
+
+- `third_party/rexglue-sdk/src/kernel/xam/xam_ui.cpp`
+- `patches/rexglue-gameplay-diagnostics.patch`
+
+The diagnostic build succeeded, but the next run did not reproduce the
+dirty-disc call.
+
+### 2. Unlogged exit code 3 after `ClientLoad`
+
+The next run is in:
+
+- `out/dirty-disc-context.1.log`
+- `out/dirty-disc-context.log`
+
+The log rotated at approximately 5 MiB because debug-level XMA messages are
+extremely noisy. This run reached:
+
+```text
+20:58:15.088 SetThreadName(23, ServerLoad)
+20:58:30.006 SetThreadName(24, ClientLoad)
+20:58:32.894 BroadcastNotification(id=0xa000003, data=0)
+```
+
+The process continued emitting only XMA debug messages and then returned exit
+code `3`. It did not log:
+
+- `XamShowDirtyDiscErrorUI`.
+- `REX_FATAL`.
+- An unregistered indirect target.
+- An assertion message.
+- A shutdown or window-close path.
+
+Standard output and standard error were empty, and no matching new Windows
+Application Error / WER event was found.
+
+On Windows, ReXGlue's `std::abort()` paths return code `3`, so this status is
+consistent with a fatal assertion or terminate path. However, the exact abort
+site is not yet proven. Single-argument `assert_true` calls currently use the
+CRT `assert` macro and may abort without going through the ReXGlue logger.
+
+Earlier runs did create WER access-violation reports in
+`bfbc2_recomp_Game.dll` at module offset `0x16604EE`. Those reports were from
+earlier overlay experiments around 20:22 and 20:31 and are not evidence for the
+latest exit-code-3 run.
+
+### 3. Five confirmed targets still use temporary host bridges
+
+The completed Game codegen batch successfully generated and registered
+`0x831887F8`. Runtime logs report 54,638 registered Game functions.
+
+Five targets were discovered after that batch. They are seeded in
+`config/game_functions.toml` and have disassembly-backed temporary
+implementations in `src/bfbc2_gameplay_test.cpp`, but they are not present in
+`generated/game` yet:
+
+- `0x82C6F590`
+- `0x82E02108`
+- `0x82EAFC18`
+- `0x82EB0558`
+- `0x82EB0AC8`
+
+Do not remove these bridges until a new Game codegen run contains all five
+functions and a runtime equivalence test passes.
+
+## Package-overlay validation
+
+The permanent runtime cache is byte-for-byte identical to the known manual
+concatenated-gzip composites in
+`out/game-composite-concat-test/dist/xenon/levels/sp_01`.
+
+| Archive | Runtime cache file | Size | SHA-256 | Equal |
+|---|---|---:|---|---|
+| `level-00.fbrb` | `overlay-c43ac3447f4b4080.fbrb` | 211,700,803 | `2DD4696AD786402A1399D184A01174BF484E73D2D73572438EB6240B4947D22F` | Yes |
+| `loader-00.fbrb` | `overlay-896b1bd903293ef9.fbrb` | 1,562,542 | `005FD1A948A6744994421B0853E9F29E4DB4793DDAB73479F7021D4189FEBFF9` | Yes |
+| `ingame-00.fbrb` | `overlay-79a5d9408ff1e9b0.fbrb` | 4,257,453 | `1FD010055EE576199B4DCE13444A046371484F244109628D590B7EF1C78AB6C8` | Yes |
+
+This rules out a byte-generation difference between the permanent cache and
+the known manual composite. It does not yet rule out:
+
+- A missing logical resource inside the otherwise valid composite.
+- A read, seek, EOF, or async-I/O semantic mismatch.
+- A race in package/resource loading.
+- A guest failure unrelated to package I/O.
+
+The cache is under:
+
+```text
+%USERPROFILE%\Documents\bfbc2_recomp\cache\bfbc2_package_overlays_v1
+```
+
+## Important implementation details
+
+### Package semantics
+
+- `package.mft` contains 330 sources and 429 targets.
+- SP_01 archives are deltas over `levels/sp_common`.
+- Manifest targets are applied in reverse:
+  1. Add common active entries.
+  2. Apply SP_01 active replacements.
+  3. Apply SP_01 tombstones as deletions.
+- Payload offsets refer to the concatenated uncompressed payload address space.
+- Original gzip payload members are concatenated without recompressing.
+- Only the selected level, defaulting to `levels/sp_01`, is materialized to
+  avoid many gigabytes of repeated common-level data.
+
+### Direct campaign startup
+
+- Startup function: `0x82DCBA60`.
+- UI singleton slot: `0x83CA2298`.
+- Startup argument: `r4 = 1`.
+- The callback is queued after Game initializes and delivered from a guest
+  kernel boundary on the main guest thread.
+
+### Supported disc
+
+- Size: `7,838,695,424` bytes.
+- SHA-256:
+  `A35879C8EB1AAEB3AB30EA9EDDB2966287DB7BD264F93E33C667093346A99FA2`.
+
+Do not commit files from `game/`, generated proprietary code, extracted
+archives, or the disc image.
+
+## Worktree state
+
+No new commit was created during this continuation.
+
+Root changes include:
+
+- Modified:
+  - `CMakeLists.txt`
+  - `config/game_functions.toml`
+  - `docs/Architecture.md`
+  - `docs/FileFormats.md`
+  - `scripts/Initialize-Sdk.ps1`
+  - `scripts/Start-GameplayTest.ps1`
+  - `src/bfbc2_gameplay_test.cpp`
+  - `src/main.cpp`
+- New:
+  - `patches/rexglue-gameplay-diagnostics.patch`
+  - `patches/rexglue-sdl-miniz-apis.patch`
+  - `patches/rexglue-vfs-full-path-symbolic-link.patch`
+  - `patches/rexglue-vfs-longest-symbolic-link.patch`
+  - `patches/rexglue-vfs-status-codes.patch`
+  - `src/bfbc2_gzip.cpp`
+  - `src/bfbc2_gzip.h`
+  - `src/bfbc2_package_manifest.cpp`
+  - `src/bfbc2_package_manifest.h`
+
+`third_party/rexglue-sdk` is intentionally dirty with root-managed runtime,
+codegen, VFS, thread-callback, and diagnostics changes. Its nested ImGui and SDL
+submodules are also dirty. Do not reset, clean, or check out the SDK tree.
+
+Committed baseline:
+
+- `c1f43fc` - Bootstrap BFBC2 recomp runtime
+- `736e386` - Document BFBC2 recomp architecture
+- `3643b35` - Advance direct campaign bring-up
+- `04d5534` - Document Skate 3 recomp lessons
+
+## Ordered next steps
+
+### 1. Capture the exit-code-3 origin
+
+Do this before changing package logic again.
+
+1. Use an info-level run or suppress repetitive XMA debug messages so the main
+   log does not rotate.
+2. Add a diagnostic path for single-argument ReXGlue assertions so every failed
+   assertion records its expression, file, and line before aborting.
+3. If logging still does not identify the site, launch normally and attach
+   LLDB shortly after `ClientLoad` begins. Break on:
+   - `abort`
+   - `std::terminate`
+   - `rex::FatalError`
+   - ReXGlue assertion-failure helpers
+4. Capture the native stack, current guest thread, `PPCContext`, guest LR, SP,
+   and `last_indirect_target`.
+5. Avoid leaving LLDB attached for the whole load. Long-lived attachment has
+   previously destabilized `lldb-server`.
+
+LLVM tools are installed under:
+
+```text
+C:\Program Files\LLVM\bin
+```
+
+### 2. Diagnose dirty-disc only if it recurs
+
+1. Confirm the new `Dirty-disc guest context` line is emitted.
+2. Map the first caller outside `sub_82FA3BE0` to the generated Game function.
+3. Record the last unsuccessful or short:
+   - `NtCreateFile`
+   - `NtReadFile`
+   - seek/query operation
+4. Include the host/VFS path associated with the file handle.
+5. Fix the exact I/O or missing-resource cause; do not bypass the dirty-disc
+   path.
+
+### 3. Finalize the five pending generated targets
+
+Run:
+
+```powershell
+$env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
+cmake --build --preset win-amd64-debug --target bfbc2_recomp_codegen --parallel
+cmake --preset win-amd64-debug
+cmake --build --preset win-amd64-debug --target bfbc2_recomp --parallel
+```
+
+The previous full Game codegen took approximately 62 minutes.
+
+After generation:
+
+1. Verify all five `sub_<address>` functions appear in declarations,
+   initialization, registration, and generated code.
+2. Remove only the corresponding temporary functions and registrations from
+   `src/bfbc2_gameplay_test.cpp`.
+3. Rebuild.
+4. Repeat the original-root campaign test and prove equivalent or better
+   behavior.
+
+### 4. Harden the gameplay runner
+
+`scripts/Start-GameplayTest.ps1` still needs to:
+
+- Pass a unique `--log_file`.
+- Redirect stdout and stderr to unique files.
+- Report rotated logs.
+- Distinguish timeout termination, guest exit, abort, access violation, and
+  normal shutdown.
+- Preserve exact-PID timeout handling.
+- Continue protecting user-owned `XenonGameSettings.cfg`.
+
+### 5. Reach and prove gameplay
+
+After the load failure is fixed:
+
+1. Preserve required SP_01 initialization.
+2. Bypass only the historical title/cutscene sequence.
+3. Detect an authoritative local player and gameplay camera.
+4. Inject a bounded movement/look sequence.
+5. Capture frame-difference evidence showing control of the 3D world.
+
+### 6. Measure and tune cadence
+
+1. Add separate counters for:
+   - Guest output frames.
+   - Successful D3D12 presents.
+2. Build `RelWithDebInfo`.
+3. Run 60 active gameplay seconds.
+4. Require each average to be between 29 and 31 FPS.
+5. Tune only after classifying the limiter as CPU, GPU, wait, or double-pacing.
+
+## Useful logs and artifacts
+
+- `out/abort-capture.log` - run that reproduced dirty-disc during
+  `ClientLoad`.
+- `out/dirty-disc-context.1.log` and
+  `out/dirty-disc-context.log` - rotated exit-code-3 run.
+- `out/target-closure-04.log` - last recorded missing target
+  `0x82C6F590`.
+- `out/target-closure-05.log` - first run with all five current temporary
+  bridges.
+- `out/target-closure-05-debug.log` - debug run before the latest diagnostics.
+- `out/game-composite-concat-test` - known manual composite mirror.
+- `%USERPROFILE%\Documents\bfbc2_recomp\cache\bfbc2_package_overlays_v1` -
+  permanent runtime overlay cache.
+
+Session-only screenshots and the Game image dump are under:
+
+```text
+C:\Users\KENP\.copilot\session-state\b0994f26-eb22-4e87-854d-5c87dc373e84\files
+```
+
+The most recent partial visual captures are
+`bfbc2-before-exit3.png` and `bfbc2-exit3-visible.png`. They are diagnostic
+evidence only and do not prove controllable gameplay.
+
