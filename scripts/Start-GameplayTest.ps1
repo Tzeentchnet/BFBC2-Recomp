@@ -12,7 +12,12 @@ param(
     [ValidateRange(0, 60000)]
     [int]$CampaignHoldMilliseconds = 0,
 
-    [switch]$UseExistingMatchingOverride
+    [switch]$UseExistingMatchingOverride,
+
+    # Start another single-player level, e.g. SP_02. Adds the Server.Level and
+    # Client.Level settings and selects the matching package overlay.
+    [ValidatePattern("^SP_[0-9]{2}$")]
+    [string]$Level = "SP_01"
 )
 
 Set-StrictMode -Version Latest
@@ -48,6 +53,9 @@ $overrideText = (
     "Client.DisableMovies true`r`n" +
     "Server.DisableCutscenes true`r`n"
 )
+if ($Level -ne "SP_01") {
+    $overrideText += "Server.Level Levels/$Level`r`nClient.Level Levels/$Level`r`n"
+}
 $encoding = [System.Text.ASCIIEncoding]::new()
 $overrideBytes = $encoding.GetBytes($overrideText)
 $createdOverride = $false
@@ -89,6 +97,7 @@ try {
         "--game_data_root=`"$resolvedGameDataRoot`""
         "--skip_splash=true"
         "--auto_start_campaign=true"
+        "--campaign_level=$Level"
         "--auto_start_campaign_hold_ms=$CampaignHoldMilliseconds"
         "--mnk_mode=true"
         "--resolution_scale=1"

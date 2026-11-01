@@ -3,7 +3,9 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <cctype>
 #include <cstring>
+#include <string>
 #include <exception>
 
 #ifdef _WIN32
@@ -26,6 +28,9 @@
 #include "bfbc2_package_manifest.h"
 #include "bfbc2_recomp_app.h"
 
+REXCVAR_DEFINE_STRING(campaign_level, "", "BFBC2/Debug",
+                      "Start this single-player level instead of SP_01, e.g. SP_02 "
+                      "(also selects the matching package overlay)");
 REXCVAR_DEFINE_BOOL(skip_splash, false, "BFBC2/Debug",
                     "Skip Splash.xex and load Game.xex directly");
 
@@ -98,6 +103,19 @@ struct AbortDiagnostics {
 } // namespace
 
 void Bfbc2RecompApp::OnPostLoadXexImage() {
+  const std::string campaign_level = REXCVAR_GET(campaign_level);
+  if (!campaign_level.empty()) {
+    if (campaign_level.size() != 5) {
+      REX_FATAL("--campaign_level must look like SP_02 (got '{}')", campaign_level);
+      return;
+    }
+    std::string overlay = "levels/" + campaign_level;
+    for (char &c : overlay) {
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    rex::cvar::SetFlagByName("package_overlay_level", overlay);
+  }
+
   if (!bfbc2::RegisterPackageManifestAliases(*runtime())) {
     REX_FATAL("Cannot register BFBC2 package-manifest aliases");
     return;

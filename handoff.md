@@ -358,6 +358,46 @@ Ideas to test, in order of cost:
 4. RelWithDebInfo build: a faster build will show whether the game logic is
    running behind real time (AI time-slicing) when the stall begins.
 
+### Mission 2 start (fast repro) and the friendly-AI problem is general
+
+- **Start another level:** `scripts/Start-GameplayTest.ps1 -Level SP_02
+  -UseExistingMatchingOverride` (or manually: cfg `Server.Level Levels/SP_02` +
+  `Client.Level Levels/SP_02`, and `--campaign_level=SP_02`). The cfg lines are what
+  select the level (verified: only `sp_02` paths are requested). `--campaign_level`
+  selects the matching package overlay (`package_overlay_level`) and rewrites the
+  `Levels/SP_01` literal at `0x82A1D66C`, but that literal is only a UI/flash name
+  table entry, **not** the load selector (harmless, can be removed). The first
+  attempt that only patched the literal loaded SP_01 files against the SP_02 overlay
+  and the game exited silently. SP_02 loads in about 30 s and has its own
+  `Output/Xenon/AI/Levels/sp_02/Infantry/PathData.hpd`.
+- **Result:** in mission 2 the friendly AI also never moves or follows. So the bug is
+  a general runtime issue (not mission-1 scripting, not the cliff). Enemies move and
+  shoot normally; friendly NPCs shoot but do not move except along scripted
+  checkpoints.
+- **Cfg experiments that did NOT change it** (all in mission 1 or 2):
+  `Pathfinding.UseLocalPathfinding` true/false, `Server.JobEnable false`,
+  `Order.RejectBadGoals false`, `Order.UseTraceLineFallback true`,
+  `Order.FindNearestSearchRadius 200`, `Order.FindNearestDistMax 200`. The `Order.`
+  category name is unverified (struct `OrderSettings`); only `Render.ShadowsEnable`
+  has been confirmed to work.
+- **Key discriminator:** enemy AI moves; friendly squad AI does not move except for
+  scripted waypoint orders. Candidates: the friendly follow/formation order path
+  (`AI/Orders`, `AI/Formations`, `FollowPlayerOrder`), the player-as-squad-leader
+  link (team/squad entity creation for the local player), or something in the
+  player-controllable entity the follow order reads (position/velocity/orientation).
+- **Ideas for the next session:**
+  1. Verify cfg category names by dumping the registered settings (hook the
+     `SettingsManager` registration or call `dice.SettingsManager` from Lua).
+  2. Trace which orders the friendly squad gets: log calls into the order
+     executor/`FollowPlayerOrder` (find via the vtable that references the
+     `FollowPlayerOrder` string) and their return values.
+  3. Check how the player becomes squad leader (`ServerSquadEntity`,
+     `ServerTeamEntity`, `onSquadLeaderPromoted`) and whether a profile/user API
+     (XamUserGetXUID/gamertag/`XamUserGetSigninState`) returns stub values that skip
+     squad creation in single player.
+  4. `--mnk_mode=true` is on for all runs; try without it in case friendly follow
+     reads gamepad-derived state.
+
 ### Lessons from the second codegen
 - First codegen with 76 seeds took about 20 minutes (not 62). One seed,
   `0x83001388`, was a jump-table target inside the function at `0x830012D8` and
