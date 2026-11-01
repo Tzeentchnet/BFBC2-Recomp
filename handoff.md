@@ -336,6 +336,28 @@ This supersedes the "follow behaviour is broken" framing. Consequences:
   produce chatter? Does the original game make the squad wait for the player to
   reach a spot, or for dialogue to finish?
 
+**Playtest detail (user, 01:30):** objective marker is present and audio/VO plays
+fine. At the cliff the squad waits at the bottom until the **NPC** reaches a trigger
+volume, then they drop a ladder to climb. From that segment on "all AI is broken":
+they neither follow nor move on their own. The player **cannot** trigger the
+vignette; the AI has to be pushed into the trigger volume. So the scripted order
+"move to the trigger volume" is never carried out (or its completion is not
+reported); VO/objectives still work. Not yet known whether enemy AI also stops moving
+or fighting after this point, or whether a checkpoint/autosave occurs right before it.
+Info-level log shows no storage/content/save calls and no failed imports around it.
+Ideas to test, in order of cost:
+1. Observe enemy AI after the first encounter (do they move/shoot?). If enemies
+   also freeze, the whole AI update stopped (a stuck Kynapse/AI manager update, a
+   lost job wake-up, or an event never signalled). If only the squad is affected,
+   the scripted order is not being issued/accepted.
+2. Check for a checkpoint/autosave before the stall (HUD icon). If present,
+   trace `XamContent*`/`XamUser*` and `XamShowMessageBox` at debug level.
+3. Debug-level kernel trace of event/semaphore signalling on the AI thread, to
+   catch a lost wake-up (`KeSetEvent`, `NtReleaseSemaphore`, `KeWaitFor*` with
+   timeouts) after the first encounter.
+4. RelWithDebInfo build: a faster build will show whether the game logic is
+   running behind real time (AI time-slicing) when the stall begins.
+
 ### Lessons from the second codegen
 - First codegen with 76 seeds took about 20 minutes (not 62). One seed,
   `0x83001388`, was a jump-table target inside the function at `0x830012D8` and
