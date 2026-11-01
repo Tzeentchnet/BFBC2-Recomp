@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cctype>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <exception>
 
@@ -22,6 +23,8 @@
 #endif
 
 #include <rex/cvar.h>
+#include <rex/filesystem/devices/host_path_device.h>
+#include <rex/filesystem/vfs.h>
 
 #include "generated/default/bfbc2_recomp_init.h"
 
@@ -33,14 +36,57 @@ REXCVAR_DEFINE_STRING(campaign_level, "", "BFBC2/Debug",
                       "(also selects the matching package overlay)");
 REXCVAR_DEFINE_BOOL(skip_splash, false, "BFBC2/Debug",
                     "Skip Splash.xex and load Game.xex directly");
+REXCVAR_DEFINE_STRING(gameplay_test_settings_root, "", "BFBC2/Debug",
+                      "Directory containing the isolated gameplay-test XenonGameSettings.cfg");
 
 namespace {
 
 constexpr uint32_t kLauncherModulePathAddress = 0x82000670;
 constexpr char kSplashModulePath[] = "GAME:\\splash";
 constexpr char kGameModulePath[] = "GAME:\\game";
+constexpr char kGameplayTestSettingsDevice[] = "\\Device\\Bfbc2GameplayTestSettings";
+constexpr char kGameSettingsPath[] = "\\Device\\Harddisk0\\Partition1\\XenonGameSettings.cfg";
+constexpr char kTestSettingsPath[] =
+    "\\Device\\Bfbc2GameplayTestSettings\\XenonGameSettings.cfg";
 
 static_assert(sizeof(kGameModulePath) <= sizeof(kSplashModulePath));
+
+bool RegisterGameplayTestSettings(rex::Runtime& runtime) {
+  const std::string settings_root = REXCVAR_GET(gameplay_test_settings_root);
+  if (settings_root.empty()) {
+    return true;
+  }
+
+  const std::filesystem::path directory(settings_root);
+  const auto settings_path = directory / "XenonGameSettings.cfg";
+  std::error_code error;
+  if (!std::filesystem::is_regular_file(settings_path, error)) {
+    REXLOG_ERROR("Cannot use gameplay-test settings '{}': {}", settings_path.string(),
+                 error ? error.message() : "not a regular file");
+    return false;
+  }
+
+  auto* file_system = runtime.file_system();
+  if (!file_system) {
+    REXLOG_ERROR("Cannot mount gameplay-test settings without a VFS");
+    return false;
+  }
+  auto device = std::make_unique<rex::filesystem::HostPathDevice>(
+      kGameplayTestSettingsDevice, directory, true);
+  if (!device->Initialize() || !file_system->RegisterDevice(std::move(device)) ||
+      !file_system->RegisterSymbolicLink(kGameSettingsPath, kTestSettingsPath)) {
+    REXLOG_ERROR("Cannot mount gameplay-test settings '{}'", settings_path.string());
+    return false;
+  }
+
+  auto* entry = file_system->ResolvePath("game:\\XenonGameSettings.cfg");
+  if (!entry || entry->device()->mount_path() != kGameplayTestSettingsDevice) {
+    REXLOG_ERROR("Gameplay-test settings alias does not resolve to '{}'", settings_path.string());
+    return false;
+  }
+  REXLOG_INFO("Using isolated gameplay-test settings '{}'", settings_path.string());
+  return true;
+}
 
 #ifdef _WIN32
 // Diagnostics for silent exit code 3 (std::abort / CRT assert / terminate).
@@ -103,6 +149,11 @@ struct AbortDiagnostics {
 } // namespace
 
 void Bfbc2RecompApp::OnPostLoadXexImage() {
+  if (!RegisterGameplayTestSettings(*runtime())) {
+    REX_FATAL("Cannot register isolated gameplay-test settings");
+    return;
+  }
+
   const std::string campaign_level = REXCVAR_GET(campaign_level);
   if (!campaign_level.empty()) {
     if (campaign_level.size() != 5) {

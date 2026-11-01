@@ -30,8 +30,18 @@ endif()
 
 rexglue_setup_target(bfbc2_recomp)
 
+if(WIN32 AND TARGET xxHash::xxhash)
+    target_link_libraries(bfbc2_recomp PRIVATE xxHash::xxhash)
+endif()
+
 if(WIN32 AND TARGET rexruntime)
     set_property(TARGET bfbc2_recomp APPEND PROPERTY
         LINK_DEPENDS "$<TARGET_FILE:rexruntime>"
     )
 endif()
+
+add_executable(bfbc2_intro_skip_test EXCLUDE_FROM_ALL tests/bfbc2_intro_skip_test.cpp)
+target_include_directories(bfbc2_intro_skip_test PRIVATE src)
+
+add_executable(bfbc2_synthetic_input_test EXCLUDE_FROM_ALL tests/bfbc2_synthetic_input_test.cpp)
+target_link_libraries(bfbc2_synthetic_input_test PRIVATE rex::runtime)

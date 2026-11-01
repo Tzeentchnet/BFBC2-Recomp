@@ -20,6 +20,10 @@ param(
 
     [switch]$TraceFriendlyOrders,
 
+    [switch]$TraceIntro,
+
+    [switch]$KeepIntro,
+
     # Start another single-player level, e.g. SP_02. Adds the Server.Level and
     # Client.Level settings and selects the matching package overlay.
     [ValidatePattern("^SP_[0-9]{2}$")]
@@ -53,58 +57,75 @@ if (-not (Test-Path -LiteralPath $resolvedExecutable -PathType Leaf)) {
     throw "BFBC2 executable does not exist: $resolvedExecutable"
 }
 
-$overridePath = Join-Path $resolvedGameDataRoot "XenonGameSettings.cfg"
-$overrideText = (
-    "Client.LoadMenu false`r`n" +
-    "Client.DisableMovies true`r`n" +
-    "Server.DisableCutscenes true`r`n"
+$sourceOverridePath = Join-Path $resolvedGameDataRoot "XenonGameSettings.cfg"
+$encoding = [System.Text.Encoding]::GetEncoding(28591)
+$sourceText = ""
+$byteOrderMark = ""
+if (Test-Path -LiteralPath $sourceOverridePath) {
+    if (-not (Test-Path -LiteralPath $sourceOverridePath -PathType Leaf)) {
+        throw "The game settings override is not a file: $sourceOverridePath"
+    }
+    $sourceText = $encoding.GetString([System.IO.File]::ReadAllBytes($sourceOverridePath))
+    if ($sourceText.Contains([char]0)) {
+        throw "The game settings override contains null bytes and cannot be safely copied: $sourceOverridePath"
+    }
+    $utf8Bom = $encoding.GetString([byte[]](0xEF, 0xBB, 0xBF))
+    if ($sourceText.StartsWith($utf8Bom)) {
+        $byteOrderMark = $utf8Bom
+        $sourceText = $sourceText.Substring($utf8Bom.Length)
+    }
+}
+if ($UseExistingMatchingOverride) {
+    Write-Warning "-UseExistingMatchingOverride is no longer needed; the original settings are always preserved."
+}
+if ($sourceText -match '(?im)^[ \t]*(Client\.DisableMovies|Server\.DisableCutscenes)[ \t]+true\b') {
+    Write-Warning "The existing game settings disable movies or cutscenes; the test will preserve that setting."
+}
+
+$settingsText = [System.Text.RegularExpressions.Regex]::Replace(
+    $sourceText,
+    '(?im)^[ \t]*(?:Client\.(?:LoadMenu|Level)|Server\.Level)[ \t]+[^\r\n]*(?:\r?\n|$)',
+    ''
 )
-if ($Level -ne "SP_01") {
-    $overrideText += "Server.Level Levels/$Level`r`nClient.Level Levels/$Level`r`n"
+if ($settingsText.Length -gt 0 -and -not $settingsText.EndsWith("`n")) {
+    $settingsText += "`r`n"
 }
-$encoding = [System.Text.ASCIIEncoding]::new()
-$overrideBytes = $encoding.GetBytes($overrideText)
-$createdOverride = $false
+$settingsText = $byteOrderMark + $settingsText +
+    "Client.LoadMenu false`r`nServer.Level Levels/$Level`r`nClient.Level Levels/$Level`r`n"
+$settingsBytes = $encoding.GetBytes($settingsText)
 
-if (Test-Path -LiteralPath $overridePath) {
-    if (-not $UseExistingMatchingOverride) {
-        throw "Refusing to overwrite an existing game settings override: $overridePath"
-    }
-
-    $existingBytes = [System.IO.File]::ReadAllBytes($overridePath)
-    if ($existingBytes.Length -ne $overrideBytes.Length) {
-        throw "Existing game settings override does not match the required test settings: $overridePath"
-    }
-    for ($i = 0; $i -lt $overrideBytes.Length; $i++) {
-        if ($existingBytes[$i] -ne $overrideBytes[$i]) {
-            throw "Existing game settings override does not match the required test settings: $overridePath"
-        }
-    }
-    Write-Host "Using the existing matching game settings override without taking ownership."
-}
+$runId = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+$logDir = Join-Path $RepoRoot "out\runs"
+$settingsDirectory = Join-Path $logDir "settings-$runId"
+$settingsPath = Join-Path $settingsDirectory "XenonGameSettings.cfg"
+$createdSettingsDirectory = $false
+$createdSettingsFile = $false
 
 try {
-    if (-not (Test-Path -LiteralPath $overridePath)) {
-        $stream = [System.IO.File]::Open(
-            $overridePath,
-            [System.IO.FileMode]::CreateNew,
-            [System.IO.FileAccess]::Write,
-            [System.IO.FileShare]::Read
-        )
-        try {
-            $stream.Write($overrideBytes, 0, $overrideBytes.Length)
-        } finally {
-            $stream.Dispose()
-        }
-        $createdOverride = $true
+    New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+    New-Item -ItemType Directory -Path $settingsDirectory | Out-Null
+    $createdSettingsDirectory = $true
+    $stream = [System.IO.File]::Open(
+        $settingsPath,
+        [System.IO.FileMode]::CreateNew,
+        [System.IO.FileAccess]::Write,
+        [System.IO.FileShare]::Read
+    )
+    $createdSettingsFile = $true
+    try {
+        $stream.Write($settingsBytes, 0, $settingsBytes.Length)
+    } finally {
+        $stream.Dispose()
     }
 
     $arguments = @(
         "--game_data_root=`"$resolvedGameDataRoot`""
+        "--gameplay_test_settings_root=`"$settingsDirectory`""
         "--skip_splash=true"
         "--auto_start_campaign=true"
         "--campaign_level=$Level"
         "--auto_start_campaign_hold_ms=$CampaignHoldMilliseconds"
+        "--no-fullscreen"
         "--resolution_scale=1"
         "--readback_resolve=fast"
         "--d3d12_present_frame_limiter=true"
@@ -124,10 +145,28 @@ try {
     if ($TraceFriendlyOrders) {
         $arguments += "--friendly_order_trace=true"
     }
+    if ($TraceIntro) {
+        $arguments += "--gameplay_intro_trace=true"
+    }
+    $skipRecognizedIntro = -not $KeepIntro -and $Level -eq "SP_02"
+    if ($skipRecognizedIntro) {
+        $arguments += "--auto_skip_mission_intro=true"
+    } else {
+        $arguments += "--no-auto_skip_mission_intro"
+        if (-not $KeepIntro) {
+            Write-Warning (
+                "Automatic intro skipping is only verified for SP_02; " +
+                "the $Level opening will be preserved."
+            )
+        }
+    }
 
     Write-Host "Starting deterministic campaign test..."
     Write-Host "  Executable: $resolvedExecutable"
     Write-Host "  Game data:  $resolvedGameDataRoot"
+    Write-Host "  Settings:   isolated copy; original preserved"
+    Write-Host "  Display:    windowed"
+    Write-Host "  Intro:      $(if ($skipRecognizedIntro) { 'skip recognized opening once (Xbox Back)' } else { 'preserved' })"
     Write-Host "  Timeout:    $TimeoutSeconds seconds"
     Write-Host "  Input:      $(if ($DisableMnkMode) { 'controller only' } else { 'mouse and keyboard' })"
     if ($TraceUserProfile) {
@@ -136,20 +175,20 @@ try {
     if ($TraceFriendlyOrders) {
         Write-Host "  Trace:      friendly squad order selection and movement"
     }
+    if ($TraceIntro) {
+        Write-Host "  Trace:      mission cutscene playback and input"
+    }
     if ($CampaignHoldMilliseconds -gt 0) {
         Write-Host "  Campaign debug hold: $CampaignHoldMilliseconds milliseconds"
     }
-    $runId = Get-Date -Format "yyyyMMdd-HHmmss"
-    $logDir = Join-Path $RepoRoot "out\runs"
-    New-Item -ItemType Directory -Force -Path $logDir | Out-Null
     $logFile = Join-Path $logDir "run-$runId.log"
     $stdoutFile = Join-Path $logDir "run-$runId.stdout.txt"
     $stderrFile = Join-Path $logDir "run-$runId.stderr.txt"
     $abortReport = Join-Path $RepoRoot "bfbc2_abort_report.txt"
-    Remove-Item -LiteralPath $abortReport -Force -ErrorAction SilentlyContinue
     $arguments += "--log_file=`"$logFile`""
     Write-Host "  Log:        $logFile"
 
+    $processStartTime = [DateTime]::UtcNow
     $process = Start-Process `
         -FilePath $resolvedExecutable `
         -WorkingDirectory $RepoRoot `
@@ -157,15 +196,12 @@ try {
         -RedirectStandardOutput $stdoutFile `
         -RedirectStandardError $stderrFile `
         -PassThru
-    $timedOut = $false
-    try {
-        Wait-Process -Id $process.Id -Timeout $TimeoutSeconds -ErrorAction Stop
-    } catch {
+    $timedOut = -not $process.WaitForExit($TimeoutSeconds * 1000)
+    if ($timedOut) {
         $process.Refresh()
         if (-not $process.HasExited) {
-            $timedOut = $true
             Stop-Process -Id $process.Id
-            Wait-Process -Id $process.Id -ErrorAction SilentlyContinue
+            $process.WaitForExit()
         }
     }
 
@@ -179,7 +215,8 @@ try {
             Write-Host "  Non-empty: $f"
         }
     }
-    if (Test-Path -LiteralPath $abortReport) {
+    if ((Test-Path -LiteralPath $abortReport -PathType Leaf) -and
+        (Get-Item -LiteralPath $abortReport).LastWriteTimeUtc -ge $processStartTime) {
         Write-Host "Abort report:"
         Get-Content -LiteralPath $abortReport | Write-Host
     }
@@ -200,20 +237,27 @@ try {
         throw "BFBC2 exited with code $code [$kind] (log: $logFile)."
     }
 } finally {
-    if ($createdOverride -and (Test-Path -LiteralPath $overridePath -PathType Leaf)) {
-        $currentBytes = [System.IO.File]::ReadAllBytes($overridePath)
-        $unchanged = $currentBytes.Length -eq $overrideBytes.Length
-        for ($i = 0; $unchanged -and $i -lt $overrideBytes.Length; $i++) {
-            $unchanged = $currentBytes[$i] -eq $overrideBytes[$i]
+    if ($createdSettingsFile -and (Test-Path -LiteralPath $settingsPath -PathType Leaf)) {
+        $currentBytes = [System.IO.File]::ReadAllBytes($settingsPath)
+        $unchanged = $currentBytes.Length -eq $settingsBytes.Length
+        for ($i = 0; $unchanged -and $i -lt $settingsBytes.Length; $i++) {
+            $unchanged = $currentBytes[$i] -eq $settingsBytes[$i]
         }
 
         if ($unchanged) {
-            Remove-Item -LiteralPath $overridePath -Force
+            Remove-Item -LiteralPath $settingsPath -Force
         } else {
             Write-Warning (
-                "The game settings override changed while the test was running; " +
-                "leaving it in place: $overridePath"
+                "The isolated test settings changed while the test was running; " +
+                "leaving them in place: $settingsPath"
             )
+        }
+    }
+    if ($createdSettingsDirectory) {
+        try {
+            [System.IO.Directory]::Delete($settingsDirectory)
+        } catch {
+            Write-Warning "Could not remove the test settings directory; leaving it in place: $settingsDirectory ($_)"
         }
     }
 }

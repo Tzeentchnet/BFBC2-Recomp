@@ -2,10 +2,10 @@
 
 ## Objective
 
-Reach real, rendered, controllable `SP_01` gameplay without Splash, menus,
-intro movies, or the in-level historical introduction during test runs. Once
-gameplay is stable, verify both guest output and successful D3D12 presentation
-at an average of 29-31 FPS over 60 active seconds.
+Reach real, rendered, controllable campaign gameplay without Splash or menus,
+and automate a recognized opening intro without disabling later cutscenes.
+Once gameplay is stable, verify both guest output and successful D3D12
+presentation at an average of 29-31 FPS over 60 active seconds.
 
 Menu rendering, video playback, loading screens, and the SP_01 title sequence
 do not satisfy the gameplay milestone.
@@ -27,8 +27,68 @@ do not satisfy the gameplay milestone.
   dirty-disc diagnostic changes.
 - No `bfbc2_recomp` process was left running when this handoff was written.
 
-Rendered, controllable gameplay has not been verified. No valid 60-second
-gameplay cadence measurement exists.
+Rendered, controllable SP_01 gameplay has been confirmed by the user. No valid
+60-second gameplay cadence measurement exists.
+
+## Latest mission-2 test and investigation status
+
+- `scripts/Start-GameplayTest.ps1 -Level SP_02` starts a responsive native
+  window and mounts an isolated copy of `game/XenonGameSettings.cfg`. It
+  preserves all unrelated user settings and does not turn off later movies or
+  cutscenes.
+- The game uses Xbox Back/View, not Menu/Start, to skip the `CS_11` opening.
+  A Back-only control test transitioned the scene, and four subsequent
+  windowed runs confirmed the one-shot automatic skip without manual input,
+  including a run with `--no-mnk_mode`.
+  The input is limited to user 0, guarded by the recognized active scene,
+  cancelled on a skip or timeout, and cannot clear another owner's sequence.
+- `-KeepIntro` preserves the opening; `-TraceIntro` enables input and cutscene
+  diagnostics. Only SP_02 is verified: SP_01 and other levels warn and retain
+  their intros. With `-DisableMnkMode`, manual gameplay input requires a
+  connected controller.
+- The original settings file's SHA-256 remained
+  `59195AD4AFADC26354391148FF5DF3ADF9E409AF45E319AB06E2419B22397701`.
+  The SDK owned-input changes are reproduced by
+  `patches/rexglue-owned-synthetic-input.patch`.
+- The friendly squad still stalls after the automatic skip. In
+  `out/runs/run-20261101-123619-1b2fbbb2.log`, all three members entered
+  formation and each active navigation request changed its failure byte
+  `+81` from 0 to 1 in `0x832324A8`. The filtered steering query at
+  `0x8343F868` returned 0 for each member; its status object had byte `+953`
+  equal to 0 and the controller configuration gate was 1. The query calls
+  `0x8345D2B0` and a status fallback. Further `--no-mnk_mode` runs reproduced
+  the steering result and plan failures for all three members.
+- A filtered trace in `out/runs/run-20261101-125555-32f67c82.log` reached the
+  navigation search at `0x83219E38`: it returned 1 for each squad member while
+  leaving both point indices at `0xFFFFFFFF`. Twenty recorded searches covered
+  all three members and reached the graph-query path; the shared volume array
+  contained six entries, five marked active. Status tracing showed solver
+  stage `4 -> 5` and reason `0 -> 1`. These
+  observations do not establish whether an active volume contains either
+  point or why resolution fails. A next target is the source-point graph lookup
+  around `0x83422360`. No AI movement or navigation state is forced.
+- A bounded GPU-write trace of the monitored formation data recorded no
+  overlaps in approximately 363,000 notifications, with one skipped event and
+  no whole-memory invalidations. This does not rule out overlaps elsewhere or
+  another shared cause of the intermittent half-black screen, missing weapon,
+  and AI failure.
+- In the user-provided screenshot from an earlier `--no-mnk_mode` run
+  (`out/runs/run-20261101-123849-5e96784e.log`), the first-person weapon body
+  is missing while the hands and an apparently detached scope remain visible.
+  The weapon image at the top belongs to the XM8 S collectible notification;
+  it is not the first-person weapon model. Terrain, squad members, crosshair,
+  minimap, and ammo HUD are visible, and the half-black-screen symptom is not
+  present in this frame. This narrows the observed symptom but does not
+  establish its cause or a connection to the AI failure.
+- Some normal test-window closes have triggered D3D12 aborts or a shutdown
+  watchdog. The latest traced run produced an indirect-ringbuffer error and
+  exited with code 3 after its window-close request, after the search events
+  were recorded. Preserve `bfbc2_abort_report.txt` and distinguish these
+  shutdown issues from the still-unresolved gameplay and rendering defects.
+
+The sections below retain earlier investigation records. Their descriptions of
+the runner, worktree, blockers, and next steps reflect the time they were
+written; use the latest status above for the current situation.
 
 ## Milestone (session 2): SP_01 reached, user-confirmed playable
 
@@ -43,6 +103,9 @@ active-gameplay average in `RelWithDebInfo`, automated control proof, and
 stability beyond the starting area.
 
 ### Playtest feedback (user, same build)
+
+The following observations describe the older test runner. The current runner
+uses an isolated settings snapshot and does not disable movies or cutscenes.
 
 1. **Minor graphical issues: white flashes.** No related warnings in
    `out/runs/long1.log` (only the long-standing `dvd-prb`, `Default.xexp`,
@@ -360,8 +423,8 @@ Ideas to test, in order of cost:
 
 ### Mission 2 start (fast repro) and the friendly-AI problem is general
 
-- **Start another level:** `scripts/Start-GameplayTest.ps1 -Level SP_02
-  -UseExistingMatchingOverride` (or manually: cfg `Server.Level Levels/SP_02` +
+- **Start another level:** `scripts/Start-GameplayTest.ps1 -Level SP_02`
+  (or manually: cfg `Server.Level Levels/SP_02` +
   `Client.Level Levels/SP_02`, and `--campaign_level=SP_02`). The cfg lines are what
   select the level (verified: only `sp_02` paths are requested). `--campaign_level`
   selects the matching package overlay (`package_overlay_level`) and rewrites the
@@ -432,8 +495,9 @@ Ideas to test, in order of cost:
   stood in place at the start of the mission. The objective marker says
   `Follow squad`: the squad should lead the player along a scripted route, not
   follow the player. The first-person gun also disappeared in that run, leaving
-  only the scope rendered; treat that as a separate rendering observation
-  unless it reproduces independently.
+  only the scope rendered. Subsequent mission-2 testing also showed an
+  intermittently invisible gun and a black left side of the screen with the HUD
+  still visible; a common cause with the AI issue remains possible but unproven.
 - Only manager `0x832278D0` ran, once for each of three one-member objects, and
   all three states changed from mode 0 to mode 1 (slots 1, 2, and 0). Mode 1
   omits `FollowPlayerOrder`, and the `0x832089D0` follow executor was never
@@ -457,23 +521,83 @@ Ideas to test, in order of cost:
   `OrderRandomWalk`/`OrderPatrol`/`OrderMoveTo` executor at `0x83208730`.
   No call reached that executor during the opening objective, including a
   30-second window after all three squad-member states initialized.
-- The `SquadBehaviourMoveInFormation` factory at `0x83229B08` was called twice,
-  producing objects with vtable `0x82A88C24`. This proves the behavior type is
-  registered and instantiated; the failure is later than behavior creation.
-- The shared formation member-update virtual at `0x832172B8` is also traced,
-  filtered to vtable `0x82A88C24`. No actual member-update call was observed.
-  The capture that added this hook later exited with a D3D12 device-loss abort
-  on the graphics worker. The abort stack did not involve AI instrumentation,
-  but the run should not be used as evidence beyond the events logged before
-  the device loss.
-- Static analysis located the `OrderMoveTo` constructor at `0x83205A80`. Its
-  only direct caller is the type-gated factory at `0x8321C190`, which allocates
-  a 0x38-byte order and passes its destination/owner inputs to the constructor.
-  Related constructor variants are called from `0x8321AD04` and `0x8321C320`.
-- No behavior-forcing workaround or gameplay fix has been applied. The next
-  investigation should trace the `0x8321C190` factory gate and the scheduling
-  path that should call the MoveInFormation member update, then determine why
-  neither produces an executable movement order.
+- Correction: `0x83229B08` constructs `SquadBehaviourAirCombat`, with vtable
+  `0x82A88C24`; the prior trace mislabeled its two instances as formation
+  behaviors. Filtering the shared member-update virtual `0x832172B8` to that
+  vtable did not test real formation updates.
+- The actual `SquadBehaviourMoveInFormation` vtable is `0x82A88024`; its name
+  getter `0x8321FF58` returns the class name at `0x82A88048`. Its creator is
+  `0x8322A538`, and its update method is `0x832278D0`, which was already observed
+  on three one-member managers. Its score method is `0x8321B560`, and its
+  member enter/exit methods are `0x8322EE58` and `0x8321B660`.
+- The corrected controller-only run is
+  `out\runs\sp02-corrected-formation-20261101-104213.log`. It observed all three
+  members entering the real formation behavior with score 1, then at least 300
+  manager updates each, without member exits, generic movement-executor calls,
+  or calls to the `OrderMoveTo` factory. The run was stopped deliberately 30
+  seconds after the third member initialized; the game settings hash was unchanged.
+- Formation update also handles a separate route object obtained from resolver
+  `+0x2c`, rather than necessarily creating `OrderMoveTo`. It compares that
+  object's route with the member controller's current order and may install a
+  cloned route. The trace now records those pointers, route-node counts, flags,
+  and leader references for the observed resolver vtable `0x82A87530`. The
+  route setter `0x831FE1E8` is also traced with its guest call site.
+- The route capture
+  `out\runs\sp02-formation-route-20261101-104728.log` found nonempty target
+  routes for all three active members: 11, 7, and 6 nodes, with type 1 and
+  enabled controllers. Their current route objects had the same initial node
+  counts and changed pointers intermittently. That capture did not measure
+  actor positions.
+- Those target routes were installed through the resolver setter from guest
+  return address `0x83208900`, inside the separate route-order executor
+  `0x83208830`. The absence of calls to the generic executor `0x83208730` is
+  therefore not evidence that the squad receives no movement route.
+- The actor transform getter is `0x831B3348`; formation reads its returned
+  transform's translation at `+0x30`. In
+  `out\runs\sp02-position-baseline-20261101-105705.log`, the three members'
+  maximum displacement from their first sample was approximately 4.328,
+  0.008, and 0.452 game units. After ten seconds, the largest subsequent
+  displacement was about 0.0003 units over the remaining 16-17 seconds. Samples
+  were finite. One member therefore advances briefly, but all three then
+  effectively stall in this observation.
+- A comparable run with `readback_memexport=true` and
+  `readback_memexport_fast=false` is
+  `out\runs\sp02-position-memexport-20261101-105906.log`. It showed the same
+  stall: after ten seconds, the largest subsequent displacement was about
+  0.0003 units. Both runs used D3D12 and `readback_resolve=fast`. Single
+  captured frames from each showed the weapon and scenery, but cannot exclude
+  the reported intermittent defects. The memexport test does not establish
+  whether relevant shaders actually used memexport.
+- `out\runs\sp02-route-replacement-20261101-110638.log` captured a repeated
+  replacement cycle for all three controllers. The formation manager installs
+  a cloned route at `0x83227AF0`; `GoalMoveTo` then replaces it with an empty
+  route at `0x83239480`. Before each subsequent clone, the target contained
+  11, 7, or 6 nodes while the current route contained zero nodes.
+- `GoalMoveTo`'s route-clearing method is `0x832393E8` (vtable `0x82A89684`).
+  It clears when the counter at `member +0xA0` -> `+0x10` is greater than 5,
+  or under a separate virtual-gate condition. The capture
+  `out\runs\sp02-goal-clear-gate-20261101-110958.log` found the counter at 6
+  for all three members when routes were cleared, so the first branch applies.
+  Static code identifies an increment at `0x831C6B58`, reached from
+  `0x832348E8` when a plan reports status 2; resets occur at `0x831C6B78`.
+  The trace has not yet captured the individual failures or established why
+  they occur. The reset loop may be a consequence of an earlier failure rather
+  than the original cause.
+- Both corrected runs used D3D12 with `readback_resolve=fast`. Their logs contain
+  the existing XEX-ordinal and `dvd-prb` warnings but no new recorded GPU error.
+  Visual corruption may still occur without a logged error, so these logs do
+  not establish whether the rendering and movement symptoms share a cause.
+- The prior capture later exited with a D3D12 device-loss abort on the graphics
+  worker. The abort stack did not involve AI instrumentation, but the run should
+  not be used as evidence beyond events logged before the device loss.
+- The `OrderMoveTo` constructor at `0x83205A80` is called at `0x8321C190` from
+  the type-gated factory starting at `0x8321C130`. The order's `+0x30` field is
+  passed to the movement receiver as a pointer, not three inline coordinates.
+  The earlier diagnostic read past the 0x38-byte allocation; it now logs only
+  the target pointer.
+- No behavior-forcing workaround or gameplay fix has been applied. The current
+  investigation targets route availability and the formation manager's
+  formation-specific movement gates.
 
 ### Lessons from the second codegen
 - First codegen with 76 seeds took about 20 minutes (not 62). One seed,
@@ -587,12 +711,11 @@ scan of the Game image found likely further misses:
 
 - `src/main.cpp`: SIGABRT / `std::terminate` / CRT-assert hooks write
   `bfbc2_abort_report.txt` (reason, assert text, symbolized native stack) and
-  exit 3. Lives in repo root; ignore/delete between runs.
+  exit 3. Preserve the repo-root report when investigating a failure.
 - `scripts/Start-GameplayTest.ps1`: unique `out/runs/run-<ts>.log`, redirected
   stdout/stderr, rotation warning, prints abort report, classifies exit code
-  (timeout / abort=3 / exit 1 / access violation). Use
-  `-UseExistingMatchingOverride` because `game/XenonGameSettings.cfg` is
-  already present with the exact required content.
+  (timeout / abort=3 / exit 1 / access violation). The current runner uses an
+  isolated settings snapshot instead of `-UseExistingMatchingOverride`.
 - SDK diagnostics (all intentionally dirty in `third_party/rexglue-sdk`):
   `xobject.cpp` (GetNativeObject header dump), `xboxkrnl_io_info.cpp` (warn on
   Query/SetInformationFile failures), `xboxkrnl_io.cpp` (warn on short/failed
@@ -616,7 +739,7 @@ scan of the Game image found likely further misses:
   `_CrtSetReportMode(_CRT_ASSERT, 0)` or an abort-on-assert switch in test runs
   so failures exit instead of hanging.
 
-## Current blockers
+## Earlier blockers (historical)
 
 ### 1. Intermittent dirty-disc failure during `ClientLoad`
 
@@ -806,7 +929,7 @@ Committed baseline:
 - `3643b35` - Advance direct campaign bring-up
 - `04d5534` - Document Skate 3 recomp lessons
 
-## Ordered next steps
+## Earlier ordered next steps (historical)
 
 ### 1. Capture the exit-code-3 origin
 
@@ -870,7 +993,7 @@ After generation:
 
 ### 4. Harden the gameplay runner
 
-`scripts/Start-GameplayTest.ps1` still needs to:
+At that point, `scripts/Start-GameplayTest.ps1` still needed to:
 
 - Pass a unique `--log_file`.
 - Redirect stdout and stderr to unique files.

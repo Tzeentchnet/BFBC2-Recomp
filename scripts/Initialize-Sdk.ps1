@@ -22,6 +22,7 @@ $SdkDynamicModuleUnloadPatch = Join-Path $RepoRoot "patches\rexglue-dynamic-modu
 $SdkGuestThreadCallbackPatch = Join-Path $RepoRoot "patches\rexglue-guest-thread-callback.patch"
 $SdkGameplayDiagnosticsPatch = Join-Path $RepoRoot "patches\rexglue-gameplay-diagnostics.patch"
 $SdkUserProfileTracePatch = Join-Path $RepoRoot "patches\rexglue-user-profile-trace.patch"
+$SdkOwnedSyntheticInputPatch = Join-Path $RepoRoot "patches\rexglue-owned-synthetic-input.patch"
 $SdkHandleTablePatch = Join-Path $RepoRoot "patches\rexglue-handle-table-and-io-diagnostics.patch"
 $SdkVfsStatusCodesPatch = Join-Path $RepoRoot "patches\rexglue-vfs-status-codes.patch"
 $SdkVfsLongestSymbolicLinkPatch = Join-Path $RepoRoot "patches\rexglue-vfs-longest-symbolic-link.patch"
@@ -119,6 +120,11 @@ Apply-GitPatch `
     -Repository $SdkPath `
     -PatchPath $SdkUserProfileTracePatch `
     -Description "ReXGlue user-profile trace"
+
+Apply-GitPatch `
+    -Repository $SdkPath `
+    -PatchPath $SdkOwnedSyntheticInputPatch `
+    -Description "ReXGlue owned synthetic input"
 
 Apply-GitPatch `
     -Repository $SdkPath `

@@ -63,14 +63,44 @@ that should start the advance.
 
 The latest trace reached the following boundary:
 
-- Two `SquadBehaviourMoveInFormation` objects are constructed during mission
-  loading.
-- No `OrderRandomWalk`, `OrderPatrol`, or `OrderMoveTo` executor call occurs
-  during the opening objective.
-- No formation member-update call was observed before the latest run ended in
-  an unrelated D3D12 device-loss abort.
-- The `OrderMoveTo` constructor at `0x83205A80` has a single direct caller at
-  `0x8321C190`; this type-gated order factory is the next investigation point.
+- The three observed one-member managers use `SquadBehaviourMoveInFormation`;
+  each member enters the behavior, its score is 1, and its manager continues
+  updating.
+- An earlier trace mislabeled `SquadBehaviourAirCombat` as formation behavior.
+  Its missing member-update events do not establish whether the real formation
+  behavior was updated.
+- No `OrderRandomWalk`, `OrderPatrol`, or `OrderMoveTo` executor call was
+  observed during the opening objective.
+- The `OrderMoveTo` factory starts at `0x8321C130`; its constructor call is at
+  `0x8321C190`. Formation also has a separate route-object path, so the absence
+  of a generic `OrderMoveTo` does not prove that no movement was requested.
+- The three active formation managers have nonempty routes of 11, 7, and 6
+  nodes, respectively, and their member controllers hold route objects.
+- Position samples show one member initially moving about 4.3 game units; the
+  other two move very little. After the first ten seconds, all three remain
+  essentially stationary for the rest of the roughly 26-second observation.
+- Each controller repeatedly alternates between its nonempty formation route
+  and an empty route. `GoalMoveTo` clears the route when a per-member counter
+  reaches 6; the formation manager then reinstalls a copy. The counter's
+  identified increment path follows a plan reporting status 2. Why that plan
+  fails, and whether the clearing loop is a cause or a consequence, remain
+  under investigation.
+- A fresh mission-2 trace shows all three navigation requests becoming active,
+  then setting their failure byte during the request update. Their steering
+  query at `0x8343F868` returned 0, the associated status byte was 0, and the
+  controller's configuration gate was 1.
+- The underlying search at `0x83219E38` returned with both point indices
+  unset for all three members. The graph-query path was reached and the shared
+  navigation data contained six volume entries, five marked active. Why the
+  point lookup fails remains unverified; the volume count does not establish
+  that any volume contains the requested points.
+- A controlled run with synchronous GPU memexport readback enabled showed the
+  same movement stall. This does not rule out other GPU-related causes or
+  establish whether the game used memexports during the affected sequence.
+- A bounded trace of GPU-write notifications found no overlap with the tracked
+  formation data. The final summaries covered about 363,000 notifications and
+  recorded one skipped event. Other memory ranges, times, and common causes
+  remain untested.
 
 No AI behavior is currently forced or overridden; the added code is
 diagnostic only.
@@ -79,11 +109,14 @@ Changing local pathfinding, disabling server jobs, and experimenting with bad
 goal rejection, trace-line fallback, and nearest-point search radii did not
 restore movement.
 
-### First-person weapon rendering observation
+### Intermittent mission 2 rendering defects
 
-In one controller-only mission-2 diagnostic run, the weapon disappeared while
-its scope remained visible. This has not yet been reproduced independently and
-is tracked separately from the friendly-order failure.
+During mission 2 testing, the weapon has sometimes disappeared, including a run
+where only its scope remained visible. The user also reports the left side of
+the screen sometimes turning black while the HUD remains visible. The cause is
+unknown; a connection to the AI movement problem is possible but unproven.
+Single captured frames from the baseline and memexport-readback runs showed the
+weapon and scenery, but do not rule out the intermittent rendering defects.
 
 ## Documentation
 
@@ -179,28 +212,35 @@ For Game bring-up testing, bypass the title screen and make `Default.xex` load
 `--skip_splash` is a test option for the supported XEX revision. It retains the
 original launcher and changes only its initial module path from Splash to Game.
 
-For the repeatable campaign-loading test, use:
+For the repeatable mission-2 campaign test, use:
 
 ```powershell
-.\scripts\Start-GameplayTest.ps1
+.\scripts\Start-GameplayTest.ps1 -Level SP_02
 ```
 
 The launcher:
 
-- Refuses to overwrite an existing `game\XenonGameSettings.cfg`.
-- Creates a temporary override that disables menu loading, movies, and
-  cutscenes.
+- Copies any existing `game\XenonGameSettings.cfg` into an isolated test
+  snapshot, adjusts its level and menu settings, and leaves the original intact.
+- Starts in a window and skips the recognized mission-2 opening once using
+  Xbox Back/View. Later cutscenes and movies are not disabled by the test.
 - Enables `--skip_splash` and `--auto_start_campaign`.
 - Runs the emulated renderer at native scale with 30 FPS pacing and presenter
   cadence logging.
-- Waits for the game process and removes only an unchanged override that it
-  created.
+- Waits for the game process and removes only its own unchanged snapshot.
 
-Close the game normally to let the launcher complete. A pre-existing local
-override must be moved or removed by its owner before using the script.
+The automatic skip is verified only for `SP_02`. Other levels, including the
+default `SP_01`, retain their intros and produce a warning. Use `-KeepIntro` to
+preserve the mission-2 intro, or `-TraceIntro` to log cutscene/input events. The
+launcher preserves any movie or cutscene disabling already present in the
+original settings and warns about it. A busy synthetic-input queue or an
+unconfirmed skip is reported in the run log rather than retried indefinitely.
 
-For the mission-2 friendly-squad diagnostic run, omit the mouse-and-keyboard
-driver and trace the local profile plus the squad's `FollowPlayerOrder` mode:
+Close the game normally to let the launcher complete; its default timeout is
+300 seconds.
+
+For a mission-2 friendly-squad diagnostic run, omit the mouse-and-keyboard
+driver and trace the local profile and squad movement:
 
 ```powershell
 .\scripts\Start-GameplayTest.ps1 `
@@ -211,9 +251,10 @@ driver and trace the local profile plus the squad's `FollowPlayerOrder` mode:
 ```
 
 `-DisableMnkMode` explicitly passes CLI11's negated boolean form,
-`--no-mnk_mode`, so configuration cannot silently re-enable it, and requires a
-controller for gameplay input. The trace switches are opt-in and leave normal
-runs unchanged.
+`--no-mnk_mode`, so configuration cannot silently re-enable it. A connected
+controller is needed for manual gameplay input; the automatic opening skip was
+also verified with mouse-and-keyboard mode disabled. The trace switches are
+opt-in and leave normal runs unchanged.
 
 ## Bring-up order
 
