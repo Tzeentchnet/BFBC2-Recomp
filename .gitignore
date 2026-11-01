@@ -15,3 +15,6 @@
 /.vscode/
 .DS_Store
 Thumbs.db
+
+# Crash diagnostics written by the app
+/bfbc2_abort_report.txt
