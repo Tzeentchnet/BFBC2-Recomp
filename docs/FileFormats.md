@@ -431,9 +431,34 @@ material groupings, but they are not binary-compatible shaders.
 ## Package manifest and loose files
 
 `package.mft` is readable text containing `BundleSource` and `BundleTarget`
-records. It describes package overlays and aliases such as map-specific bundles
-targeting `mp_common`. A tooling VFS should apply these mappings rather than
-assuming every logical path has a single physical archive.
+records. Its supported revision contains 330 logical sources and 429 physical
+targets.
+
+A source with one target is a file alias. A source with multiple targets is a
+logical composite, not a choice between equivalent files. For example:
+
+```text
+BundleSource game:levels/sp_01/level-00.fbrb
+BundleTarget game:levels/sp_01/level-00.fbrb
+BundleTarget game:levels/sp_common/level-00.fbrb
+```
+
+The final archive is formed by taking the last target as the common base, then
+applying earlier targets in reverse order. Active entries add or replace paths;
+zero-flag entries are tombstones that remove inherited paths. The SP_01 level
+delta has 6,099 paths that overlap active `sp_common` entries with tombstones.
+Opening the delta by itself therefore omits required resources such as
+`Weather/Default/States/NoLighting.dbx`.
+
+The runtime materializes the selected level's composites in its cache. It
+builds merged metadata while retaining each target's original gzip payload as
+a concatenated gzip member, so no resource payload needs to be decoded or
+re-encoded. `--package_overlay_level` selects the logical level directory and
+defaults to `levels/sp_01`.
+
+A tooling VFS or Blender extractor must apply the same alias, replacement, and
+tombstone rules rather than assuming every logical path has one physical
+archive.
 
 Loose `.res` files have no surrounding archive entry to supply a resource type.
 Type must come from a DBX reference, path convention, or validated magic.

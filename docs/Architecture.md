@@ -96,6 +96,18 @@ The extracted game directory is mounted into the guest virtual filesystem.
 Guest paths such as `game:\dist\xenon\...` are resolved through that mount
 rather than translated directly by project code.
 
+Before the guest starts, BFBC2's package layer parses the pinned `package.mft`
+revision and validates every target file. Missing logical sources with one
+target become exact VFS aliases. Multi-target sources under the selected level
+are Frostbite archive overlays: the common target is the base, while the
+level-specific target replaces entries and removes inherited entries through
+tombstones.
+
+Merged archive metadata and the original gzip payload members are materialized
+under the ReXGlue cache root and exposed through a read-only host-path device.
+Cache keys include the merged metadata plus source sizes and modification
+times. The extracted game directory remains untouched.
+
 ## Executable lifecycle
 
 The normal flow is:

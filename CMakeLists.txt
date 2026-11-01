@@ -16,7 +16,9 @@ endif()
 include(generated/rexglue.cmake)
 
 set(BFBC2_RECOMP_SOURCES
+    src/bfbc2_gzip.cpp
     src/bfbc2_gameplay_test.cpp
+    src/bfbc2_package_manifest.cpp
     src/main.cpp
 )
 
@@ -27,3 +29,9 @@ else()
 endif()
 
 rexglue_setup_target(bfbc2_recomp)
+
+if(WIN32 AND TARGET rexruntime)
+    set_property(TARGET bfbc2_recomp APPEND PROPERTY
+        LINK_DEPENDS "$<TARGET_FILE:rexruntime>"
+    )
+endif()

@@ -11,13 +11,20 @@ $RepoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 $SdkPath = Join-Path $RepoRoot "third_party\rexglue-sdk"
 $ImGuiRelativePath = "thirdparty/imgui"
 $ImGuiPath = Join-Path $SdkPath "thirdparty\imgui"
+$SdlPath = Join-Path $SdkPath "thirdparty\sdl3"
 $ImGuiFallbackCommit = "93bd4f0adb7bb9c18c397cdc3e7abbf5c4744dc1"
 $ImGuiPatch = Join-Path $RepoRoot "patches\rexglue-imgui-rasterizer-gamma.patch"
+$SdlMinizPatch = Join-Path $RepoRoot "patches\rexglue-sdl-miniz-apis.patch"
 $SdkMigrationPatch = Join-Path $RepoRoot "patches\rexglue-migration-scan-exclusions.patch"
 $SdkOverlappingModulesPatch = Join-Path $RepoRoot "patches\rexglue-overlapping-module-codegen.patch"
 $SdkConditionalCtrPatch = Join-Path $RepoRoot "patches\rexglue-conditional-ctr-and-code-sections.patch"
 $SdkDynamicModuleUnloadPatch = Join-Path $RepoRoot "patches\rexglue-dynamic-module-unload.patch"
 $SdkGuestThreadCallbackPatch = Join-Path $RepoRoot "patches\rexglue-guest-thread-callback.patch"
+$SdkGameplayDiagnosticsPatch = Join-Path $RepoRoot "patches\rexglue-gameplay-diagnostics.patch"
+$SdkHandleTablePatch = Join-Path $RepoRoot "patches\rexglue-handle-table-and-io-diagnostics.patch"
+$SdkVfsStatusCodesPatch = Join-Path $RepoRoot "patches\rexglue-vfs-status-codes.patch"
+$SdkVfsLongestSymbolicLinkPatch = Join-Path $RepoRoot "patches\rexglue-vfs-longest-symbolic-link.patch"
+$SdkVfsFullPathSymbolicLinkPatch = Join-Path $RepoRoot "patches\rexglue-vfs-full-path-symbolic-link.patch"
 
 function Invoke-Git {
     param([string[]]$Arguments)
@@ -102,6 +109,31 @@ Apply-GitPatch `
     -PatchPath $SdkGuestThreadCallbackPatch `
     -Description "ReXGlue guest-thread callback"
 
+Apply-GitPatch `
+    -Repository $SdkPath `
+    -PatchPath $SdkGameplayDiagnosticsPatch `
+    -Description "ReXGlue gameplay diagnostics"
+
+Apply-GitPatch `
+    -Repository $SdkPath `
+    -PatchPath $SdkHandleTablePatch `
+    -Description "ReXGlue handle-table round-robin allocation and I/O diagnostics"
+
+Apply-GitPatch `
+    -Repository $SdkPath `
+    -PatchPath $SdkVfsStatusCodesPatch `
+    -Description "ReXGlue VFS status codes"
+
+Apply-GitPatch `
+    -Repository $SdkPath `
+    -PatchPath $SdkVfsLongestSymbolicLinkPatch `
+    -Description "ReXGlue longest symbolic-link matching"
+
+Apply-GitPatch `
+    -Repository $SdkPath `
+    -PatchPath $SdkVfsFullPathSymbolicLinkPatch `
+    -Description "ReXGlue full-path symbolic-link fallback"
+
 $moduleLines = & git -C $SdkPath config -f .gitmodules --get-regexp "^submodule\..*\.path$"
 if ($LASTEXITCODE -ne 0) {
     throw "Unable to read ReXGlue submodule paths."
@@ -119,6 +151,11 @@ $updateArguments = @(
     "--jobs", $Jobs.ToString(), "--"
 ) + $otherModules
 Invoke-Git $updateArguments
+
+Apply-GitPatch `
+    -Repository $SdlPath `
+    -PatchPath $SdlMinizPatch `
+    -Description "ReXGlue SDL miniz API opt-in"
 
 if (-not (Test-Path -LiteralPath (Join-Path $ImGuiPath ".git"))) {
     if (Test-Path -LiteralPath $ImGuiPath) {
