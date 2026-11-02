@@ -188,17 +188,17 @@ Rendered, controllable SP_01 gameplay has been confirmed by the user. No valid
   input has the affected pattern. Its execution and inputs have not been
   observed. Mission-2 tests bypass Splash, so this finding does not explain
   those graphics symptoms.
-- A distinct SDK initialization gap remains. `ThreadState` zeroes the guest
-  context; `XHostThread::Execute` does not initialize its FPSCR; and
-  `XThread::Execute` delivers startup APCs before initializing it. An isolated
-  probe used the current runtime, a real `XHostThread`, and synthetic callbacks
-  through both the ordinary and interrupt dispatcher paths. With the runtime
-  CVar verified as either false or true, both paths started with `fpu_csr=0`,
-  `vmx_csr=0`, and `scalar_flush_denormals=false`. The first synthetic scalar
-  or VMX mode switch loaded zero into x86 MXCSR: FP exceptions were unmasked
-  and VMX flush bits were unset. The probe restored the native host CSR
-  immediately after each deliberate switch. This verifies the callback gap,
-  not that a real gameplay callback has performed such a switch.
+- Before the thread-initialization port, a distinct SDK gap existed:
+  `ThreadState` zeroed the guest context, `XHostThread::Execute` did not
+  initialize its FPSCR, and `XThread::Execute` delivered startup APCs before
+  initialization. An isolated pre-fix probe used a real `XHostThread` and
+  synthetic callbacks through both the ordinary and interrupt dispatcher
+  paths. With the runtime CVar either false or true, both paths started with
+  `fpu_csr=0`, `vmx_csr=0`, and `scalar_flush_denormals=false`. A synthetic
+  scalar or VMX mode switch loaded zero into x86 MXCSR, unmasking FP
+  exceptions and leaving VMX flush bits unset. The probe restored the native
+  host CSR immediately after each deliberate switch. This verified the gap,
+  not that a real gameplay callback had performed such a switch.
 - Prior mission-2 logs show the GPU VSync and audio host workers and a
   registered GPU interrupt callback. The VSync and audio implementations can
   dispatch guest callbacks through host-thread contexts; the examined logs do
@@ -207,15 +207,51 @@ Rendered, controllable SP_01 gameplay has been confirmed by the user. No valid
   integer operations, but can dispatch further indirect callbacks. The local
   audio worker already remasks host FP exceptions after callbacks. Neither the
   host-thread gap nor the old scalar defect is proven to cause the missing
-  weapon or half-black screen, and no new gameplay run was made for this check.
-- [Skate SDK PR #26](https://github.com/mchughalex/rexglue-skate3/pull/26)
-  includes initialization before startup APCs and initialization of host
-  callback contexts while preserving the native host CSR. Those changes are
-  not yet in the BFBC2 local SDK patch. The next step is to port and test that
-  initialization, including ordinary guest startup, startup APCs, both
-  callback paths, scalar/VMX policies, and native CSR restoration. A subsequent
-  windowed SP_02 comparison should retain the automatic intro skip and assess
-  both squad movement and the graphics symptoms without assuming a connection.
+  weapon or black viewport.
+- The local scalar-FPU patch now ports the thread-start approach from
+  [Skate SDK PR #26](https://github.com/mchughalex/rexglue-skate3/pull/26):
+  `XThread::Create` initializes the FPSCR before `Execute`, including startup
+  APCs and `XHostThread` guest contexts. The scalar option is captured once per
+  process to honor its restart-only lifecycle; BFBC2 retains its precise
+  default. For host threads, the native CSR is restored before the host
+  function starts. This is not a general save/restore around every guest
+  callback. The separate `XThread::Restore` path remains unimplemented and
+  does not execute guest code.
+- The runtime-linked `bfbc2_thread_fpscr_test` failed on the pre-fix startup
+  APC in both scalar modes and passes after the port. It exercises a real
+  guest thread, a queued startup APC, ordinary and interrupt callbacks on a
+  real `XHostThread`, actual subnormal conversions, scalar and VMX control
+  bits, exception masking, native host control-state preservation, and
+  restart-only policy consistency. In isolated runtime DLLs, removing host
+  CSR restoration and making the policy dynamic caused the corresponding
+  regression checks to fail. The existing scalar/VMX, intro-skip, and
+  synthetic-input tests also passed, as did all 11 launcher Pester tests.
+- In an isolated Git index based on the pinned SDK revision, the initializer's
+  patches apply in order through the updated scalar patch, and its resulting
+  `xthread.cpp` and `context.h` match the working SDK. A full initializer
+  sequence has pre-existing blockers: the final VFS full-path patch repeats
+  changes from the preceding status-code and longest-link patches, so neither
+  its forward nor reverse check succeeds after those patches. Separately, on
+  the current dirty SDK the handle-table/I/O patch fails both forward and
+  reverse checks. These unrelated patch-packaging issues were not changed; a
+  clean complete SDK initialization or an initializer rerun can fail.
+- Windowed SP_02 comparisons used the same precise-scalar settings, automatic
+  intro skip, and position sampler. In the
+  [pre-port run](./out/runs/run-20261101-160659-16016c8e.log), the three
+  members advanced 48.80, 52.38, and 51.09 units over 62-64 sampled seconds;
+  two captures showed the weapon and scenery. In the
+  [post-port run](./out/runs/run-20261101-162121-6ba18ebc.log), they advanced
+  48.79, 52.37, and 51.09 units over 50-52 sampled seconds. Two captures 35
+  seconds apart showed most of the viewport black and the weapon body missing
+  while the scope, HUD, and a narrow strip of scenery remained visible. Around
+  the first black capture, samples spanning six seconds showed all three
+  members moving 14-17 units. The graphics issue is intermittent, so these
+  individual runs establish neither causation nor a graphics fix.
+- The pre-port window close exited with code 3 and an indirect-ringbuffer
+  graphics error. The post-port launcher returned exit code 0 but the log
+  reported `BaseHeap::Release failed because address is not a region start`
+  during shutdown; neither is evidence of a clean shutdown. The original game
+  settings hash was unchanged.
 
 The sections below retain earlier investigation records. Their descriptions of
 the runner, worktree, blockers, and next steps reflect the time they were

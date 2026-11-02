@@ -77,12 +77,29 @@ index e60111b..41a724c 100644
  namespace rex::system {
  
  const uint32_t XAPC::kSize;
-@@ -618,7 +622,7 @@ void XThread::Execute() {
+@@ -438,6 +442,16 @@ X_STATUS XThread::Create() {
+     // Execute user code.
+     current_xthread_tls_ = this;
+     running_ = true;
++
++    // Keep the restart-only setting consistent across all guest threads.
++    static const bool flush_scalar_denormals = REXCVAR_GET(ppc_scalar_flush_denormals);
++    auto& fpscr = thread_state_->context()->fpscr;
++    const uint32_t host_csr = fpscr.getcsr();
++    fpscr.InitHost(flush_scalar_denormals);
++    if (!guest_thread_) {
++      fpscr.setcsr(host_csr);
++    }
++
+     Execute();
+     running_ = false;
+     current_xthread_tls_ = nullptr;
+@@ -618,8 +632,6 @@ void XThread::Execute() {
    if (args.size() > 7)
      ctx->r10.u64 = args[7];
  
 -  ctx->fpscr.InitHost();
-+  ctx->fpscr.InitHost(REXCVAR_GET(ppc_scalar_flush_denormals));
- 
+-
    // Convert this host thread to a fiber so SwitchTo works bidirectionally.
    // Required on Windows before any CreateFiber; provides the fallback handle
+   // when another fiber switches back to the main execution context.

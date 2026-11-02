@@ -48,3 +48,6 @@ target_link_libraries(bfbc2_synthetic_input_test PRIVATE rex::runtime)
 
 add_executable(bfbc2_ppc_fpscr_test EXCLUDE_FROM_ALL tests/bfbc2_ppc_fpscr_test.cpp)
 target_link_libraries(bfbc2_ppc_fpscr_test PRIVATE rex::runtime)
+
+add_executable(bfbc2_thread_fpscr_test EXCLUDE_FROM_ALL tests/bfbc2_thread_fpscr_test.cpp)
+target_link_libraries(bfbc2_thread_fpscr_test PRIVATE rex::runtime)

@@ -77,8 +77,11 @@ During mission 2 testing, the weapon has sometimes disappeared, including a run
 where only its scope remained visible. The user also reports the left side of
 the screen sometimes turning black while the HUD remains visible. The cause is
 unknown; a connection to the AI movement problem is possible but unproven.
-Single captured frames from the baseline and memexport-readback runs showed the
-weapon and scenery, but do not rule out the intermittent rendering defects.
+In a windowed run after the FPSCR thread-initialization fix, two captures 35
+seconds apart reproduced the black viewport and missing weapon body while the
+squad moved. A preceding comparison run showed the weapon and scenery. These
+isolated runs do not establish whether the fix affected the intermittent
+rendering defects; see [handoff.md](./handoff.md) for the comparison.
 
 ### Test-window shutdown
 
@@ -130,6 +133,13 @@ the same snapshot date and reapplies the SDK's small font-rasterizer gamma patch
 until the SDK fork updates its pin. It also applies BFBC2's reproducible
 codegen, dynamic-module, guest-thread callback, and precise scalar
 floating-point patches.
+
+**Known setup limitation:** A clean SDK patch sequence currently fails on an
+overlapping VFS patch after applying the scalar patch. In the existing dirty
+SDK, the handle-table patch also fails both forward and reverse checks, so
+rerunning the initializer can stop there. These issues are independent of the
+FPSCR change; do not reset an existing dirty SDK to work around them. See
+[handoff.md](./handoff.md) for the checks performed.
 
 Extract the supported image into the ignored `game` directory:
 
@@ -242,25 +252,26 @@ corruption. A normal executable launch can select the same legacy mode with
 `--ppc_scalar_flush_denormals=true`. Preserving subnormals may affect audio or
 CPU performance; that tradeoff has not yet been measured for BFBC2.
 
-A separate FPSCR initialization gap remains for guest callbacks on host
-threads, including threads used by audio and graphics. Startup APCs can also
-run before initialization. An isolated Windows probe showed that host
-callbacks can load zero floating-point control registers, unmasking exceptions
-and failing to apply the selected scalar and VMX policies. Whether this affects
-actual callbacks or contributes to the intermittent graphics problems is not
-yet known; see [handoff.md](./handoff.md) for the evidence and limitations.
+The SDK patch also initializes FPSCR before startup APCs and prepares guest
+contexts for callbacks on `XHostThread` workers, including audio and graphics
+workers. It restores the native host control state before the host function
+starts; it does not add save/restore around every guest callback. The graphics
+defects still reproduced after this change, and their cause remains unknown.
 
 ## Focused regression tests
 
 ```powershell
-cmake --build --preset win-amd64-debug --target bfbc2_ppc_fpscr_test
+cmake --build --preset win-amd64-debug --target bfbc2_ppc_fpscr_test bfbc2_thread_fpscr_test
 .\out\build\win-amd64-debug\bfbc2_ppc_fpscr_test.exe
+.\out\build\win-amd64-debug\bfbc2_thread_fpscr_test.exe --no-ppc_scalar_flush_denormals
+.\out\build\win-amd64-debug\bfbc2_thread_fpscr_test.exe --ppc_scalar_flush_denormals=true
 Invoke-Pester .\tests\Start-GameplayTest.Tests.ps1
 ```
 
-The floating-point test covers the graph-radius bit pattern, scalar
-subnormals, VMX mode, FPSCR updates, and the optional legacy flush mode. It
-does not cover host-thread or startup APC initialization.
+The floating-point tests cover the graph-radius bit pattern, scalar and VMX
+policies, startup APCs, guest-thread startup, ordinary and interrupt callbacks,
+native host control-state preservation, and the restart-only scalar setting.
+Run the thread test in both modes as separate processes.
 
 ## Bring-up order
 
