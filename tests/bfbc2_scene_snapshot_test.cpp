@@ -1,7 +1,9 @@
 #include <array>
 #include <cstdio>
+#include <initializer_list>
 #include <memory>
 #include <string_view>
+#include <vector>
 
 #include "bfbc2_scene_snapshot.h"
 
@@ -89,6 +91,33 @@ bool ClassifiesStaticFrames() {
   CHECK(ClassifyStaticFrame(&snapshot, 5) == StaticFrameDecision::kIncomplete);
   snapshot.state = bfbc2::SceneSnapshotState::kComplete;
 
+  using bfbc2::StaticMaterialFallbackReason;
+  const auto material_table =
+      [](std::initializer_list<StaticMaterialFallbackReason> reasons) {
+        auto table =
+            std::make_shared<std::vector<bfbc2::StaticSubsetMaterial>>();
+        for (StaticMaterialFallbackReason reason : reasons) {
+          bfbc2::StaticSubsetMaterial material;
+          material.fallback_reason = reason;
+          table->push_back(material);
+        }
+        return std::shared_ptr<const std::vector<bfbc2::StaticSubsetMaterial>>(
+            std::move(table));
+      };
+  auto instances = std::make_shared<std::vector<bfbc2::StaticSceneInstance>>(4);
+  // Depth-only subsets are skipped by the renderer, not substituted.
+  for (bfbc2::StaticSceneInstance &instance : *instances) {
+    instance.subset_materials =
+        material_table({StaticMaterialFallbackReason::kNone,
+                        StaticMaterialFallbackReason::kDepthOnlySubset});
+  }
+  (*instances)[1].subset_materials = material_table(
+      {StaticMaterialFallbackReason::kNone,
+       StaticMaterialFallbackReason::kDiffuseTextureAmbiguous});
+  (*instances)[2].subset_materials = material_table(
+      {StaticMaterialFallbackReason::kNoTextureCoordinates});
+  snapshot.static_instances = instances;
+
   bfbc2::StaticCoverage coverage;
   const auto classify = [&](const bfbc2::StaticCoverage &value) {
     snapshot.coverage = std::make_shared<const bfbc2::StaticCoverage>(value);
@@ -115,7 +144,26 @@ bool ClassifiesStaticFrames() {
   coverage.main_placed_draws = 3;
   coverage.main_ambiguous_draws = 1;
   CHECK(classify(coverage) == StaticFrameDecision::kClipDisagreement);
+  coverage.main_placed_draws = 2;
+  coverage.main_ambiguous_draws = 2;
+  CHECK(classify(coverage) == StaticFrameDecision::kNative);
 
+  // A covered placement with a drawn untextured subset is a substitute.
+  coverage.main_instances = {0, 1};
+  CHECK(classify(coverage) == StaticFrameDecision::kSubstituteMaterial);
+  coverage.main_instances = {2};
+  CHECK(classify(coverage) == StaticFrameDecision::kSubstituteMaterial);
+  // Placements the guest did not draw do not block the frame.
+  coverage.main_instances = {0, 3};
+  CHECK(classify(coverage) == StaticFrameDecision::kNative);
+  (*instances)[3].subset_materials = nullptr;
+  CHECK(classify(coverage) == StaticFrameDecision::kSubstituteMaterial);
+  coverage.main_instances = {4};
+  CHECK(classify(coverage) == StaticFrameDecision::kUnresolvedCoverage);
+
+  CHECK(std::string_view(bfbc2::StaticFrameDecisionName(
+            StaticFrameDecision::kSubstituteMaterial)) ==
+        "substitute-material");
   CHECK(std::string_view(bfbc2::StaticFrameDecisionName(
             StaticFrameDecision::kNoPlacements)) == "no-placements");
   CHECK(std::string_view(bfbc2::StaticFrameDecisionName(

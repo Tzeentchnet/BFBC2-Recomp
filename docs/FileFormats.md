@@ -490,17 +490,34 @@ Mesh material resolution:
 - Chooses external variants by actual shader-database entry coverage instead
   of a level-specific hard-coded name.
 - Finds the longest surface-name suffix in each encoded subset label.
-- Selects conservative diffuse suffixes such as `_C`, `_D`, `_Color`,
-  `_Diffuse`, `_Albedo`, `_RGB`, and `_OcRGB`, while rejecting obvious
-  normal/detail/mask/specular/height candidates.
+- Classifies each texture as a color layer, a layer mask, or another map.
+  Layer masks are `Msk_` textures, the `_MASK` directory, names containing
+  `mask` or `decal`, and the `_OcRGB`, `_Oc_RGB`, and `_Oc` suffixes.
+  Normal, specular, occlusion, height, and alpha maps are other maps.
+- Ranks color layers by suffix (`_C`, `_D`, `_Color`, `_Diffuse`,
+  `_Albedo`, `_RGB`) and by whether they sit beside the mesh. Shared `Dt_`
+  library layers rank below a mesh color map, and `_TRASH` overlays rank
+  last.
+- Marks a material `layered` when it has a layer mask or more than one color
+  layer. The selected texture is then only its base layer.
 - Keeps exact-score ties as explicit ambiguity and resolves the selected
   texture through the effective package overlay without arbitrary
   first-match behavior.
 
+BFBC2 prop materials are layered. An `OcRGB` texture holds occlusion and
+layer weights rather than color (`BuildingBlocks_OcRGB` averages
+(155, 0, 53)). It blends several tiled `Dt_` color layers, often with a
+`_TRASH/Snow/Snow_Trash_01_C` overlay gated by `Snow_TrashMask_01`. `Dt_`
+textures are real color; `Dt_RazorWire` is the razor wire's only texture.
+Each texture record in a shader parameter block is 140 bytes, starting at
+offset 32: a 4-byte slot index and a 128-byte NUL-padded path. No sampler or
+parameter names are stored, so the slot-to-layer mapping is in the pixel
+shader.
+
 Across the 45 unique subset definitions currently reached in SP_02, 23 have a
-resolved diffuse texture, 15 are `_ZOnly` depth duplicates, one has no shader
-database entry, five have no safe diffuse candidate, and one remains
-ambiguous. All 23 resolved definitions map to present, unambiguous
+selected color texture (15 of them layered), 15 are `_ZOnly` depth
+duplicates, one has no shader database entry, and six are ambiguous (all
+layered). All 23 selected textures map to present, unambiguous
 `XenonTexture` resources.
 
 For a Blender importer:

@@ -26,6 +26,9 @@ struct StaticSceneLoadStats {
   size_t shared_signature_count = 0;
   size_t material_binding_count = 0;
   size_t textured_material_count = 0;
+  // Textured subsets whose material blends several layers, so the selected
+  // base layer approximates it.
+  size_t layered_material_count = 0;
   std::array<size_t, static_cast<size_t>(
                          StaticMaterialFallbackReason::kCount)>
       material_fallback_counts{};

@@ -421,6 +421,22 @@ Describe "Start-GameplayTest" {
         $global:bfbc2LauncherTest.LaunchArguments.Count | Should Be 0
     }
 
+    It "passes the substitute-material relaxation only in static mode" {
+        & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+            -Level SP_02 -GpuBackend d3d12 -NativeRenderMode static `
+            -NativeRenderAllowSubstituteMaterials
+
+        ($global:bfbc2LauncherTest.LaunchArguments -contains `
+            "--bfbc2_native_render_allow_substitute_materials=true") | Should Be $true
+
+        $global:bfbc2LauncherTest.LaunchArguments = @()
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -Level SP_02 -GpuBackend d3d12 -NativeRenderMode overlay `
+              -NativeRenderAllowSubstituteMaterials -ErrorAction Stop } |
+            Should Throw "-NativeRenderAllowSubstituteMaterials requires -NativeRenderMode static."
+        $global:bfbc2LauncherTest.LaunchArguments.Count | Should Be 0
+    }
+
     It "rejects unsupported native renderer modes before launching" {
         { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
               -NativeRenderMode invalid -ErrorAction Stop } |

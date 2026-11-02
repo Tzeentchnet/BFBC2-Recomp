@@ -2,6 +2,7 @@
 
 #include "bfbc2_scene_snapshot.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace bfbc2 {
@@ -22,6 +23,8 @@ const char *StaticFrameDecisionName(StaticFrameDecision decision) {
     return "no-placements";
   case StaticFrameDecision::kClipDisagreement:
     return "clip-disagreement";
+  case StaticFrameDecision::kSubstituteMaterial:
+    return "substitute-material";
   case StaticFrameDecision::kAssetsNotReady:
     return "assets-not-ready";
   case StaticFrameDecision::kRendererError:
@@ -53,6 +56,20 @@ StaticFrameDecision ClassifyStaticFrame(const SceneSnapshot *snapshot,
   if (coverage->clip_checked_draws != coverage->main_placed_draws ||
       coverage->clip_agreeing_draws != coverage->clip_checked_draws) {
     return StaticFrameDecision::kClipDisagreement;
+  }
+  const auto *instances = snapshot->static_instances.get();
+  for (uint32_t index : coverage->main_instances) {
+    if (!instances || index >= instances->size()) {
+      return StaticFrameDecision::kUnresolvedCoverage;
+    }
+    const auto &materials = (*instances)[index].subset_materials;
+    if (!materials ||
+        std::any_of(materials->begin(), materials->end(),
+                    [](const StaticSubsetMaterial &material) {
+                      return material.substitute();
+                    })) {
+      return StaticFrameDecision::kSubstituteMaterial;
+    }
   }
   return StaticFrameDecision::kNative;
 }

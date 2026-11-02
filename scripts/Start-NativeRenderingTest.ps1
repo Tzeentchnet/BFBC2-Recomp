@@ -29,7 +29,9 @@ param(
     [ValidateRange(0, 1000000)]
     [int]$ConstantDumpFrame = 0,
 
-    [switch]$CoverageFilter
+    [switch]$CoverageFilter,
+
+    [switch]$AllowSubstituteMaterials
 )
 
 Set-StrictMode -Version Latest
@@ -66,6 +68,9 @@ if ($ConstantDumpFrame -gt 0) {
 }
 if ($CoverageFilter) {
     $arguments.NativeRenderCoverageFilter = $true
+}
+if ($AllowSubstituteMaterials) {
+    $arguments.NativeRenderAllowSubstituteMaterials = $true
 }
 
 & $launcher @arguments

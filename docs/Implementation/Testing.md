@@ -245,8 +245,26 @@ pass every check. Otherwise the whole frame yields to emulation:
 every 300 frames: `frames`, `native`, the current and longest consecutive
 native streak, and yields per reason. The reasons are `no-snapshot`,
 `incomplete` (no main-pass camera), `no-coverage`, `unresolved-coverage`,
-`no-placements`, `clip-disagreement`, `assets-not-ready`, and
-`renderer-error`.
+`no-placements`, `clip-disagreement`, `substitute-material`,
+`assets-not-ready`, and `renderer-error`. `substitute-material` means a
+drawn placement has an unresolved or layered material, or a covered texture
+failed to load. The summary also reports `substituted`, the native frames
+drawn with substitute materials.
+
+`-AllowSubstituteMaterials` (`Start-GameplayTest.ps1
+-NativeRenderAllowSubstituteMaterials`, static mode only) is a diagnostic
+relaxation: it renders `substitute-material` frames with the base layer or
+the fallback checker, and counts them in `substituted`. The startup log
+reports `classified 23/45 unique color subsets (15 layered)` for SP_02, then
+one `BFBC2 static material:` line with the candidate textures for each
+ambiguous subset.
+
+Since the material gate, strict SP_02 runs are never native: at frame 1800
+the summary reads `native=0` with `incomplete=744 substitute-material=1056`.
+With `-AllowSubstituteMaterials`, frames from 797 are native
+(`native=1054 substituted=1054 streak=1004`). See
+[material gate results](./NativeRenderingPlan.md#material-gate-results).
+The paragraph below describes the runs before the gate.
 
 On the two 2026-11-02 SP_02 runs, every frame before command frame 723
 yielded as `incomplete`. Frames 723-770 were native, and the level

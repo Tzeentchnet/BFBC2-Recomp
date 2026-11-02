@@ -17,11 +17,129 @@ This is a parallel track to the gameplay objective above. Work is on branch
 results are in
 [NativeRenderingPlan.md](./docs/Implementation/NativeRenderingPlan.md); read
 its "Implementation status and audit" section first, then "Draw-coverage
-results", "Unplaced-match policy", and "Strict static mode results". Recent
-commits: `58dd6bf` (camera from the main-scene pass), `51cfd6a` (overlay
-mode), `4dcecfa` (draw-coverage oracle), and `d1f9777` (shared-signature
-policy and strict `static` mode). The SDK patches were not changed in the
-last two sessions.
+results", "Unplaced-match policy", "Strict static mode results", and
+"Material gate results". Recent commits: `58dd6bf` (camera from the
+main-scene pass), `51cfd6a` (overlay mode), `4dcecfa` (draw-coverage
+oracle), `d1f9777` (shared-signature policy and strict `static` mode), and
+the material-gate commit that follows `ef3b02d` (this section). The SDK
+patches were not changed in the last four sessions.
+
+### Latest session: material gate (step 1, done and verified)
+
+Two sessions built this. The first wrote the code; the second (2026-11-02,
+afternoon) rebuilt everything, ran the checks, updated the docs, and
+committed. Verification results:
+
+- Build of `bfbc2_recomp` and all six native unit tests: clean. All six
+  unit tests exit 0. Pester: 32 passed, 1 skipped.
+- `bfbc2_static_scene_test.exe <overlay-20dd2aacbecfbcf2.fbrb>` and the
+  runtime startup log both report `classified 23/45 unique color subsets
+  (15 layered)` with 6 `diffuse-texture-ambiguous`, 1
+  `shader-entry-missing`, 15 `depth-only-subset`, and six
+  `BFBC2 static material:` candidate lines.
+- Strict `static` (log `out\runs\run-20261102-144312-a5ca381e.log`):
+  `native=0`; at frame 1800 `incomplete=744 substitute-material=1056`.
+- Relaxed `static -AllowSubstituteMaterials` (log
+  `out\runs\run-20261102-144549-cc4900a6.log`): native from frame 797,
+  `native=1054 substituted=1054 streak=1004` at frame 1800. A screenshot at
+  85 seconds shows the BuildingBlocks with grey stonewall sides and white
+  snow tops (no magenta) and the Boulder as the green fallback checker.
+- Docs updated: plan todo 10/11 rows, "Fallback policy" deviation, option 8
+  (done), a new "Material gate results" section; Testing's strict static
+  section; FileFormats "Mesh material resolution".
+
+What changed (first session):
+
+- **Fallback breakdown (option 8).** The 7 fallback definitions at the start
+  were 5 `diffuse-texture-missing`, 1 `diffuse-texture-ambiguous` (the
+  Boulder that makes up the Stones placements), and 1 `shader-entry-missing`
+  (TreeStump bark). When no unique diffuse is found,
+  [bfbc2_static_scene.cpp](./src/bfbc2_static_scene.cpp) now adds a
+  `material_diagnostics` line listing the candidate textures. These lines
+  are logged as `BFBC2 static material: ...` and printed by the scene tool.
+- **`Dt_` was the dominant gap.** The scorer rejected every `Dt_` texture as
+  a detail map. But `Dt_RazorWire` is the only texture of the razor wire,
+  and `Dt_Stonewall_006` sits beside only `Nm_Stonewall_004`. Decoded,
+  `Dt_` textures are real color (Stonewall averages grey 111/114/113). `Dt_`
+  now ranks below any mesh color map instead of being rejected. That raised
+  textured subsets from 23/45 to 27/45 with no texture failures at runtime.
+- **`OcRGB` textures are masks, not albedo.** The magenta block tops in the
+  relaxed screenshot came from `BuildingBlocks_OcRGB`. Decoded mip 0
+  averages (155, 0, 53); `Sandbags_OcRGB` averages (155, 0, 0). Shader
+  entries show BFBC2's prop material model: an `OcRGB`/`Oc_RGB` occlusion and
+  layer-weight texture blends several tiled `Dt_` layers, often with a
+  `_TRASH/Snow/Snow_Trash_01_C` overlay gated by `Snow_TrashMask_01`, and
+  sometimes `Msk_Generic` or `Decal_Atlas_001`. The old scorer gave
+  `_ocrgb`/`_oc_rgb` +100, so most "textured" subsets were drawn with the
+  mask.
+- **Layered classification (unverified in the app).** `ClassifyTexture`
+  now separates color candidates from layer masks (`msk_`, `/_mask/`,
+  `*mask*`, `*decal*`, `_ocrgb`, `_oc_rgb`, `_oc`) and other maps (normal,
+  spec, occlusion, height, alpha). `_TRASH` overlays rank last. A material
+  with a layer mask or more than one color candidate sets
+  `StaticSubsetMaterial::layered`. Its best base layer is still drawn in
+  `overlay`, `diagnostic`, and relaxed `static`. Offline SP_02 result: 23/45
+  textured, of which 15 are layered and 8 single-layer (Stonewall
+  stones x2, razor wire x2, light atlas, Bark_1, Wood_Cut_1 x2). The rest are
+  6 `diffuse-texture-ambiguous` (all layered; `Dt_Rust_001` ties with
+  `Dt_Metal_Galvanized_001` or `Dt_Dirt_002`, and the Boulder's
+  `CliffFace_01_C` ties with `Snow_C`), 1 `shader-entry-missing`, and
+  15 depth-only.
+- **Gate.** New `StaticFrameDecision::kSubstituteMaterial`
+  (`substitute-material`). `ClassifyStaticFrame` returns it, after the clip
+  check, when any main-pass placement has a subset with
+  `StaticSubsetMaterial::substitute()`: untextured and not depth-only, or
+  layered. `RenderStatic` then calls `CoveredTextureDecision`. A covered
+  texture that failed to decode or upload gives `substitute-material`; one
+  not yet resident gives `assets-not-ready`. Previously `static` drew the
+  checker while textures were still loading. Covered placements are checked
+  per placement, not per drawn subset.
+- **Relaxation.** `bfbc2_native_render_allow_substitute_materials` (default
+  false, init-only) renders those frames anyway and counts them. The
+  `[NativeStatic]` summary now includes `substituted=N`. Launcher:
+  `Start-GameplayTest.ps1 -NativeRenderAllowSubstituteMaterials` (static
+  mode only; throws otherwise) and
+  `Start-NativeRenderingTest.ps1 -AllowSubstituteMaterials`, with a new
+  Pester test.
+- Unit test: `bfbc2_scene_snapshot_test` covers the substitute cases. It
+  checks depth-only vs. ambiguous vs. no-texcoords subsets, uncovered
+  placements, a null material table, and out-of-range indices
+  (`unresolved-coverage`). It passed before the layered change.
+
+Runs (both before the layered change, with `Dt_` accepted and 11 textures,
+0 texture fallbacks):
+
+- Strict `static`: 0 native frames. Frames to 719 and 769-790 yielded
+  `incomplete`; every other frame from 720 to the 1800 timeout yielded
+  `substitute-material` (1,059). Expected: the covered BuildingBlocks,
+  RazorWire_stand, and Boulder placements all have substitute subsets.
+- Relaxed `static`: native from frame 789 to the timeout (streak 1,012;
+  `native=1060 substituted=1060`). Frame 719 drew 32 placements in 70 draws
+  (56 textured, 14 fallback). The screenshot showed the grey stonewall on
+  the blocks, magenta `OcRGB` tops (fixed offline since), and a green
+  checker Boulder.
+- After the layered change: confirmed in the second session (results
+  above).
+
+Scratch tools used for this (not in the repository; they were in the
+session scratchpad, linked against `out/build/win-amd64-debug/bfbc2_formats.lib`
+with `clang++ -std=gnu++23 -D_DEBUG -D_DLL -D_MT -Xclang
+--dependent-lib=msvcrtd -msse4.1 -ID:/Github/BFBC2/src ... -fuse-ld=lld`;
+`-D_DEBUG` is required or lld fails on `_ITERATOR_DEBUG_LEVEL`):
+
+- `dump_entries <overlay> <substring>...`: for each shader-database entry
+  whose name contains a substring, `FindShaderDatabaseEntryTexturePaths`.
+  Entry names are `<mesh partition>/<shader partition>`, such as
+  `.../BuildingBlocks_Straight_Mesh/Objects/Objects/BuildingBlocks/Shaders/BuildingBlocks_Walkway_SnowStones`.
+- `dump_texture <overlay> <outdir> <resource.res>...`: decodes mip 0 of BC1
+  or BC2/BC3 color blocks to PPM and prints the mean RGB.
+  `Terrains/SP_02/Textures/SP02_CliffFace_01_C.res` is rejected as an
+  unsupported XenonTexture type, depth, or format.
+- Parameter-block hexdumps: texture records are 140 bytes apart, starting at
+  offset 32. Each record has a 4-byte slot index (0, 1, 2, ...) and then a
+  128-byte NUL-padded path. The block ends with per-texture bytes such as
+  `01 04 01 01`. No sampler or parameter names are stored, so the slot-to-
+  layer mapping must come from the pixel shader.
 
 ### Current state
 
@@ -81,10 +199,12 @@ last two sessions.
   project code: the guest opens other levels' `level-00.fbrb` through
   symbolic links to the game device. Only the selected level's overlay goes
   through the project's cache device.
-- Known gaps in `static`: substitute materials (about half the draws) do
-  not reject a frame. Only static placements are drawn, without terrain,
-  characters, or occlusion by geometry the native scene lacks. A placed
-  match of a shared signature still counts as covering the placement.
+- Known gaps in `static`: substitute and layered materials now reject a
+  frame (see the latest session above), so strict SP_02 frames yield
+  `substitute-material` until layered materials are rendered. Only static
+  placements are drawn, without terrain, characters, or occlusion by
+  geometry the native scene lacks. A placed match of a shared signature
+  still counts as covering the placement.
 - `diagnostic` and `overlay` were refactored onto shared
   `BeginOutputPass`/`EndOutputPass` helpers. Overlay with `-CoverageFilter`
   was re-run and still draws (31 placements at frame 729). `diagnostic`
@@ -129,12 +249,16 @@ cmake --build out/build/win-amd64-debug --target bfbc2_recomp
 - Screenshots: no repository tool exists. Use `PrintWindow` (flags 3) on
   the `bfbc2_recomp` window from a PowerShell script started with
   `Start-Job` before the launcher. The 1280x720 output appears in the
-  top-left of a 1920x1080 capture because of DPI scaling.
+  top-left of a 1920x1080 capture because of DPI scaling. The last session
+  waited for the window, then captured at 85 and 115 seconds after it
+  appeared; frame ~1200 is about 85 seconds in.
 - Unit tests: `bfbc2_draw_coverage_test`, `bfbc2_pass_census_test`,
   `bfbc2_xenos_camera_test`, `bfbc2_scene_snapshot_test` (includes the strict
   classifier), `bfbc2_static_scene_test`, and `bfbc2_native_renderer_test`.
-  Launcher: `Invoke-Pester tests/Start-GameplayTest.Tests.ps1` (31 passed,
-  1 skipped on Windows). All passed at `d1f9777`.
+  Launcher: `Invoke-Pester tests/Start-GameplayTest.Tests.ps1` (32 passed,
+  1 skipped on Windows). All passed at the material-gate commit.
+- `bfbc2_static_scene_test.exe` with no arguments prints usage and exits 2;
+  it needs the overlay path.
 - The SDK's synthetic input supports buttons and triggers but not sticks.
   Scripting a new viewpoint needs an SDK patch to
   `rex/kernel/xam/input_injection.h`.
@@ -159,12 +283,31 @@ The SDK's `counter_` is not a swap ordinal: it advanced by 3 per frame.
 
 ### Next steps (in order)
 
-1. **Material gate for `static`.** The runtime gate requires zero silent
-   substitutions, but about half of the strict-mode draws use the fallback
-   checker. Break the 7 fallback definitions down by
-   `StaticMaterialFallbackReason` (option 8). Fix the dominant resolver
-   gap, or make `static` yield (a new decision reason) while a covered
-   placement uses a fallback material.
+1. **Layered materials.** This is now the blocker for any native strict
+   frame (the material gate is done and verified; see "Latest session").
+   Render the BFBC2 prop material in the native shader: `OcRGB` occlusion
+   and layer weights blending `Dt_` layers, plus the masked `_TRASH` snow
+   overlay. The parameter blocks give only slot indices per texture, so the
+   channel-to-layer mapping and UV scales must come from the Xenon pixel
+   shader microcode (`ShaderDatabaseProgram::pixel_shader` indexes
+   `ShaderDatabase::pixel_shaders` in
+   [bfbc2_shader_database.h](./src/bfbc2_shader_database.h)) or from the
+   guest's texture-fetch constants per draw (an SDK observer change).
+   Suggested start, offline and without SDK patches: write a scratch tool
+   that loads the BuildingBlocks `Walkway_SnowStones` entry's pixel shader,
+   runs the SDK's `Shader::AnalyzeUcode` (it fills a disassembly buffer and
+   `texture_bindings()`, each with a `fetch_constant` and the parsed fetch
+   instruction) from
+   `third_party/rexglue-sdk/include/rex/graphics/pipeline/shader/shader.h`,
+   and reads the ALU ops that combine the fetched layers. Check whether the
+   parameter-block slot index equals the fetch constant. Note that the
+   Xenon payload may have a header before the ucode dwords; find it by
+   comparing with what the guest uploads, if needed. Expect UV scales in
+   pixel-shader float constants; they may also be in the parameter block.
+   The Boulder also needs the terrain-style mask blend
+   (`SP02_GenericMask_C`) and `SP02_CliffFace_01_C`'s currently
+   unsupported texture format. `Dt_Rust_001` vs. `Dt_Metal_Galvanized_001`
+   ties resolve themselves once all layers are drawn.
 2. **Visible pixel alignment.** Placement and camera are proven; vertex
    decoding and visibility are not. Either compare native vertex positions
    with guest vertex data, or give the native frame emulated depth so

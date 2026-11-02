@@ -50,12 +50,12 @@ int main(int argc, char **argv) {
   std::fprintf(stdout,
                "loaded %zu/%zu static instances from %zu groups using %zu "
                "rigid meshes (%zu unresolved, %zu unsupported); resolved "
-               "%zu/%zu unique subset materials\n",
+               "%zu/%zu unique subset materials (%zu layered)\n",
                stats.loaded_instance_count, stats.source_instance_count,
                stats.group_count, stats.unique_mesh_count,
                stats.unresolved_blueprint_count,
                stats.unsupported_mesh_count, stats.textured_material_count,
-               stats.material_binding_count);
+               stats.material_binding_count, stats.layered_material_count);
   std::fprintf(stdout,
                "scanned %zu MeshData resources (%zu unparsed); %zu draw "
                "signatures are shared with another mesh\n",
@@ -122,11 +122,14 @@ int main(int argc, char **argv) {
           instance.mesh.resource_path + "|" + material.subset_name;
       if (reported_subsets.insert(subset_key).second) {
         std::fprintf(
-            stdout, "  subset %s: '%s' -> %s\n",
+            stdout, "  subset %s: '%s' -> %s%s%s%s\n",
             instance.mesh.resource_path.c_str(),
             material.subset_name.c_str(),
             bfbc2::StaticMaterialFallbackReasonName(
-                material.fallback_reason));
+                material.fallback_reason),
+            material.textured() ? " " : "",
+            material.diffuse_texture.resource_path.c_str(),
+            material.layered ? " (layered)" : "");
       }
       if (material.textured() &&
           (material.diffuse_texture.package_path.empty() ||

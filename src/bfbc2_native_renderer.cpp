@@ -37,6 +37,12 @@ REXCVAR_DEFINE_BOOL(
     "Draw only the static placements that the guest drew in its main-scene "
     "pass this frame, as matched by index-data signatures")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(
+    bfbc2_native_render_allow_substitute_materials, false, "BFBC2/Graphics",
+    "Diagnostic relaxation of static mode: render frames whose placements "
+    "use the substitute material instead of yielding them, and count them "
+    "as substituted")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 namespace bfbc2 {
 namespace {
@@ -291,11 +297,14 @@ struct NativeRenderSystem::Impl {
   bool first_overlay_frame_logged = false;
   bool projection_diagnostics_logged = false;
   bool coverage_filter = false;
+  bool allow_substitute_materials = false;
   size_t expected_static_meshes = 0;
   // Strict static mode decisions, one per presented frame.
   std::array<uint64_t, size_t(StaticFrameDecision::kCount)>
       static_decisions{};
   uint64_t static_frames = 0;
+  // Native frames that used the substitute material under the relaxation.
+  uint64_t substituted_frames = 0;
   uint64_t native_streak = 0;
   uint64_t longest_native_streak = 0;
   std::optional<StaticFrameDecision> last_static_decision;
@@ -334,7 +343,12 @@ struct NativeRenderSystem::Impl {
       const rex::graphics::NativeGuestOutputRenderContext &context);
   static void EndOutputPass(
       const rex::graphics::NativeGuestOutputRenderContext &context);
-  void RecordStaticDecision(StaticFrameDecision decision, uint64_t token);
+  void RecordStaticDecision(StaticFrameDecision decision, uint64_t token,
+                            bool substituted);
+  // Yields while a main-pass placement's diffuse texture is still loading
+  // or has failed and would be drawn with the diagnostic material.
+  StaticFrameDecision CoveredTextureDecision(
+      const SceneSnapshot &snapshot) const;
 };
 
 void NativeRenderSystem::Impl::BeginOutputPass(
@@ -363,9 +377,12 @@ void NativeRenderSystem::Impl::EndOutputPass(
 }
 
 void NativeRenderSystem::Impl::RecordStaticDecision(
-    StaticFrameDecision decision, uint64_t token) {
+    StaticFrameDecision decision, uint64_t token, bool substituted) {
   ++static_frames;
   ++static_decisions[size_t(decision)];
+  if (substituted) {
+    ++substituted_frames;
+  }
   if (decision == StaticFrameDecision::kNative) {
     longest_native_streak = std::max(longest_native_streak, ++native_streak);
   } else {
@@ -390,11 +407,31 @@ void NativeRenderSystem::Impl::RecordStaticDecision(
     }
   }
   REXLOG_INFO(
-      "[NativeStatic] command frame {}: frames={} native={} streak={} "
-      "longest_streak={} yields:{}",
+      "[NativeStatic] command frame {}: frames={} native={} substituted={} "
+      "streak={} longest_streak={} yields:{}",
       token, static_frames,
-      static_decisions[size_t(StaticFrameDecision::kNative)], native_streak,
-      longest_native_streak, yields.empty() ? " none" : yields);
+      static_decisions[size_t(StaticFrameDecision::kNative)],
+      substituted_frames, native_streak, longest_native_streak,
+      yields.empty() ? " none" : yields);
+}
+
+StaticFrameDecision NativeRenderSystem::Impl::CoveredTextureDecision(
+    const SceneSnapshot &snapshot) const {
+  StaticFrameDecision decision = StaticFrameDecision::kNative;
+  for (uint32_t index : snapshot.coverage->main_instances) {
+    for (const StaticSubsetMaterial &material :
+         *(*snapshot.static_instances)[index].subset_materials) {
+      if (!material.textured() ||
+          FindGpuStaticTexture(material.diffuse_texture)) {
+        continue;
+      }
+      if (HasStaticTextureFailure(material.diffuse_texture)) {
+        return StaticFrameDecision::kSubstituteMaterial;
+      }
+      decision = StaticFrameDecision::kAssetsNotReady;
+    }
+  }
+  return decision;
 }
 
 bool NativeRenderSystem::Impl::EnsureStaticPipeline() {
@@ -1324,6 +1361,14 @@ bool NativeRenderSystem::Start(rex::Runtime &runtime,
   if (impl_->coverage_filter) {
     REXLOG_INFO("BFBC2 native renderer draws only guest-covered placements");
   }
+  impl_->allow_substitute_materials =
+      REXCVAR_GET(bfbc2_native_render_allow_substitute_materials);
+  if (impl_->allow_substitute_materials &&
+      mode_ == NativeRenderMode::kStatic) {
+    REXLOG_WARN(
+        "BFBC2 static mode renders substitute materials instead of "
+        "yielding (diagnostic relaxation)");
+  }
   impl_->expected_static_meshes = static_stats.unique_mesh_count;
   for (const StaticSceneInstance &instance : static_instances) {
     if (!instance.subset_materials) {
@@ -1413,13 +1458,15 @@ bool NativeRenderSystem::Start(rex::Runtime &runtime,
   REXLOG_INFO(
       "BFBC2 static scene loaded {}/{} instances from {} groups using {} "
       "rigid meshes ({} unresolved placements, {} unsupported meshes); "
-      "classified {}/{} unique color subsets for {} diffuse textures",
+      "classified {}/{} unique color subsets ({} layered) for {} diffuse "
+      "textures",
       static_stats.loaded_instance_count, static_stats.source_instance_count,
       static_stats.group_count, static_stats.unique_mesh_count,
       static_stats.unresolved_blueprint_count,
       static_stats.unsupported_mesh_count,
       static_stats.textured_material_count,
       static_stats.material_binding_count,
+      static_stats.layered_material_count,
       impl_->expected_texture_identities.size());
   for (size_t reason = 1;
        reason < static_cast<size_t>(
@@ -1620,12 +1667,26 @@ bool NativeRenderSystem::RenderStatic(
   StaticFrameDecision decision =
       prepared ? ClassifyStaticFrame(snapshot.get(), token)
                : StaticFrameDecision::kRendererError;
+  bool substituted = false;
+  const auto relax_substitute = [&] {
+    if (decision == StaticFrameDecision::kSubstituteMaterial &&
+        impl_->allow_substitute_materials) {
+      decision = StaticFrameDecision::kNative;
+      substituted = true;
+    }
+  };
+  relax_substitute();
   if (decision == StaticFrameDecision::kNative && !*prepared) {
     decision = impl_->static_render_failed
                    ? StaticFrameDecision::kRendererError
                    : StaticFrameDecision::kAssetsNotReady;
   }
-  impl_->RecordStaticDecision(decision, token);
+  if (decision == StaticFrameDecision::kNative) {
+    decision = impl_->CoveredTextureDecision(*snapshot);
+    relax_substitute();
+  }
+  substituted = substituted && decision == StaticFrameDecision::kNative;
+  impl_->RecordStaticDecision(decision, token, substituted);
   if (decision != StaticFrameDecision::kNative) {
     return false;
   }

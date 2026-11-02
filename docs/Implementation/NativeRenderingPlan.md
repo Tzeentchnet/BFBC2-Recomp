@@ -17,7 +17,8 @@ Audited: 2026-11-02, against commits `3b2aa8d` (renderer) and `f08cdd3`
 and 7 and part of finding 3. Updated again after the draw-coverage oracle
 ([results](#draw-coverage-results)), which measures finding 5, and after
 the strict static mode ([results](#strict-static-mode-results)), which
-addresses option 4.
+addresses option 4, and after the material gate
+([results](#material-gate-results)), which addresses option 8.
 
 The format, DBX, MeshData, texture, and content-store layers are bounded and
 covered by focused tests. The largest gaps are in frame capture and frame
@@ -37,8 +38,8 @@ the source of most of the risks below.
 | 7 | Runtime format core | Done | FbRB, DBX, and gzip layers in flat `src/bfbc2_*` files rather than `src/formats/`. |
 | 8 | Static asset subset | Partial | Rigid MeshData and BC1/BC2/BC3 textures. BC5 and some mesh declarations are reported as unsupported. |
 | 9 | Fence-gated content store | Mostly done | Bounded workers, versioned derived cache, and decoded/archive eviction. GPU resources are never evicted. See finding 6. |
-| 10 | D3D12 static slice | Partial | `static` draws only the placements the guest drew in its main pass, and yields any frame with an unresolved required placement. Substitute materials do not yet reject a frame. |
-| 11 | Fallback, diagnostics, A/B | Started | An `overlay` mode blends the native scene over the emulated output. Per-frame draw coverage and clip agreement are logged. `static` counts yields per reason and the longest native streak. There is still no live toggle or paired capture. |
+| 10 | D3D12 static slice | Partial | `static` draws only the placements the guest drew in its main pass, and yields any frame with an unresolved required placement or a substitute or layered material (`substitute-material`). Layered BFBC2 prop materials are not rendered yet, so no strict SP_02 frame is native. |
+| 11 | Fallback, diagnostics, A/B | Started | An `overlay` mode blends the native scene over the emulated output. Per-frame draw coverage and clip agreement are logged. `static` counts yields per reason and the longest native streak. The opt-in `bfbc2_native_render_allow_substitute_materials` relaxation renders substitute frames anyway and counts them as `substituted`. Unresolved materials are logged with their candidate textures. There is still no live toggle or paired capture. |
 | 12 | Vulkan parity | Not started | HLSL is embedded as strings; no SPIR-V generation. |
 | 13 | Validation and documentation | Partial | Format and store unit tests exist. Camera decoding, main-pass selection, draw coverage, and the strict frame classifier have unit tests. Renderer tests cover only mode parsing, and nothing tests the observer-to-snapshot path except smoke runs. |
 | 14 | Measurement and optimization | Not started | Correctly deferred. |
@@ -62,11 +63,13 @@ beyond this vertical slice.
   unless the frame is complete and its coverage is resolved; see
   [strict static mode results](#strict-static-mode-results). `diagnostic`
   still returns `true` on every D3D12 frame.
-- **Fallback policy.** The vertical slice substitutes a diagnostic color for
-  unclassified materials (233 of 492 color draws in the smoke run) and does not
-  reject frames with unresolved placements. The runtime gate below requires
-  zero silent omissions or substitutions. Record this as an explicit
-  diagnostic relaxation, or enforce it in a strict mode.
+- **Fallback policy.** `diagnostic` and `overlay` still substitute a
+  diagnostic color for unresolved materials and draw only the base layer of
+  layered materials. Strict `static` enforces the runtime gate: it yields
+  `substitute-material` for any such frame, and
+  `bfbc2_native_render_allow_substitute_materials` is the explicit,
+  counted diagnostic relaxation. See
+  [material gate results](#material-gate-results).
 - **Repository layout and shaders.** Flat `src/` files, inline HLSL, no
   `game_functions.toml` capture targets, and no shader-generation tooling.
 - **SDK changes.** The observer APIs were first committed directly into the SDK
@@ -198,9 +201,11 @@ In recommended order:
    Only these make todo 6 achievable as planned, including destruction state.
 7. **Vulkan preparation.** Move shaders to `.hlsl` files and add SPIR-V
    generation with source, entry, and macro hash checks (todo 12).
-8. **Material coverage.** Break down the 7 fallback definitions and 233
+8. **Done: material coverage.** Break down the 7 fallback definitions and 233
    fallback draws by `StaticMaterialFallbackReason` to find the dominant
-   resolver gap.
+   resolver gap. See [material gate results](#material-gate-results). The
+   remaining gap is layered materials, which need the pixel shader's
+   texture-to-layer mapping.
 
 Options 6-8 can proceed in parallel now that option 4 is done. The
 coverage filter and `static` mode draw only what the guest draws. They
@@ -419,10 +424,58 @@ Two windowed SP_02 D3D12 runs on 2026-11-02 gave the same result:
   stack on the cleared background, drawn with the fallback checker
   material.
 
-This does not meet the full runtime gate. Substitute materials (about half
-the draws) do not reject a frame. Only static placements are drawn, so
-terrain, characters, and effects are absent. The scene is not occluded by
-geometry that the guest draws but the native scene lacks.
+This does not meet the full runtime gate. Only static placements are drawn,
+so terrain, characters, and effects are absent. The scene is not occluded by
+geometry that the guest draws but the native scene lacks. Substitute
+materials now reject a frame; see below.
+
+### Material gate results
+
+The 7 fallback definitions in the first strict runs were 5
+`diffuse-texture-missing`, 1 `diffuse-texture-ambiguous` (the SP_02
+Boulder), and 1 `shader-entry-missing` (TreeStump bark). Two resolver
+findings changed the classification:
+
+- **`Dt_` textures are color.** The scorer rejected every `Dt_` texture as a
+  detail map, but `Dt_RazorWire` is the razor wire's only texture, and
+  decoded `Dt_Stonewall_*` mips average a neutral grey. `Dt_` now ranks below
+  a mesh's own color map instead of being rejected.
+- **`OcRGB` and `Oc_RGB` textures are masks.** `BuildingBlocks_OcRGB`
+  averages (155, 0, 53) and `Sandbags_OcRGB` (155, 0, 0). Shader entries show
+  the BFBC2 prop material: an occlusion and layer-weight texture blends
+  several tiled `Dt_` layers, often with a `_TRASH/Snow/Snow_Trash_01_C`
+  overlay gated by `Snow_TrashMask_01`. The old scorer preferred `_OcRGB`, so
+  most "textured" subsets were drawn with the mask (magenta block tops).
+
+`ClassifyTexture` now separates color candidates from layer masks (a `Msk_` prefix,
+a `/_MASK/` directory, `mask` or `decal` in the name, or an `_OcRGB`,
+`_Oc_RGB`, or `_Oc` suffix) and other maps. A subset with
+a layer mask or more than one color candidate is `layered`; its best base
+layer is drawn in `diagnostic`, `overlay`, and relaxed `static`. SP_02 now
+logs `classified 23/45 unique color subsets (15 layered)`: 8 single-layer,
+15 layered, 6 `diffuse-texture-ambiguous` (all layered), 1
+`shader-entry-missing`, and 15 depth-only.
+
+`ClassifyStaticFrame` returns `substitute-material` when a main-pass
+placement has an untextured, non-depth-only subset or a layered subset.
+`RenderStatic` also yields it when a covered texture failed to decode or
+upload, and `assets-not-ready` while one is still loading.
+
+Two windowed SP_02 D3D12 runs on 2026-11-02 (140 seconds each):
+
+- Strict `static`: 0 native frames. At frame 1800,
+  `incomplete=744 substitute-material=1056`. Every frame from 723 on,
+  except the 772-793 transition, yielded `substitute-material`.
+- With `-AllowSubstituteMaterials`: native from frame 797 to the timeout,
+  `native=1054 substituted=1054 streak=1004`. A capture showed the
+  BuildingBlocks with grey stonewall sides and snow tops (no magenta) and
+  the Boulder as the green fallback checker.
+
+No strict SP_02 frame can be native until layered materials are rendered.
+The shader database's parameter blocks list only a slot index and path per
+texture, with no sampler or parameter names, so the layer and channel
+mapping must come from the Xenon pixel shader or the guest's per-draw
+texture-fetch constants.
 
 ### SDK reproducibility
 

@@ -53,9 +53,21 @@ struct StaticSubsetMaterial {
   SceneAssetIdentity diffuse_texture;
   StaticMaterialFallbackReason fallback_reason =
       StaticMaterialFallbackReason::kMaterialDocumentMissing;
+  // The shader blends several color layers through masks; the diffuse
+  // texture, if any, is only the base layer.
+  bool layered = false;
 
   bool textured() const {
     return fallback_reason == StaticMaterialFallbackReason::kNone;
+  }
+  // The native draw would not reproduce the guest's material: an untextured
+  // subset is drawn with the diagnostic material, and a layered one with its
+  // base layer only. Depth-only subsets are skipped, not substituted.
+  bool substitute() const {
+    if (fallback_reason == StaticMaterialFallbackReason::kDepthOnlySubset) {
+      return false;
+    }
+    return !textured() || layered;
   }
 };
 
@@ -188,6 +200,10 @@ enum class StaticFrameDecision : uint8_t {
   kNoPlacements,
   // A placed main-pass draw disagreed with the native placement and camera.
   kClipDisagreement,
+  // A main-pass placement has a drawn subset that the native draw would not
+  // reproduce: no resolved diffuse texture, a layered material, or, decided
+  // by the renderer, a texture that failed to decode or upload.
+  kSubstituteMaterial,
   // Decided by the renderer: static assets are not resident yet.
   kAssetsNotReady,
   // Decided by the renderer: invalid context, unsupported backend, or a
@@ -199,7 +215,8 @@ enum class StaticFrameDecision : uint8_t {
 const char *StaticFrameDecisionName(StaticFrameDecision decision);
 
 // Classifies the snapshot for the command frame being presented. Only the
-// snapshot and its coverage are checked; asset residency is the caller's.
+// snapshot, its coverage, and the covered placements' material tables are
+// checked; asset residency and texture upload are the caller's.
 StaticFrameDecision ClassifyStaticFrame(const SceneSnapshot *snapshot,
                                         uint64_t command_frame_token);
 

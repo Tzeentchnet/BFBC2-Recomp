@@ -534,8 +534,18 @@ public:
 
       const std::optional<std::string> diffuse =
           SelectDiffuseTexture(texture_paths, mesh_directory,
-                               material.fallback_reason);
+                               material.fallback_reason, material.layered);
       if (!diffuse) {
+        if (stats_.material_diagnostics.size() < 64) {
+          std::string candidates;
+          for (const std::string &path : texture_paths) {
+            candidates += (candidates.empty() ? "" : ", ") + path;
+          }
+          stats_.material_diagnostics.push_back(
+              "subset '" + material.subset_name + "' of '" +
+              std::string(mesh_partition) + "' has no unique diffuse " +
+              "texture among [" + candidates + "]");
+        }
         continue;
       }
       material.fallback_reason =
@@ -554,7 +564,19 @@ private:
            value.substr(value.size() - suffix.size()) == suffix;
   }
 
-  static std::optional<int> DiffuseScore(
+  enum class TextureRole { kColor, kLayerMask, kOther };
+
+  struct TextureCandidate {
+    TextureRole role = TextureRole::kOther;
+    int score = 0;
+  };
+
+  // Scores a shader-database texture as a diffuse candidate. Masks select
+  // between color layers: OcRGB textures hold occlusion and layer weights
+  // (BuildingBlocks_OcRGB averages (155, 0, 53) and Sandbags_OcRGB
+  // (155, 0, 0)), Msk_ and *Mask* textures gate overlays, and decal atlases
+  // are overlays. A material with one is drawn from several layers.
+  static TextureCandidate ClassifyTexture(
       std::string_view texture_path, std::string_view mesh_directory) {
     const std::string path = FoldPath(texture_path);
     const size_t separator = path.rfind('/');
@@ -565,12 +587,17 @@ private:
     if (EndsWithToken(basename, ".res")) {
       basename.remove_suffix(4);
     }
-    if (basename.starts_with("dt_") ||
-        basename.starts_with("nm_") ||
-        basename.starts_with("msk_") ||
+    if (basename.starts_with("msk_") ||
         path.find("/_mask/") != std::string::npos ||
-        basename.find("normal") != std::string::npos ||
         basename.find("mask") != std::string::npos ||
+        basename.find("decal") != std::string::npos ||
+        EndsWithToken(basename, "_ocrgb") ||
+        EndsWithToken(basename, "_oc_rgb") ||
+        EndsWithToken(basename, "_oc")) {
+      return {TextureRole::kLayerMask};
+    }
+    if (basename.starts_with("nm_") ||
+        basename.find("normal") != std::string::npos ||
         basename.find("alpha") != std::string::npos ||
         EndsWithToken(basename, "_nm") ||
         EndsWithToken(basename, "_n") ||
@@ -580,7 +607,7 @@ private:
         EndsWithToken(basename, "_occ") ||
         EndsWithToken(basename, "_occlusion") ||
         EndsWithToken(basename, "_height")) {
-      return std::nullopt;
+      return {TextureRole::kOther};
     }
 
     int score = 10;
@@ -589,10 +616,7 @@ private:
         EndsWithToken(basename, "_color") ||
         EndsWithToken(basename, "_diffuse") ||
         EndsWithToken(basename, "_albedo") ||
-        EndsWithToken(basename, "_rgb") ||
-        EndsWithToken(basename, "_ocrgb") ||
-        EndsWithToken(basename, "_oc_rgb") ||
-        EndsWithToken(basename, "_oc")) {
+        EndsWithToken(basename, "_rgb")) {
       score += 100;
     } else if (basename.find("rgb") != std::string_view::npos) {
       score += 80;
@@ -601,37 +625,57 @@ private:
         path.starts_with(FoldPath(mesh_directory))) {
       score += 40;
     }
-    if (path.starts_with("textures/_trash/")) {
-      score -= 40;
-    } else if (path.starts_with("textures/_general/") ||
-               path.starts_with("textures/_atlas/")) {
+    if (path.starts_with("textures/_general/") ||
+        path.starts_with("textures/_atlas/")) {
       score -= 20;
     }
-    return score;
+    // Dt_ library textures are the only color source in some materials
+    // (Dt_RazorWire alone, Dt_Stonewall_006 beside a normal map), but they
+    // can be a tiled layer beside a mesh color map, so a mesh color map
+    // outranks them.
+    if (basename.starts_with("dt_")) {
+      score -= 200;
+    }
+    // _TRASH textures, such as Snow_Trash_01_C beside Snow_TrashMask_01,
+    // are masked overlays on a base layer, so they rank last.
+    if (path.starts_with("textures/_trash/")) {
+      score -= 400;
+    }
+    return {TextureRole::kColor, score};
   }
 
+  // Picks the base color layer. Sets `layered` when the material has a
+  // layer mask or more than one color layer, so the selected texture alone
+  // does not reproduce it.
   static std::optional<std::string> SelectDiffuseTexture(
       const std::vector<std::string> &texture_paths,
       std::string_view mesh_directory,
-      StaticMaterialFallbackReason &fallback_reason) {
+      StaticMaterialFallbackReason &fallback_reason, bool &layered) {
     const std::string *selected = nullptr;
     int selected_score = std::numeric_limits<int>::min();
     bool ambiguous = false;
+    size_t color_layers = 0;
+    layered = false;
     for (const std::string &path : texture_paths) {
-      const std::optional<int> score =
-          DiffuseScore(path, mesh_directory);
-      if (!score) {
+      const TextureCandidate candidate =
+          ClassifyTexture(path, mesh_directory);
+      if (candidate.role == TextureRole::kLayerMask) {
+        layered = true;
+      }
+      if (candidate.role != TextureRole::kColor) {
         continue;
       }
-      if (!selected || *score > selected_score) {
+      ++color_layers;
+      if (!selected || candidate.score > selected_score) {
         selected = &path;
-        selected_score = *score;
+        selected_score = candidate.score;
         ambiguous = false;
-      } else if (*score == selected_score &&
+      } else if (candidate.score == selected_score &&
                  FoldPath(*selected) != FoldPath(path)) {
         ambiguous = true;
       }
     }
+    layered = layered || color_layers > 1;
     if (!selected) {
       fallback_reason =
           StaticMaterialFallbackReason::kDiffuseTextureMissing;
@@ -732,6 +776,9 @@ private:
       ++stats_.material_binding_count;
       if (material.textured()) {
         ++stats_.textured_material_count;
+        if (material.layered) {
+          ++stats_.layered_material_count;
+        }
       } else {
         ++stats_.material_fallback_counts[static_cast<size_t>(
             material.fallback_reason)];

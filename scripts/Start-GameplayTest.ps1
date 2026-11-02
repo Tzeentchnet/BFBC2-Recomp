@@ -49,6 +49,8 @@ param(
 
     [switch]$NativeRenderCoverageFilter,
 
+    [switch]$NativeRenderAllowSubstituteMaterials,
+
     [ValidateRange(1, 7)]
     [int]$ResolutionScale = 1,
 
@@ -90,6 +92,9 @@ if ($NativeRenderConstantDumpFrame -gt 0 -and $NativeRenderMode -eq "off") {
 }
 if ($NativeRenderCoverageFilter -and $NativeRenderMode -eq "off") {
     throw "-NativeRenderCoverageFilter requires a -NativeRenderMode other than off."
+}
+if ($NativeRenderAllowSubstituteMaterials -and $NativeRenderMode -ne "static") {
+    throw "-NativeRenderAllowSubstituteMaterials requires -NativeRenderMode static."
 }
 if ($DisableTextureOverrides -and -not [string]::IsNullOrWhiteSpace($TextureOverrideDirectory)) {
     throw "-DisableTextureOverrides cannot be combined with -TextureOverrideDirectory."
@@ -256,6 +261,9 @@ try {
         if ($NativeRenderCoverageFilter) {
             $arguments += "--bfbc2_native_render_coverage_filter=true"
         }
+        if ($NativeRenderAllowSubstituteMaterials) {
+            $arguments += "--bfbc2_native_render_allow_substitute_materials=true"
+        }
     }
     if ($DisableTiledSharedMemory) {
         $arguments += "--no-d3d12_tiled_shared_memory"
@@ -344,6 +352,9 @@ try {
         }
         if ($NativeRenderCoverageFilter) {
             Write-Host "  Coverage:   draw only placements the guest draws in its main pass"
+        }
+        if ($NativeRenderAllowSubstituteMaterials) {
+            Write-Host "  Materials:  render substitute materials instead of yielding (relaxed)"
         }
     }
     Write-Host "  Draw scale: ${ResolutionScale}x requested (check the log for the effective scale)"
