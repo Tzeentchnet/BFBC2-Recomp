@@ -161,6 +161,34 @@ measure an isolated native path.
 The renderer supports only D3D12 at this stage. A Vulkan diagnostic request
 must yield to emulation and does not establish Vulkan native parity.
 
+### Pass census and constant dump
+
+Two opt-in diagnostics support camera and pass identification. Both require
+the native diagnostic mode:
+
+```powershell
+.\scripts\Start-NativeRenderingTest.ps1 `
+  -PassCensusInterval 300 `
+  -ConstantDumpFrame 1500 `
+  -TimeoutSeconds 140
+```
+
+- `-PassCensusInterval N` logs `[PassCensus]` lines every N command frames.
+  It also logs whenever the selected main-scene target changes, up to 32
+  times. Each group line reports one render target, viewport, and camera
+  combination. The main pass is marked `*`.
+- `-ConstantDumpFrame N` writes every draw of command frame N to
+  `out\runs\constants-<run>.bin`. Each record has 24 header words (registers
+  and shader hashes, in the order written by `FrameCapture::OnGuestDraw`)
+  followed by all 512 float4 constants. A 2,513-draw SP_02 frame is about
+  20 MB. Dumps contain game-derived data and must stay local.
+
+On the 2026-11-02 SP_02 runs, the camera appears at command frame 719. From
+frame 789 onward every census frame selects a main pass with a camera. A
+correct run reports the main pass on the 1280-pitch `000C0000`/`000102D0`
+target, with projection scale `(1.3547, 2.4083)`. The log must contain no
+`stale snapshot` warning.
+
 ## Floating-point behavior
 
 The default runtime mode preserves scalar PPC subnormals on initialized guest
@@ -197,7 +225,7 @@ Invoke-Pester .\tests\Start-GameplayTest.Tests.ps1
 Invoke-Pester .\tests\PhysicalMemoryWatch.Tests.ps1
 ```
 
-Native content, scene, and format coverage:
+Native content, scene, camera, and format coverage:
 
 ```powershell
 cmake --build --preset win-amd64-debug --target `
@@ -206,13 +234,27 @@ cmake --build --preset win-amd64-debug --target `
   bfbc2_native_content_test `
   bfbc2_scene_snapshot_test `
   bfbc2_shader_database_test `
-  bfbc2_static_scene_test
+  bfbc2_static_scene_test `
+  bfbc2_xenos_camera_test `
+  bfbc2_pass_census_test
 .\out\build\win-amd64-debug\bfbc2_fbrb_test.exe
 .\out\build\win-amd64-debug\bfbc2_xenon_texture_test.exe
 .\out\build\win-amd64-debug\bfbc2_native_content_test.exe
 .\out\build\win-amd64-debug\bfbc2_scene_snapshot_test.exe
 .\out\build\win-amd64-debug\bfbc2_shader_database_test.exe
+.\out\build\win-amd64-debug\bfbc2_xenos_camera_test.exe
+.\out\build\win-amd64-debug\bfbc2_pass_census_test.exe
 ```
+
+The camera test covers both decoders. For the per-object layout, it checks a
+non-uniformly scaled object and a guest depth mapping that differs from the
+native one. It checks that the native view-projection preserves screen
+position and view depth, and it rejects projective object rows, a
+mismatched eye, a scaled view, off-axis projection, and left-handed
+projection. The census test covers grouping, bounds, and main-pass
+selection. Selection must reject depth-only shadow, half-resolution,
+first-person weapon, and post-processing passes, and must not select a pass
+without a camera.
 
 `bfbc2_shader_database_test.exe [Single.res]` optionally validates a
 user-extracted real shader database after its synthetic malformed-input and

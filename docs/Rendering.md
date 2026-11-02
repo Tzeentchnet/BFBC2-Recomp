@@ -51,9 +51,22 @@ by `bfbc2_native_render_mode=off|diagnostic`. The default is `off`.
 
 - Accepts only the verified `Game.xex` SHA-256
   `d42a913aeb1ae6ff1251d7b4913c8bba046426912a8a9c058f43bd0ec8d27b31`.
-- Observes the guest frame boundary at `VdSwap` and publishes immutable scene
-  snapshots off the guest thread.
-- Captures the last valid draw-scoped camera from Xenos constants `c188-c195`.
+- Publishes one immutable scene snapshot per command-processor swap. The swap
+  is observed on the command-processor thread, after that frame's draws and
+  immediately before the native renderer runs for it, so the camera and the
+  replaced frame are coherent. The guest `VdSwap` count is recorded
+  separately as a guest-state token.
+- Groups each frame's draws by render target, viewport, and camera. It takes
+  the camera from the main-scene pass: the largest pass with a decoded
+  camera, color writes, and depth testing, preferring the frontbuffer-width
+  target. A frame without such a pass has no camera.
+- Decodes the camera from BFBC2's per-object vertex constants: `c0-c3`
+  object-to-world, `c4-c7` object-to-clip, `c8-c11` world-to-view, and
+  `c12` eye position. The view and x/y projection scales come from the
+  guest. Depth uses a native infinite-far projection, because the guest
+  varies its depth mapping between the weapon pass, the scene pass, and
+  individual objects. The `c188-c195` block decodes only in the first
+  gameplay frames and is a fallback.
 - Reconstructs 285 SP_02 rigid instances from three static groups using
   16 unique meshes.
 - Draws the supported scene on D3D12 with indexed geometry, a D32 depth
@@ -61,8 +74,9 @@ by `bfbc2_native_render_mode=off|diagnostic`. The default is `off`.
 - Preserves the complete emulated draw stream. No emulated pass is suppressed.
 - Yields on unsupported backends; Vulkan parity is not implemented.
 
-Once a complete camera and static snapshot are available, the diagnostic
-renderer clears and replaces the guest output with its native static scene.
+When the current frame's snapshot has a camera and the static meshes are
+resident, the diagnostic renderer clears and replaces the guest output with
+its native static scene. A snapshot from another frame is ignored.
 Before that point it draws only its diagnostic marker over the emulated
 output. It is a bring-up tool, not a complete gameplay renderer.
 

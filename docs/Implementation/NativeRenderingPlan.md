@@ -12,7 +12,9 @@ Last updated: 2026-11-02
 ## Implementation status and audit
 
 Audited: 2026-11-02, against commits `3b2aa8d` (renderer) and `f08cdd3`
-(documentation).
+(documentation). Updated the same day after the camera-pass census
+([results](#camera-pass-census-results)), which resolved findings 1, 2,
+and 7 and part of finding 3.
 
 The format, DBX, MeshData, texture, and content-store layers are bounded and
 covered by focused tests. The largest gaps are in frame capture and frame
@@ -25,17 +27,17 @@ the source of most of the risks below.
 | --- | --- | --- | --- |
 | 1 | Contracts and capture criteria | Partial | `Game.xex` SHA-256 check exists. Modes are `off` and `diagnostic` only. There is no frame classifier or per-frame fallback-reason taxonomy; the material fallback taxonomy exists. |
 | 2 | External provenance | Partial | Code derives from `mathewsbinny/bfbc2-tool-suite` (MIT, recorded in `THIRD_PARTY_NOTICES.txt`), which this plan did not anticipate. The upstream origin of its Xenon untile algorithm is unverified. |
-| 3 | Emulated SP_02 baseline | Partial | A structured draw observer and a `VdSwap` boundary exist. No per-pass baseline identifies which pass supplies the camera. |
+| 3 | Emulated SP_02 baseline | Mostly done | The draw observer reports render-target, viewport, shader, and index-buffer identity. An opt-in per-pass census and a one-frame constant dump identify the main-scene, shadow, half-resolution, and post passes and the camera layout. Resolve and texture-fetch identity are not captured. |
 | 4 | Diagnostic launch mode | Done | `Start-NativeRenderingTest.ps1`, with launcher tests for explicit opt-in and invalid modes. |
 | 5 | Lifecycle shell | Done (D3D12) | Registration, unregistration with callback drain, and output transitions. The diagnostic pattern replaces, rather than overlays, the output. |
-| 6 | Frame capture and publication | Deviated | Camera comes from Xenos constants `c188-c195`; static instances come from level DBX data rather than Frostbite hooks. See findings 2-5. |
+| 6 | Frame capture and publication | Deviated | Snapshots are published at a command-processor swap that is ordered with draws. The camera comes from the main-scene pass's per-object constants `c0-c12`. Static instances still come from level DBX data rather than Frostbite hooks. See findings 3-5. |
 | 7 | Runtime format core | Done | FbRB, DBX, and gzip layers in flat `src/bfbc2_*` files rather than `src/formats/`. |
 | 8 | Static asset subset | Partial | Rigid MeshData and BC1/BC2/BC3 textures. BC5 and some mesh declarations are reported as unsupported. |
 | 9 | Fence-gated content store | Mostly done | Bounded workers, versioned derived cache, and decoded/archive eviction. GPU resources are never evicted. See finding 6. |
 | 10 | D3D12 static slice | Partial | 285 instances render, but omitted placements and substitute materials do not reject the frame. |
 | 11 | Fallback, diagnostics, A/B | Not started | Only first-occurrence logs; no counters, live toggle, or paired captures. |
 | 12 | Vulkan parity | Not started | HLSL is embedded as strings; no SPIR-V generation. |
-| 13 | Validation and documentation | Partial | Format and store unit tests exist. Renderer tests cover only mode parsing; nothing tests frame capture or camera selection. |
+| 13 | Validation and documentation | Partial | Format and store unit tests exist. Camera decoding and main-pass selection have unit tests. Renderer tests cover only mode parsing, and nothing tests the observer-to-snapshot path except smoke runs. |
 | 14 | Measurement and optimization | Not started | Correctly deferred. |
 
 [Rendering](../Rendering.md#implementation-phases) uses a separate Phase 0-8
@@ -50,7 +52,9 @@ beyond this vertical slice.
   bring-up shortcut, but it carries no runtime level identity, visibility,
   LOD, or destruction state.
 - **Camera source.** The camera is decoded from shader constants observed per
-  draw, not from a Frostbite view hook.
+  draw, not from a Frostbite view hook. Only the view and x/y projection
+  scales come from the guest; depth uses a native projection. See
+  [camera-pass census results](#camera-pass-census-results).
 - **Modes.** The planned `sp02_static` mode, which yields unless the frame is
   complete, does not exist. `diagnostic` returns `true` on every D3D12 frame.
 - **Fallback policy.** The vertical slice substitutes a diagnostic color for
@@ -66,23 +70,42 @@ beyond this vertical slice.
 
 ### Findings
 
-1. **Frame boundary and camera are not coherent.** `NotifyGuestFrameBoundary`
+1. **Resolved: frame boundary and camera are not coherent.**
+   `NotifyGuestFrameBoundary`
    runs on the guest thread in `VdSwap`. The draw observer runs on the
    command-processor thread, which lags the guest. The camera recorded at
    token N is whatever the command processor last decoded, possibly mid-frame
    N-1. The presenter later reads `latest()`, which may not correspond to the
    frame it replaces. This undermines every A/B gate that ties captures to one
    scene token.
-2. **The camera may come from any pass.**
+   *Resolution:* the SDK patch adds a command-swap observer. It runs on the
+   command-processor thread when the `VdSwap` packet executes, before
+   `IssueSwap` invokes the native renderer for the same frame. Snapshots are
+   published there, with `frame_token` counting command swaps and
+   `guest_frame_token` recording the `VdSwap` count. The renderer ignores any
+   snapshot whose token differs from the current command frame. No stale
+   snapshot occurred in the SP_02 validation runs.
+2. **Resolved: the camera may come from any pass.**
    [`FrameCapture::OnGuestDraw`](../../src/bfbc2_frame_capture.cpp) keeps the
    last `c188-c195` value that decodes as an orthonormal camera with a
    full-rank view-projection. Shadow cascades, reflections, and the
    first-person weapon pass (different field of view and near plane) can all
    pass that test. `surface_pitch` is available but unused.
-3. **No frame is ever classified as unsupported.** `cached_camera_` is never
-   cleared, so after the first camera every snapshot is `kComplete`, including
-   menus, pause, loading, and cutscenes. The static list is published every
-   frame from startup data.
+   *Resolution:* draws are grouped by render target, viewport, and camera
+   identity in each command frame. The camera is taken only from the
+   main-scene pass ([results](#camera-pass-census-results)). The census
+   also showed that `c188-c195` is zero in steady-state gameplay. The old
+   decoder had latched a value from the first gameplay frames and reused it
+   forever.
+3. **Partly resolved: no frame is ever classified as unsupported.**
+   `cached_camera_` is never cleared, so after the first camera every snapshot
+   is `kComplete`, including menus, pause, loading, and cutscenes. The static
+   list is published every frame from startup data.
+   *Status:* the camera is now per frame. A frame without a main-scene pass
+   with a camera publishes `kMissingCamera`, as SP_02 transition frame 767 did.
+   Menus and cutscenes that render a perspective scene with this layout
+   would still be `kComplete`. The static list and the missing level-identity
+   check are unchanged; option 4 remains open.
 4. **The diagnostic marker replaces the output.** Before a scene is ready,
    the renderer draws an opaque full-screen triangle and returns `true`, so
    emulated output is not visible underneath it.
@@ -92,7 +115,7 @@ beyond this vertical slice.
    `CommitStaticMeshes` and the per-frame mesh census set
    `static_render_failed` permanently. The plan treats queue pressure as
    retryable. It is latent today (25 assets, 256-entry queue).
-7. **Unregistration does not drain in-flight callbacks.**
+7. **Resolved in BFBC2: unregistration does not drain in-flight callbacks.**
    `SetNativeGuestOutputRenderer(nullptr, ...)` only swaps two atomics; it does
    not wait for a presenter callback that already loaded the renderer
    pointer. `NativeRenderSystem::Shutdown` relies on `render_mutex`, but it
@@ -102,6 +125,14 @@ beyond this vertical slice.
    system is destroyed. This has not been reproduced. Set the mode inside
    the lock, and add a draining unregistration to the SDK; see
    [Upstream notes](../UpstreamNotes.md#native-render-frame-and-draw-observers).
+   *Resolution:* `Shutdown` now takes the render mutex and sets the mode off
+   immediately after unregistering. This waits for an in-flight callback and
+   makes any later one yield before the capture, content store, and GPU state
+   are released. The renderer object outlives the graphics system, so a late
+   callback cannot run on freed state. A draining SDK API was deliberately not
+   added, because `OnShutdown` can run while guest and command-processor
+   threads are still terminating. Shutdown through a window close has not been
+   re-run since the change; the validation runs ended at their timeout.
 
 Smaller items:
 
@@ -123,7 +154,7 @@ Smaller items:
 In recommended order:
 
 1. **SDK reproducibility.** Done; see below.
-2. **Camera-pass census and coherent boundary.** Over one command-processor
+2. **Done: camera-pass census and coherent boundary.** Over one command-processor
    frame, log each distinct (`c188` hash, `surface_pitch`, `index_count`)
    group to identify which passes write those constants and in what order.
    Then latch the camera only from the main-scene render target. Add a
@@ -151,7 +182,62 @@ In recommended order:
    fallback draws by `StaticMaterialFallbackReason` to find the dominant
    resolver gap.
 
-Options 6-8 can proceed in parallel after option 4.
+Options 6-8 can proceed in parallel after option 4. With option 2 done,
+option 3 is next: the census establishes which camera is selected, but not
+yet that the native image lines up with the emulated one.
+
+### Camera-pass census results
+
+Collected on 2026-11-02 from three windowed SP_02 D3D12 runs at 1280x720.
+These runs were the census runs, the constant dump of command frame 1500,
+and a validation run with the new decoder. See
+[Testing](./Testing.md#pass-census-and-constant-dump) for the options. The
+command-frame tokens repeated within about five frames between runs.
+
+Steady-state frames contain about 2,510 draws in about 50 groups:
+
+| Target (pitch, color, depth) | Draws | Indices | Role (inferred) |
+| --- | --- | --- | --- |
+| 1280, `000C0000`, `000102D0` | 1,240 | 851,256 | Main scene, weapon, and later scene-target passes |
+| 1040, `000C0000`, none | 761 | 399,293 | Depth-only (color mask 0) on a 1024x1024 viewport; same vertex shader as the next row; likely shadow maps |
+| 1040, none, none | 271 | 68,345 | Depth-only, same viewport and pass as the previous row |
+| 640, `000505A0`, `00010710` | 56 | 30,764 | Half-resolution pass |
+| 1280, none, `000002D0` | 153 | 978 | Full-screen and post passes |
+
+Smaller groups at pitches of 80-640 form a mip-chain-like sequence of
+single-quad draws. The roles in the table are inferred from targets and
+viewports, not traced to Frostbite code.
+
+Camera findings:
+
+- In steady state, `c188-c195` are zero for main-pass draws. They decode as
+  a camera only in the first gameplay frames; this run's first such frame
+  was 835.
+- 310 of 824 main-target geometry draws use a per-object layout: `c0-c3`
+  object-to-world, `c4-c7` object-to-clip, `c8-c11` world-to-view, and
+  `c12` eye position, each as rows applied to column vectors. 271 of those
+  agree on one view-projection within 1e-3. In 295, `c8-c11` maps the eye
+  in `c12` to the origin.
+- Every layout draw shares the same view and x/y projection scales
+  (1.3547, 2.4083). That is a 45-degree vertical field of view at 16:9, and
+  it applies to the weapon as well. The draws differ only in depth mapping.
+  The weapon cluster uses near 0.1 with a short far range, the scene cluster
+  uses a separate range, and some single objects have their own depth
+  offset. The guest depth range is therefore not a usable native
+  projection. The decoder keeps the guest view and x/y scales and builds a
+  native right-handed infinite-far projection with near 0.1. This matches
+  what the old `c188-c195` decoder produced in the first frames.
+- With the new decoder, a camera appears at command frame 719. From frame
+  789 onward every census frame selects the main pass: about 295 draws and
+  363,000 indices on the 1280-pitch target, with the camera at the player's
+  eye.
+- The SDK command processor's `counter_` advanced by 3 per command swap, so
+  it is not a swap ordinal. Guest and command tokens remained equal, except
+  that the guest led by one at token 600.
+
+Open questions: the census does not prove that this view is the one used for
+the visible main image. That is the purpose of option 3. It also does not
+cover menus, cutscenes, vehicles, or scoped views.
 
 ### SDK reproducibility
 

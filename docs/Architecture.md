@@ -230,7 +230,8 @@ Guest Xenos commands are interpreted by ReXGlue and executed through the
 selected D3D12 or Vulkan backend. That remains the normal and reference path.
 The project also has a default-off, revision-checked
 `NativeGuestOutputRenderer` diagnostic. Its initial D3D12-only SP_02 slice
-publishes draw-scoped camera state and immutable static-scene snapshots,
+publishes one immutable snapshot per command-processor swap, with the camera
+taken from that frame's main-scene pass and the static scene,
 uploads rigid meshes and BC diffuse textures through native RHI, and replaces
 the guest output only after the required snapshot and mesh state are complete.
 The complete emulated command stream is still executed.

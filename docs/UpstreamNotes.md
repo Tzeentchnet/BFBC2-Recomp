@@ -222,12 +222,19 @@ Do that before filing anything.
 ### Native-render frame and draw observers
 
 [rexglue-native-render-observers.patch](../patches/rexglue-native-render-observers.patch)
-adds two hooks beside `NativeGuestOutputRenderer`:
+adds three hooks beside `NativeGuestOutputRenderer`:
 
-- a guest frame-boundary observer called from `VdSwap` on the guest thread;
-- a per-draw observer called from both command processors before each
-  non-copy draw. It exposes the 512 float constants, primitive type, index
-  count, surface pitch, and shader presence.
+- A guest frame-boundary observer, called from `VdSwap` on the guest thread.
+- A per-draw observer, called on the command-processor thread before each
+  non-copy draw is issued. The base `CommandProcessor` fills it once for both
+  backends. It exposes the 512 float constants, primitive type, index count,
+  vertex and pixel shader ucode hashes, index-buffer guest address and format,
+  and raw render-target, depth, color-mask, and viewport registers.
+- A command-swap observer, called on the command-processor thread when the
+  `VdSwap` packet is executed. It runs before `IssueSwap`, and therefore before
+  the native guest-output renderer, for the same frame. It is ordered with the
+  draw observer: every draw observed since the previous command swap belongs
+  to this frame.
 
 It also adds `nrhi::kTexturePlacementAlignment` (512).
 
@@ -237,19 +244,24 @@ Skate fork; whether official SDK has an equivalent was not checked. Open an
 issue on the fork describing the use case before submitting a PR, because
 the API is likely to change:
 
-- The renderer audit found that a guest-thread boundary is not ordered with
-  command-processor draws. A command-processor-side swap observer is probably
-  also needed.
-- Coverage validation needs vertex-fetch and index-buffer addresses in the draw
-  observation.
+- The command processor's `counter_` is not a swap ordinal. In SP_02 it
+  advanced by 3 per command swap, so the observation does not expose it.
+  Observers count command swaps themselves.
+- Coverage validation still needs vertex-fetch addresses; the index-buffer
+  address is already present.
 - Each observer and its user data are stored as two separate atomics, and
   unregistering does not wait for in-flight callbacks. The existing
   `SetNativeGuestOutputRenderer` has the same limitation. Callers cannot
   safely destroy `user_data` after unregistering, because a callback that
-  already loaded the pointer may still run. BFBC2's observers compensate with
-  a global mutex, but its renderer shutdown does not fully (see finding 7 in
-  the [renderer audit](./Implementation/NativeRenderingPlan.md#findings)).
-  Propose a registration API that drains in-flight callbacks for both, for
+  already loaded the pointer may still run. BFBC2 compensates on its side:
+  its observers check a global mutex-guarded owner, and renderer shutdown
+  takes the render mutex and switches the mode off before it releases any
+  state (finding 7 in the
+  [renderer audit](./Implementation/NativeRenderingPlan.md#findings)). A
+  draining SDK registration API was deliberately not added. `OnShutdown` can
+  run while guest and command-processor threads are still terminating, and a
+  blocking unregister could add to the existing shutdown-watchdog problems.
+  Propose a draining API upstream only with a defined shutdown order, for
   example a reader count or epoch that unregistration waits on.
 - The draw observation points directly into the live register file. Document
   that it is callback-scoped, or copy only the requested ranges.
