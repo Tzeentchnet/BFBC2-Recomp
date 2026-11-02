@@ -1,7 +1,7 @@
 # Gameplay and regression testing
 
 Run the following PowerShell commands from the repository root after
-[setup](../../README.md#setup). For the current issues and investigation
+[setup](./SdkSetup.md). For the current issues and investigation
 results, see [Known issues](./KnownIssues.md).
 
 ## Direct Game startup
@@ -123,6 +123,44 @@ explicit tracing request. If the switch is omitted, the environment can
 still enable tracing. For direct executable launches, use
 `--guest_physical_memory_trace=true`.
 
+## Native static-renderer smoke test
+
+The native renderer is default-off. Run the D3D12 diagnostic slice with the
+dedicated launcher:
+
+```powershell
+.\scripts\Start-NativeRenderingTest.ps1 `
+  -BuildPreset win-amd64-debug `
+  -GpuBackend d3d12 `
+  -ResolutionScale 1 `
+  -TimeoutSeconds 100
+```
+
+This selects SP_02, disables local texture overrides, preserves the complete
+emulated draw stream, and passes
+`--bfbc2_native_render_mode=diagnostic`. A bounded timeout is reported as a
+PowerShell exception after the process is cleaned up; inspect the printed log
+path rather than treating the timeout alone as a rendering failure.
+
+For the current supported corpus, a successful 1280x720 run should report:
+
+- 16 prepared static meshes.
+- 9 GPU textures and 0 texture fallbacks.
+- 285 native static instances in 492 color draws.
+- 259 textured draws, 233 diagnostic-fallback draws, and 283 skipped
+  depth-only instance-subsets.
+- The expected SP_02 material census: 23 textured, 15 depth-only, and 7
+  fallback unique subset definitions.
+
+Also verify that the log contains no D3D12 shader, descriptor, resource-state,
+validation, or device-loss errors. The known missing-host-audio-device message
+is unrelated to this renderer. Diagnostic mode is not a performance test:
+emulated rendering is still executed in full, so presenter cadence does not
+measure an isolated native path.
+
+The renderer supports only D3D12 at this stage. A Vulkan diagnostic request
+must yield to emulation and does not establish Vulkan native parity.
+
 ## Floating-point behavior
 
 The default runtime mode preserves scalar PPC subnormals on initialized guest
@@ -159,6 +197,30 @@ Invoke-Pester .\tests\Start-GameplayTest.Tests.ps1
 Invoke-Pester .\tests\PhysicalMemoryWatch.Tests.ps1
 ```
 
+Native content, scene, and format coverage:
+
+```powershell
+cmake --build --preset win-amd64-debug --target `
+  bfbc2_fbrb_test `
+  bfbc2_xenon_texture_test `
+  bfbc2_native_content_test `
+  bfbc2_scene_snapshot_test `
+  bfbc2_shader_database_test `
+  bfbc2_static_scene_test
+.\out\build\win-amd64-debug\bfbc2_fbrb_test.exe
+.\out\build\win-amd64-debug\bfbc2_xenon_texture_test.exe
+.\out\build\win-amd64-debug\bfbc2_native_content_test.exe
+.\out\build\win-amd64-debug\bfbc2_scene_snapshot_test.exe
+.\out\build\win-amd64-debug\bfbc2_shader_database_test.exe
+```
+
+`bfbc2_shader_database_test.exe [Single.res]` optionally validates a
+user-extracted real shader database after its synthetic malformed-input and
+cross-reference tests. `bfbc2_static_scene_test.exe
+<merged-level-00.fbrb>` validates the effective SP_02 cache overlay printed by
+the launcher and emits the per-subset material census. Game-derived inputs and
+captures must remain local.
+
 The floating-point tests cover the graph-radius bit pattern, scalar and VMX
 policies, startup APCs, guest-thread startup, ordinary and interrupt callbacks,
 native host control-state preservation, and the restart-only scalar setting.
@@ -179,13 +241,12 @@ covers snapshot arithmetic, invalid page counts, and the warning boundary.
 
 ## Bring-up order
 
-1. Resolve the remaining Game indirect-call targets in the stock
-   single-player loading path.
-2. Expand rendered, controllable campaign coverage with the emulated Xenos
-   renderer and verify gameplay cadence at 30 FPS over 60 active seconds.
-3. Capture Frostbite render submission and asset state against the emulated
-   reference.
-4. Implement native scene, material, texture, and post-processing paths through
-   ReXGlue's D3D12/Vulkan native RHI.
-5. Retain live fallback to the emulated renderer until native parity is
-   demonstrated across gameplay, menus, cinematics, and multiplayer UI.
+1. Keep expanding rendered, controllable campaign coverage through the
+   emulated Xenos oracle.
+2. Expand the native static decoder beyond the current 285 SP_02 rigid
+   placements, then add terrain and environment content.
+3. Add hash-verified SPIR-V and Vulkan parity for the current scene.
+4. Capture paired emulated/native reference frames and quantify visual
+   differences before expanding dynamic scene, effects, and UI composition.
+5. Benchmark fixed workloads only after parity, then suppress only emulated
+   pass classes proven redundant and guest-state invariant.

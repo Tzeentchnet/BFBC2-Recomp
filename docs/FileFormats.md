@@ -1,6 +1,6 @@
 # File formats
 
-Last verified: 2026-10-31
+Last verified: 2026-11-02
 
 This document records the current Frostbite 1.5 file-format findings for the
 Xbox 360 release of Battlefield: Bad Company 2 and relates them to public PC
@@ -61,6 +61,13 @@ The 630 Xbox archives contain 384,241 metadata entries:
 - 11 payload sections are stored uncompressed.
 - Every archive parsed with the format described below.
 
+Two stored on-demand archives contain a retail metadata inconsistency:
+`ondemand_awards-00.fbrb` and `ondemand_sounds-00.fbrb` under-report their
+payload size by exactly 64 bytes. In both files the final active entry ends at
+the physical end of the stored payload. The reader accepts only this narrow
+combination; it does not generally trust entry ranges beyond the declared
+size.
+
 Embedded original extensions, including tombstones:
 
 | Extension | Entries |
@@ -85,7 +92,7 @@ All integer fields in the archive metadata are big-endian.
 | ---: | ---: | --- |
 | `0x00` | 4 | ASCII magic `FbRB` |
 | `0x04` | 4 | Compressed metadata size |
-| `0x08` | variable | Gzip-compressed metadata |
+| `0x08` | variable | Gzip-compressed metadata, optionally zero-padded |
 | after metadata | variable | Payload, optionally gzip-compressed |
 
 ### Decompressed metadata
@@ -138,6 +145,14 @@ so repacking does not lose metadata.
 - Do not trust the alternate size as an allocation bound.
 - Support archives larger than 2 GiB in APIs even though the inspected largest
   archive is about 656 MB.
+
+Metadata decompression accepts zero bytes after the complete gzip member
+because retail metadata regions may be padded. Payload decompression is
+otherwise strict about CRC, stream termination, and expected output size.
+Logical package overlays may concatenate complete gzip members from multiple
+physical sources; the payload reader therefore supports concatenated members.
+For stored payloads, bytes beyond the declared logical size must be zero
+padding unless the exact 64-byte retail correction described above applies.
 
 ## DBX object graphs
 
@@ -239,8 +254,8 @@ and platform profile.
 
 ## MeshData
 
-Status: **Shared layout verified on a representative Xbox resource; endian
-difference verified**.
+Status: **Shared layout and big-endian encoding verified across the supported
+rigid-static corpus; other mesh families remain incomplete**.
 
 Powback's PC Blender importer reads the following logical structure:
 
@@ -313,6 +328,36 @@ This is strong evidence that the PC and Xbox logical structures match while
 multi-byte Xbox fields are byte-swapped. It is not yet proof that every vertex
 declaration, packed attribute, or mesh type is identical.
 
+### Current rigid-static decoder
+
+The runtime parser derives the shared vertex and index regions from all subset
+ranges and validates the entire resource before decoding. It recognizes:
+
+- Zero, one, or two extra bytes per subset when exactly one resource-size
+  layout is valid.
+- The 28-byte block before vertex data.
+- Triangle-list (`3`) and triangle-strip (`5`) index-region sizing at the
+  container level.
+- Up to 15 bytes of zero tail padding.
+
+The native static decoder is deliberately narrower: mesh type and unknown
+field must both be zero, subsets must be unskinned triangle lists, positions
+are the first three big-endian half floats, texture coordinates are the last
+two big-endian half floats when the stride is at least 12 bytes, and indices
+are big-endian `u16`. Unsupported layouts are classified rather than guessed.
+
+Observed subset labels encode both LOD/node information and a surface name,
+for example:
+
+```text
+lod0|BarrierSandbag_1_Sandbags_Top
+export|lod0|Log_t01v01_Br_Dy_LogBark
+```
+
+Material matching uses the longest `_<SurfaceShaders.Name>` suffix.
+`_ZOnly` suffixes identify depth-only duplicates and are not treated as
+missing materials.
+
 ### Blender decoder strategy
 
 - Parse the shared header using a platform endian policy.
@@ -332,8 +377,8 @@ objects rather than copied blindly.
 
 ## Textures
 
-Status: **PC header verified in public tooling; Xbox header ordering is a
-candidate and big-endian encoding is verified**.
+Status: **Xbox header, tiled block addressing, packed mip tails, and BC
+decoding verified for the supported corpus**.
 
 Powback's PC `.itexture` loader reads eight little-endian `u32` values:
 
@@ -367,15 +412,17 @@ words:
 [3, 0, 10, 0, 256, 256, 0, 1]
 ```
 
-The field order therefore appears related, but Xbox texture payloads also need:
+The current parser validates version `3`, dimensions, mip count, declared
+payload size, texture type, depth, and source format. The decoder supports 2D
+and cube resources, 32-block tiling, 4096-byte mip storage alignment, packed
+mip tails, and the Xenon byte swap within each 16-bit pair. Supported source
+formats map to BC1 (`0`, `18`), BC2 (`1`), BC3 (`2`), and BC5 (`19`, `20`).
 
-- Xenon texture tiling/untile logic.
-- Endian and channel-order conversion.
-- Format verification beyond the PC tool's partial mapping.
-- Cube, volume, array, and mip-layout validation.
-
-The PC and Xbox texture codecs should share metadata and output APIs, not raw
-payload assumptions.
+The first native opaque renderer accepts only non-array 2D BC1/BC2/BC3
+diffuse textures. Cube maps and BC5 decode into neutral resources but are not
+bound as diffuse color. Volume textures and uncompressed formats remain
+unsupported. The PC and Xbox codecs should continue to share metadata and
+output APIs, not raw payload assumptions.
 
 ## Terrain
 
@@ -414,6 +461,47 @@ schema still needs differential tests against PC output.
 DBX mesh partitions contain `Render.MeshShaderSetAsset` instances and
 `SurfaceShaders` arrays. Public tooling follows those references into shader
 databases and texture paths.
+
+The SP_02 `shaders/Single.res` file is a big-endian Xbox variant of the
+version-120 BFBC2 DX9 shader database documented by the MIT-licensed
+BFBC2 Tool Suite. Its validated section order is:
+
+1. Inclusive-size parameter blocks.
+2. Binding records (`u16` count, then `4 * count + 2` bytes).
+3. Register records (`u32` count, then `4 * count` bytes).
+4. Vertex shaders: GUID, code, three table references, element count, and an
+   Xbox declaration tail of `12 * element_count + 16` bytes.
+5. Pixel shaders with the same core record but no declaration tail.
+6. `0x30`-byte program records with four references at offset `0x20`.
+7. `0x58`-byte program keys and `0x59`-byte vertex layouts.
+8. Named entries, fragments, and parts: NUL-terminated name plus GUID.
+9. Groups: GUID, count, and big-endian `u16` program indices.
+
+The bounded parser validates counts, sizes, every cross-table reference,
+duplicate group GUIDs, strings, and exact end of file. The 7,675,794-byte
+SP_02 database consumes exactly and contains 1,363 entries, 5,598 programs,
+and 1,864 parameter blocks. Texture identities are collected from the two
+program parameter blocks and referenced vertex/pixel shader parameter blocks;
+candidate strings are NUL terminated and limited to `0x80` bytes.
+
+Mesh material resolution:
+
+- Resolves local and external mesh shader-set DBX partitions.
+- Chooses external variants by actual shader-database entry coverage instead
+  of a level-specific hard-coded name.
+- Finds the longest surface-name suffix in each encoded subset label.
+- Selects conservative diffuse suffixes such as `_C`, `_D`, `_Color`,
+  `_Diffuse`, `_Albedo`, `_RGB`, and `_OcRGB`, while rejecting obvious
+  normal/detail/mask/specular/height candidates.
+- Keeps exact-score ties as explicit ambiguity and resolves the selected
+  texture through the effective package overlay without arbitrary
+  first-match behavior.
+
+Across the 45 unique subset definitions currently reached in SP_02, 23 have a
+resolved diffuse texture, 15 are `_ZOnly` depth duplicates, one has no shader
+database entry, five have no safe diffuse candidate, and one remains
+ambiguous. All 23 resolved definitions map to present, unambiguous
+`XenonTexture` resources.
 
 For a Blender importer:
 
@@ -617,4 +705,6 @@ approach proposed here.
 - [Powback archive.py at the inspected revision](https://github.com/Powback/Bad-Company-2-Map-Editor/blob/9dd166eecd937392c43a1f9ef88e959438129ab7/Extractor/Python%20Extractor/archive.py)
 - [Powback DBX converter](https://github.com/Powback/Bad-Company-2-Map-Editor/blob/9dd166eecd937392c43a1f9ef88e959438129ab7/Extractor/Python%20Extractor/dbx.py)
 - [Powback Blender MeshData importer](https://github.com/Powback/Bad-Company-2-Map-Editor/tree/9dd166eecd937392c43a1f9ef88e959438129ab7/Extractor/Blender%20plugin/meshdata)
+- [mathewsbinny/bfbc2-tool-suite at the inspected MIT revision](https://github.com/mathewsbinny/bfbc2-tool-suite/tree/5bd9c47cdbe5f8cd3e2c36e1a5e0c5c8dd27b29d)
+- [BFBC2 Tool Suite shader database format](https://github.com/mathewsbinny/bfbc2-tool-suite/blob/5bd9c47cdbe5f8cd3e2c36e1a5e0c5c8dd27b29d/bfbc2-shader-tools/FORMAT.md)
 - [AnirohDev/FBOneTools](https://github.com/AnirohDev/FBOneTools)

@@ -1,6 +1,6 @@
 # Architecture
 
-Last verified: 2026-10-31
+Last verified: 2026-11-02
 
 This document describes the current BFBC2 recompilation architecture, the
 boundaries between project-owned code and ReXGlue, and the intended direction
@@ -226,21 +226,31 @@ See [Networking](./Networking.md) for the current network subset.
 
 ### Graphics
 
-The current project does not register a BFBC2 native renderer. Guest Xenos
-commands are interpreted by ReXGlue and executed through the selected D3D12 or
-Vulkan backend.
+Guest Xenos commands are interpreted by ReXGlue and executed through the
+selected D3D12 or Vulkan backend. That remains the normal and reference path.
+The project also has a default-off, revision-checked
+`NativeGuestOutputRenderer` diagnostic. Its initial D3D12-only SP_02 slice
+publishes draw-scoped camera state and immutable static-scene snapshots,
+uploads rigid meshes and BC diffuse textures through native RHI, and replaces
+the guest output only after the required snapshot and mesh state are complete.
+The complete emulated command stream is still executed.
 
-See [Rendering](./Rendering.md) for the native-render transition plan.
+See [Rendering](./Rendering.md) for current coverage and the remaining
+native-render transition.
 
 ### Assets
 
-The guest currently reads the original Xbox 360 archives through the virtual
-filesystem. An optional offline exporter uses the separately provided BC2
-Blender plugin to prepare selected PC texture replacements. At runtime, the
-experimental D3D12 path may bind a matching replacement as a separate host
-texture without changing guest texture memory or the original archives.
-Vulkan uses the original textures. This is not a general runtime asset
-conversion pipeline or a BFBC2-native renderer.
+The guest reads the original Xbox 360 archives through the virtual filesystem.
+The native diagnostic renderer independently indexes effective package
+overlays, lazily decodes selected FbRB/DBX/MeshData/XenonTexture resources on
+worker threads, and publishes immutable cache results to the render thread.
+It does not modify guest memory or original archives.
+
+An optional offline exporter also uses the separately provided BC2 Blender
+plugin to prepare selected PC texture replacements. The experimental emulated
+D3D12 path may bind a matching replacement as a separate host texture. Vulkan
+uses the original textures. Texture overrides are separate from the native
+content cache.
 
 The archive and resource research intended for future runtime decoding and a
 Blender importer is documented in [FileFormats](./FileFormats.md). See

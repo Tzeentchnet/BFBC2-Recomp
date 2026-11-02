@@ -2,7 +2,7 @@
 
 These settings affect the current emulated Xenos renderer, not a native PC
 port. The examples use PowerShell from the repository root and the debug build
-described in [setup](../../README.md#setup).
+described in [setup](./SdkSetup.md).
 
 ## Test a higher draw resolution
 

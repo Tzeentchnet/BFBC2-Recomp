@@ -1,9 +1,9 @@
 # Rendering
 
-Last verified: 2026-11-01
+Last verified: 2026-11-02
 
-This document describes the current emulated rendering path and the planned
-transition to a BFBC2-specific native renderer using ReXGlue's
+This document describes the emulated reference renderer and the first
+BFBC2-specific native diagnostic slice using ReXGlue's
 `NativeGuestOutputRenderer` and native RHI.
 
 Related documents:
@@ -17,10 +17,9 @@ Related documents:
 - [Upstream SDK graphics notes](./UpstreamNotes.md)
 - [Xbox 360 recompilation project survey](./RecompProjects.md)
 
-## Current path
+## Current paths
 
-The project currently renders exclusively through ReXGlue's emulated Xenos
-pipeline:
+The normal path remains ReXGlue's emulated Xenos pipeline:
 
 ```text
 Frostbite guest rendering code
@@ -42,17 +41,55 @@ ReXGlue Xenos command processor
             host presentation
 ```
 
-The title screen is verified through this path. No call to
-`SetNativeGuestOutputRenderer` exists in project-owned `src/` code, so a
-BFBC2-native scene renderer is not yet registered.
+The title screen, menus, loading, and unsupported gameplay content continue to
+depend on this path. It remains the visual and guest-state oracle.
+
+Project-owned code also registers an optional diagnostic renderer controlled
+by `bfbc2_native_render_mode=off|diagnostic`. The default is `off`.
+`diagnostic` currently:
+
+- Accepts only the verified `Game.xex` SHA-256
+  `d42a913aeb1ae6ff1251d7b4913c8bba046426912a8a9c058f43bd0ec8d27b31`.
+- Observes the guest frame boundary at `VdSwap` and publishes immutable scene
+  snapshots off the guest thread.
+- Captures the last valid draw-scoped camera from Xenos constants `c188-c195`.
+- Reconstructs 285 SP_02 rigid instances from three static groups using
+  16 unique meshes.
+- Draws the supported scene on D3D12 with indexed geometry, a D32 depth
+  target, BC1/BC2/BC3 diffuse textures, and explicit diagnostic fallbacks.
+- Preserves the complete emulated draw stream. No emulated pass is suppressed.
+- Yields on unsupported backends; Vulkan parity is not implemented.
+
+Once a complete camera and static snapshot are available, the diagnostic
+renderer clears and replaces the guest output with its native static scene.
+Before that point it draws only its diagnostic marker over the emulated
+output. It is a bring-up tool, not a complete gameplay renderer.
+
+The validated SP_02 material census is 23 textured, 15 depth-only, and 7
+explicit fallback subset definitions. Nine unique diffuse textures back the
+23 textured definitions. A 1280x720 smoke run produced 492 color draws:
+259 sampled a native texture, 233 used diagnostic fallback color, and 283
+per-instance depth-only duplicates were skipped.
 
 The deterministic campaign test reaches rendered, controllable gameplay in
 SP_01 and the SP_02 opening. The latter runs in a window and automatically
-skips the recognized opening without disabling later cutscenes. These
-observations do not establish stable rendering or 60-second gameplay cadence.
+skips the recognized opening without disabling later cutscenes.
 
 The `gpu_backend` setting accepts `auto`, `d3d12`, or `vulkan`. On Windows,
 `auto` prefers D3D12 and falls back to another compiled backend if setup fails.
+The D3D12 smoke test selected the NVIDIA GeForce RTX 5070 through the
+high-performance DXGI adapter path.
+
+### Performance status
+
+The native diagnostic slice is not currently a performance optimization. It
+runs after the full emulated Xenos stream and adds native decode, upload, and
+draw work. A sampled diagnostic cadence of roughly 67 ms per presentation is
+not an isolated renderer benchmark and must not be interpreted as a native
+speedup. Performance gains become plausible only after visual and guest-state
+parity allow selected emulated passes to be suppressed. Fixed-frame paired
+measurements are required before making that change or claiming an
+improvement.
 
 ### Optional texture overrides
 
@@ -207,6 +244,7 @@ The current abstraction supports:
 Important contracts:
 
 - Buffer offsets and copy row pitches are 256-byte aligned.
+- Placed texture subresources are 512-byte aligned.
 - Device creation/destruction/mapping operations are thread-safe as documented.
 - Pipeline, view, shader, and command recording operations are render-thread
   only.
@@ -297,13 +335,17 @@ The asset decoder should consume the neutral structures described in
 
 ## Renderer registration
 
-Project-owned startup should eventually:
+Project-owned startup now:
 
 1. Construct a BFBC2 renderer after runtime paths are known.
 2. Register its callback with `SetNativeGuestOutputRenderer`.
 3. Keep renderer state in the callback's `user_data`.
 4. Unregister before destroying resources.
 5. Yield with `false` whenever the current state is unsupported.
+
+Registration is default-off and revision checked. Callback unregistration
+happens while `user_data` is still valid, followed by a wait for callbacks
+that acquired it before removal.
 
 Do not store frame-scoped `nrhi::Cmd` pointers or presenter-owned texture
 pointers beyond their documented lifetime.
@@ -413,6 +455,8 @@ Do not bury axis swaps in individual resource decoders.
 
 ### Phase 0: instrumentation
 
+Status: implemented for the supported SP_02 diagnostic slice.
+
 - Reach a rendered, controllable campaign frame through emulation using the
   deterministic gameplay-test launcher.
 - Capture frame boundaries, cameras, render targets, and draw counts.
@@ -422,6 +466,8 @@ Do not bury axis swaps in individual resource decoders.
 
 ### Phase 1: content cache
 
+Status: initial rigid-mesh and BC-texture slice implemented.
+
 - Integrate read-only FbRB/DBX indexing.
 - Decode one rigid MeshData asset.
 - Decode one Xenon texture.
@@ -430,12 +476,18 @@ Do not bury axis swaps in individual resource decoders.
 
 ### Phase 2: native diagnostic overlay
 
+Status: implemented on D3D12; Vulkan remains pending.
+
 - Register a renderer that copies or annotates emulated output.
 - Exercise guest-output state transitions.
 - Verify D3D12 and Vulkan.
 - Yield cleanly when disabled.
 
 ### Phase 3: static scene
+
+Status: partially implemented for 285 SP_02 rigid instances. Depth and
+conservative diffuse materials are active; culling, lighting, terrain, and
+most placements remain pending.
 
 - Reconstruct camera and static instance transforms.
 - Draw unlit rigid meshes.
@@ -525,6 +577,7 @@ Before calling the renderer "native":
 - Menus and unsupported frames fall back correctly.
 - Emulated rendering can be re-enabled live for comparison.
 
-The current direct-campaign milestone does not meet these criteria. Campaign
-loading starts, but a rendered gameplay frame has not been reached and all
-verified output still uses the emulated Xenos path.
+The current diagnostic slice meets the callback and first real-scene criteria
+on D3D12, but not Vulkan parity, general scene coverage, live hybrid UI, or
+native/emulated visual parity. It must not yet be described as a replacement
+renderer, and emulated-pass suppression remains disabled.

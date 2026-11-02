@@ -1,8 +1,40 @@
-# SDK initialization and setup limitations
+# Setup and SDK initialization
 
-The project pins ReXGlue to Skate 3 Recomp's SDK fork. Follow the
-[setup instructions](../../README.md#setup) from the repository root to
-initialize the SDK, extract the game, generate code, and build.
+The project pins ReXGlue to Skate 3 Recomp's SDK fork. The commands below use
+PowerShell from the repository root and the Windows AMD64 debug preset.
+
+## Known setup limitation
+
+A clean SDK patch sequence currently fails on an overlapping VFS patch after
+applying the scalar patch. On the existing dirty SDK, the graphics patch also
+fails both forward and reverse checks after the texture-override patch modifies
+some of the same files, so an initializer rerun can stop there. The two patches
+have been verified in order using an isolated index. The handle-table patch
+also fails both checks on the dirty SDK. Do not reset an existing dirty SDK to
+work around these issues. See [handoff.md](../../handoff.md) for the checks
+performed.
+
+## Supported disc
+
+The initial analysis is pinned to this Xbox 360 revision:
+
+| Property | Value |
+| --- | --- |
+| Title | Battlefield: Bad Company 2 (USA, Korea) (En,Fr) |
+| Image size | `7,838,695,424` bytes |
+| SHA-256 | `A35879C8EB1AAEB3AB30EA9EDDB2966287DB7BD264F93E33C667093346A99FA2` |
+
+You must provide your own legally obtained disc image. Other revisions require
+separate function maps and validation.
+
+## Prerequisites
+
+- Git
+- CMake 3.25 or newer
+- Ninja
+- Clang 18 or newer
+- Visual Studio 2022 C++ build tools on Windows
+- [`extract-xiso`](https://github.com/XboxDev/extract-xiso)
 
 ## Initialization
 
@@ -17,16 +49,41 @@ an upstream history rewrite. The script uses a surviving docking revision from
 the same snapshot date and reapplies the SDK's small font-rasterizer gamma patch
 until the SDK fork updates its pin.
 
-## Known setup limitation
+Initialize the pinned SDK and its dependencies:
 
-A clean SDK patch sequence currently fails on an overlapping VFS patch after
-applying the scalar patch. On the existing dirty SDK, the graphics patch also
-fails both forward and reverse checks after the texture-override patch modifies
-some of the same files, so an initializer rerun can stop there. The two patches
-have been verified in order using an isolated index. The handle-table patch
-also fails both checks on the dirty SDK. Do not reset an existing dirty SDK to
-work around these issues. See [handoff.md](../../handoff.md) for the checks
-performed.
+```powershell
+.\scripts\Initialize-Sdk.ps1
+```
+
+## Extract the disc
+
+Extract the supported image into the ignored `game` directory:
+
+```powershell
+.\scripts\Extract-Game.ps1 `
+  -IsoPath '.\Battlefield - Bad Company 2 (USA, Korea) (En,Fr).iso' `
+  -ExtractXisoPath 'C:\path\to\extract-xiso.exe'
+```
+
+## Generate and build
+
+Configure the project and run code generation:
+
+```powershell
+cmake --preset win-amd64-debug
+cmake --build --preset win-amd64-debug --target bfbc2_recomp_codegen
+```
+
+Reconfigure after generation so CMake discovers the emitted source lists, then
+build:
+
+```powershell
+cmake --preset win-amd64-debug
+cmake --build --preset win-amd64-debug
+```
+
+Generated C++ remains local because it is derived from the user-supplied game
+binary. See the [README](../../README.md#running) for launch instructions.
 
 See [Upstream notes](../UpstreamNotes.md) for the graphics patch's proposed
 submission boundaries and upstream coordination.
