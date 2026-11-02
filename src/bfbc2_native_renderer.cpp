@@ -24,8 +24,8 @@
 #include "bfbc2_static_scene.h"
 
 REXCVAR_DEFINE_STRING(bfbc2_native_render_mode, "off", "BFBC2/Graphics",
-                      "BFBC2 native renderer mode: off or diagnostic")
-    .allowed({"off", "diagnostic"})
+                      "BFBC2 native renderer mode: off, diagnostic, or overlay")
+    .allowed({"off", "diagnostic", "overlay"})
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 namespace bfbc2 {
@@ -72,6 +72,7 @@ cbuffer DrawConstants : register(b0) {
 
 cbuffer MaterialConstants : register(b1) {
   uint use_diffuse_texture;
+  float output_alpha;
 };
 
 struct VertexInput {
@@ -105,7 +106,8 @@ VertexOutput VSMain(VertexInput input) {
 
 float4 PSMain(VertexOutput input) : SV_Target0 {
   if (use_diffuse_texture != 0u) {
-    return float4(diffuse_texture.Sample(diffuse_sampler, input.uv).rgb, 1.0);
+    return float4(diffuse_texture.Sample(diffuse_sampler, input.uv).rgb,
+                  output_alpha);
   }
   float2 cell = floor(input.uv * 8.0);
   float checker = fmod(abs(cell.x + cell.y), 2.0);
@@ -114,7 +116,7 @@ float4 PSMain(VertexOutput input) : SV_Target0 {
   float3 high = float3(0.42, 0.52, 0.28);
   float3 color = lerp(low, high, height_tint);
   color *= lerp(0.72, 1.0, checker);
-  return float4(color, 1.0);
+  return float4(color, output_alpha);
 }
 )";
 
@@ -161,7 +163,10 @@ struct StaticDrawConstants {
 
 struct StaticMaterialConstants {
   uint32_t use_diffuse_texture = 0;
+  float output_alpha = 1.0f;
 };
+
+constexpr float kOverlayAlpha = 0.5f;
 
 struct TextureUploadFootprint {
   const DecodedTextureSubresource *subresource = nullptr;
@@ -229,7 +234,7 @@ TransformRowVector(const std::array<float, 4> &value,
 
 static_assert(sizeof(StaticMeshVertex) == sizeof(float) * 5);
 static_assert(sizeof(StaticDrawConstants) == sizeof(float) * 32);
-static_assert(sizeof(StaticMaterialConstants) == sizeof(uint32_t));
+static_assert(sizeof(StaticMaterialConstants) == sizeof(uint32_t) * 2);
 
 } // namespace
 
@@ -246,6 +251,7 @@ struct NativeRenderSystem::Impl {
   rex::graphics::nrhi::Shader *static_vs = nullptr;
   rex::graphics::nrhi::Shader *static_ps = nullptr;
   rex::graphics::nrhi::Pipeline *static_pipeline = nullptr;
+  rex::graphics::nrhi::Pipeline *overlay_pipeline = nullptr;
   rex::graphics::nrhi::Texture *depth_target = nullptr;
   rex::graphics::nrhi::Texture *fallback_texture = nullptr;
   rex::graphics::nrhi::TextureView *fallback_texture_view = nullptr;
@@ -267,6 +273,7 @@ struct NativeRenderSystem::Impl {
   bool static_asset_failure_logged = false;
   bool texture_assets_terminal_logged = false;
   bool first_static_frame_logged = false;
+  bool first_overlay_frame_logged = false;
   bool projection_diagnostics_logged = false;
   size_t expected_static_meshes = 0;
 
@@ -283,6 +290,18 @@ struct NativeRenderSystem::Impl {
   void RecordStaticTextureFailure(const SceneAssetIdentity &identity,
                                   std::string reason);
   void DestroyGpuResources();
+  // Logs content diagnostics, validates the context, and commits resources.
+  // Returns nullopt when the context cannot be used at all, otherwise whether
+  // the static scene of `snapshot` can be drawn this frame. Clears `snapshot`
+  // when it was not published for the current command frame.
+  std::optional<bool> PrepareStaticScene(
+      const rex::graphics::NativeGuestOutputRenderContext &context,
+      std::shared_ptr<const SceneSnapshot> &snapshot);
+  // Records the static scene with the bound pipeline and render targets.
+  void DrawStaticScene(rex::graphics::nrhi::Cmd *cmd,
+                       const SceneSnapshot &snapshot, float output_alpha,
+                       bool &logged, std::string_view mode_name,
+                       uint32_t width, uint32_t height);
 };
 
 bool NativeRenderSystem::Impl::EnsureStaticPipeline() {
@@ -304,7 +323,7 @@ bool NativeRenderSystem::Impl::EnsureStaticPipeline() {
   layout_desc.params[1].kind =
       rex::graphics::nrhi::BindingParamKind::kConstants;
   layout_desc.params[1].shader_register = 1;
-  layout_desc.params[1].count = 1;
+  layout_desc.params[1].count = 2;
   layout_desc.params[1].visibility =
       rex::graphics::nrhi::Visibility::kPixel;
   layout_desc.params[2].kind =
@@ -360,16 +379,27 @@ bool NativeRenderSystem::Impl::EnsureStaticPipeline() {
     pipeline_desc.dsv_format =
         rex::graphics::nrhi::Format::kD32_FLOAT;
     static_pipeline = device->CreateGraphicsPipeline(pipeline_desc);
+    pipeline_desc.blend.enable = true;
+    pipeline_desc.blend.src = rex::graphics::nrhi::BlendFactor::kSrcAlpha;
+    pipeline_desc.blend.dst = rex::graphics::nrhi::BlendFactor::kInvSrcAlpha;
+    pipeline_desc.blend.src_alpha = rex::graphics::nrhi::BlendFactor::kZero;
+    pipeline_desc.blend.dst_alpha = rex::graphics::nrhi::BlendFactor::kOne;
+    pipeline_desc.blend.write_mask = 0x7;
+    overlay_pipeline = device->CreateGraphicsPipeline(pipeline_desc);
   }
-  if (static_pipeline) {
+  if (static_pipeline && overlay_pipeline) {
     return true;
   }
 
   REXLOG_ERROR(
       "BFBC2 native static-mesh pipeline creation failed; retaining "
       "diagnostic output");
+  device->DestroyDeferred(static_pipeline);
+  device->DestroyDeferred(overlay_pipeline);
   device->DestroyDeferred(static_vs);
   device->DestroyDeferred(static_ps);
+  static_pipeline = nullptr;
+  overlay_pipeline = nullptr;
   static_vs = nullptr;
   static_ps = nullptr;
   static_render_failed = true;
@@ -879,10 +909,12 @@ void NativeRenderSystem::Impl::DestroyGpuResources() {
   device->DestroyDeferred(fallback_texture);
   device->DestroyDeferred(depth_target);
   device->DestroyDeferred(static_pipeline);
+  device->DestroyDeferred(overlay_pipeline);
   device->DestroyDeferred(static_vs);
   device->DestroyDeferred(static_ps);
   depth_target = nullptr;
   static_pipeline = nullptr;
+  overlay_pipeline = nullptr;
   static_vs = nullptr;
   static_ps = nullptr;
   static_layout = nullptr;
@@ -890,6 +922,228 @@ void NativeRenderSystem::Impl::DestroyGpuResources() {
   fallback_texture = nullptr;
   depth_width = 0;
   depth_height = 0;
+}
+
+std::optional<bool> NativeRenderSystem::Impl::PrepareStaticScene(
+    const rex::graphics::NativeGuestOutputRenderContext &context,
+    std::shared_ptr<const SceneSnapshot> &snapshot) {
+  if (snapshot && !first_snapshot_logged) {
+    REXLOG_INFO(
+        "BFBC2 native renderer observed command frame token {} "
+        "(guest token {})",
+        snapshot->frame_token, snapshot->guest_frame_token);
+    first_snapshot_logged = true;
+  }
+  // The snapshot is published by the command swap that precedes this
+  // callback on the same thread; anything else belongs to another frame.
+  if (snapshot &&
+      snapshot->frame_token != frame_capture.command_frame_token()) {
+    if (!stale_snapshot_logged) {
+      REXLOG_WARN(
+          "BFBC2 native renderer ignored stale snapshot token {} "
+          "at command frame token {}",
+          snapshot->frame_token, frame_capture.command_frame_token());
+      stale_snapshot_logged = true;
+    }
+    snapshot.reset();
+  }
+  for (const std::string &diagnostic :
+       content_store.DrainDiagnostics()) {
+    REXLOG_WARN("BFBC2 native content: {}", diagnostic);
+  }
+  size_t ready_meshes = 0;
+  size_t failed_meshes = 0;
+  for (const SceneAssetIdentity &identity :
+       expected_mesh_identities) {
+    const NativeMeshRequest request =
+        content_store.RequestMesh(identity);
+    if (request.status == NativeContentStatus::kReady && request.mesh) {
+      ++ready_meshes;
+    } else if (request.status != NativeContentStatus::kQueued &&
+               request.status != NativeContentStatus::kDecoding) {
+      ++failed_meshes;
+    }
+  }
+  if (!static_asset_failure_logged && failed_meshes != 0) {
+    REXLOG_ERROR(
+        "BFBC2 native static meshes failed validation ({} of {}); "
+        "static rendering will yield to emulation",
+        failed_meshes, expected_mesh_identities.size());
+    static_asset_failure_logged = true;
+    static_render_failed = true;
+  } else if (!static_assets_ready_logged &&
+             ready_meshes == expected_static_meshes) {
+    REXLOG_INFO("BFBC2 native content prepared {} static meshes",
+                ready_meshes);
+    static_assets_ready_logged = true;
+  }
+  if (!context.device || !context.cmd || !context.guest_output ||
+      context.guest_output_width == 0 || context.guest_output_height == 0 ||
+      context.guest_output_width >
+          static_cast<uint32_t>(std::numeric_limits<int32_t>::max()) ||
+      context.guest_output_height >
+          static_cast<uint32_t>(std::numeric_limits<int32_t>::max())) {
+    if (!invalid_context_logged) {
+      REXLOG_ERROR("BFBC2 native renderer received an invalid output context");
+      invalid_context_logged = true;
+    }
+    return std::nullopt;
+  }
+
+  if (context.backend != rex::graphics::NativeGuestOutputBackend::kD3D12) {
+    if (!unsupported_backend_logged) {
+      REXLOG_WARN("BFBC2 native renderer currently supports D3D12 only");
+      unsupported_backend_logged = true;
+    }
+    return std::nullopt;
+  }
+
+  if (device && device != context.device) {
+    REXLOG_ERROR("BFBC2 native renderer cannot switch RHI devices at runtime");
+    return std::nullopt;
+  }
+  device = context.device;
+  context.cmd->ProfileRegion(
+      rex::graphics::nrhi::ProfileStage::kCommit);
+
+  bool render_static_scene = false;
+  if (snapshot && snapshot->complete() &&
+      !static_render_failed) {
+    render_static_scene =
+        EnsureStaticPipeline() &&
+        CommitStaticMeshes() &&
+        EnsureFallbackTexture(context.cmd) &&
+        CommitStaticTextures(context.cmd) &&
+        EnsureDepthTarget(context.guest_output_width,
+                                 context.guest_output_height);
+    if (render_static_scene) {
+      const bool scene_consistent =
+          std::all_of(
+              snapshot->static_instances->begin(),
+              snapshot->static_instances->end(),
+              [&](const StaticSceneInstance &instance) {
+                const GpuStaticMesh *mesh =
+                    FindGpuStaticMesh(instance.mesh);
+                return mesh && instance.subset_materials &&
+                       std::all_of(
+                           mesh->subsets.begin(), mesh->subsets.end(),
+                           [&](const GpuStaticSubset &subset) {
+                             return FindSubsetMaterial(instance,
+                                                       subset.name) !=
+                                    nullptr;
+                           });
+              });
+      if (!scene_consistent) {
+        REXLOG_ERROR(
+            "BFBC2 native static scene has an uncommitted mesh or "
+            "unclassified subset");
+        static_render_failed = true;
+        render_static_scene = false;
+      }
+    }
+  }
+  return render_static_scene;
+}
+
+void NativeRenderSystem::Impl::DrawStaticScene(
+    rex::graphics::nrhi::Cmd *cmd, const SceneSnapshot &snapshot,
+    float output_alpha, bool &logged, std::string_view mode_name,
+    uint32_t width, uint32_t height) {
+  if (!projection_diagnostics_logged) {
+    size_t positive_w_count = 0;
+    size_t visible_center_count = 0;
+    for (const StaticSceneInstance &instance :
+         *snapshot.static_instances) {
+      const GpuStaticMesh *mesh =
+          FindGpuStaticMesh(instance.mesh);
+      const std::array<float, 4> local_center = {
+          (mesh->bounds_min[0] + mesh->bounds_max[0]) * 0.5f,
+          (mesh->bounds_min[1] + mesh->bounds_max[1]) * 0.5f,
+          (mesh->bounds_min[2] + mesh->bounds_max[2]) * 0.5f,
+          1.0f};
+      const auto world =
+          TransformRowVector(local_center, instance.transform);
+      const auto clip = TransformRowVector(
+          world, snapshot.camera->view_projection);
+      if (std::isfinite(clip[3]) && clip[3] > 0.0f) {
+        ++positive_w_count;
+        const float ndc_x = clip[0] / clip[3];
+        const float ndc_y = clip[1] / clip[3];
+        const float ndc_z = clip[2] / clip[3];
+        if (std::abs(ndc_x) <= 1.0f &&
+            std::abs(ndc_y) <= 1.0f &&
+            ndc_z >= 0.0f && ndc_z <= 1.0f) {
+          ++visible_center_count;
+        }
+      }
+    }
+    REXLOG_INFO(
+        "BFBC2 static projection census: {}/{} instance centers "
+        "have positive W, {}/{} lie in the D3D clip volume",
+        positive_w_count, snapshot.static_instances->size(),
+        visible_center_count, snapshot.static_instances->size());
+    projection_diagnostics_logged = true;
+  }
+
+  size_t draw_count = 0;
+  size_t textured_draw_count = 0;
+  size_t fallback_draw_count = 0;
+  size_t depth_only_subset_count = 0;
+  for (const StaticSceneInstance &instance :
+       *snapshot.static_instances) {
+    const GpuStaticMesh *mesh =
+        FindGpuStaticMesh(instance.mesh);
+    StaticDrawConstants constants;
+    constants.model = instance.transform;
+    constants.view_projection =
+        snapshot.camera->view_projection;
+    cmd->SetRootConstants(0, 32, &constants, 0);
+    for (const GpuStaticSubset &subset : mesh->subsets) {
+      const StaticSubsetMaterial *material =
+          FindSubsetMaterial(instance, subset.name);
+      if (material->fallback_reason ==
+          StaticMaterialFallbackReason::kDepthOnlySubset) {
+        ++depth_only_subset_count;
+        continue;
+      }
+      const GpuStaticTexture *texture =
+          material->textured()
+              ? FindGpuStaticTexture(
+                    material->diffuse_texture)
+              : nullptr;
+      StaticMaterialConstants material_constants;
+      material_constants.use_diffuse_texture = texture ? 1u : 0u;
+      material_constants.output_alpha = output_alpha;
+      cmd->SetRootConstants(1, 2, &material_constants, 0);
+      cmd->SetTexture(
+          2, texture ? texture->view
+                     : fallback_texture_view);
+      cmd->SetVertexBuffer(
+          mesh->buffer, subset.vertex_offset,
+          subset.vertex_size, sizeof(StaticMeshVertex));
+      cmd->SetIndexBuffer(
+          mesh->buffer, subset.index_offset,
+          subset.index_size);
+      cmd->DrawIndexed(subset.index_count, 0, 0);
+      ++draw_count;
+      if (texture) {
+        ++textured_draw_count;
+      } else {
+        ++fallback_draw_count;
+      }
+    }
+  }
+  if (!logged) {
+    REXLOG_INFO(
+        "BFBC2 {} rendered {} native static instances in {} draws "
+        "({} textured, {} fallback, {} depth-only subsets skipped) "
+        "using {} GPU meshes at {}x{} for command frame {}",
+        mode_name, snapshot.static_instances->size(), draw_count,
+        textured_draw_count, fallback_draw_count,
+        depth_only_subset_count, gpu_static_meshes.size(), width, height,
+        snapshot.frame_token);
+    logged = true;
+  }
 }
 
 NativeRenderSystem::NativeRenderSystem() : impl_(std::make_unique<Impl>()) {}
@@ -1064,7 +1318,14 @@ bool NativeRenderSystem::Start(rex::Runtime &runtime,
     REXLOG_WARN("BFBC2 static material: {}", diagnostic);
   }
 
-  rex::graphics::SetNativeGuestOutputRenderer(&NativeRenderSystem::RenderThunk, this);
+  if (mode_ == NativeRenderMode::kOverlay) {
+    rex::graphics::SetNativeGuestOutputPostProcessor(
+        &NativeRenderSystem::OverlayThunk, this);
+    rex::graphics::RequestNativeGuestOutputPostProcess(true);
+  } else {
+    rex::graphics::SetNativeGuestOutputRenderer(
+        &NativeRenderSystem::RenderThunk, this);
+  }
   registered_ = true;
   REXLOG_INFO("BFBC2 native renderer mode '{}' registered with emulated draws preserved",
               NativeRenderModeName(mode_));
@@ -1087,7 +1348,12 @@ void NativeRenderSystem::Shutdown() {
     // Keep user_data valid while atomically removing the callback. A callback
     // that already loaded it may still be running on the command-processor
     // thread.
-    rex::graphics::SetNativeGuestOutputRenderer(nullptr, this);
+    if (mode_ == NativeRenderMode::kOverlay) {
+      rex::graphics::RequestNativeGuestOutputPostProcess(false);
+      rex::graphics::SetNativeGuestOutputPostProcessor(nullptr, this);
+    } else {
+      rex::graphics::SetNativeGuestOutputRenderer(nullptr, this);
+    }
   }
   {
     // Waits for an in-flight callback and makes any later one yield before
@@ -1120,6 +1386,7 @@ void NativeRenderSystem::Shutdown() {
 
   if (registered_) {
     rex::graphics::SetNativeGuestOutputRenderer(nullptr, nullptr);
+    rex::graphics::SetNativeGuestOutputPostProcessor(nullptr, nullptr);
   }
   registered_ = false;
   started_ = false;
@@ -1139,121 +1406,12 @@ bool NativeRenderSystem::Render(
     return false;
   }
   auto snapshot = impl_->frame_capture.latest();
-  if (snapshot && !impl_->first_snapshot_logged) {
-    REXLOG_INFO(
-        "BFBC2 native diagnostic renderer observed command frame token {} "
-        "(guest token {})",
-        snapshot->frame_token, snapshot->guest_frame_token);
-    impl_->first_snapshot_logged = true;
-  }
-  // The snapshot is published by the command swap that precedes this
-  // callback on the same thread; anything else belongs to another frame.
-  if (snapshot &&
-      snapshot->frame_token != impl_->frame_capture.command_frame_token()) {
-    if (!impl_->stale_snapshot_logged) {
-      REXLOG_WARN(
-          "BFBC2 native diagnostic renderer ignored stale snapshot token {} "
-          "at command frame token {}",
-          snapshot->frame_token, impl_->frame_capture.command_frame_token());
-      impl_->stale_snapshot_logged = true;
-    }
-    snapshot.reset();
-  }
-  for (const std::string &diagnostic :
-       impl_->content_store.DrainDiagnostics()) {
-    REXLOG_WARN("BFBC2 native content: {}", diagnostic);
-  }
-  size_t ready_meshes = 0;
-  size_t failed_meshes = 0;
-  for (const SceneAssetIdentity &identity :
-       impl_->expected_mesh_identities) {
-    const NativeMeshRequest request =
-        impl_->content_store.RequestMesh(identity);
-    if (request.status == NativeContentStatus::kReady && request.mesh) {
-      ++ready_meshes;
-    } else if (request.status != NativeContentStatus::kQueued &&
-               request.status != NativeContentStatus::kDecoding) {
-      ++failed_meshes;
-    }
-  }
-  if (!impl_->static_asset_failure_logged && failed_meshes != 0) {
-    REXLOG_ERROR(
-        "BFBC2 native static meshes failed validation ({} of {}); "
-        "static rendering will yield to emulation",
-        failed_meshes, impl_->expected_mesh_identities.size());
-    impl_->static_asset_failure_logged = true;
-    impl_->static_render_failed = true;
-  } else if (!impl_->static_assets_ready_logged &&
-             ready_meshes == impl_->expected_static_meshes) {
-    REXLOG_INFO("BFBC2 native content prepared {} static meshes",
-                ready_meshes);
-    impl_->static_assets_ready_logged = true;
-  }
-  if (!context.device || !context.cmd || !context.guest_output ||
-      context.guest_output_width == 0 || context.guest_output_height == 0 ||
-      context.guest_output_width >
-          static_cast<uint32_t>(std::numeric_limits<int32_t>::max()) ||
-      context.guest_output_height >
-          static_cast<uint32_t>(std::numeric_limits<int32_t>::max())) {
-    if (!impl_->invalid_context_logged) {
-      REXLOG_ERROR("BFBC2 native diagnostic renderer received an invalid output context");
-      impl_->invalid_context_logged = true;
-    }
+  const std::optional<bool> prepared =
+      impl_->PrepareStaticScene(context, snapshot);
+  if (!prepared) {
     return false;
   }
-
-  if (context.backend != rex::graphics::NativeGuestOutputBackend::kD3D12) {
-    if (!impl_->unsupported_backend_logged) {
-      REXLOG_WARN("BFBC2 native diagnostic renderer currently supports D3D12 only");
-      impl_->unsupported_backend_logged = true;
-    }
-    return false;
-  }
-
-  if (impl_->device && impl_->device != context.device) {
-    REXLOG_ERROR("BFBC2 native diagnostic renderer cannot switch RHI devices at runtime");
-    return false;
-  }
-  impl_->device = context.device;
-  context.cmd->ProfileRegion(
-      rex::graphics::nrhi::ProfileStage::kCommit);
-
-  bool render_static_scene = false;
-  if (snapshot && snapshot->complete() &&
-      !impl_->static_render_failed) {
-    render_static_scene =
-        impl_->EnsureStaticPipeline() &&
-        impl_->CommitStaticMeshes() &&
-        impl_->EnsureFallbackTexture(context.cmd) &&
-        impl_->CommitStaticTextures(context.cmd) &&
-        impl_->EnsureDepthTarget(context.guest_output_width,
-                                 context.guest_output_height);
-    if (render_static_scene) {
-      const bool scene_consistent =
-          std::all_of(
-              snapshot->static_instances->begin(),
-              snapshot->static_instances->end(),
-              [&](const StaticSceneInstance &instance) {
-                const GpuStaticMesh *mesh =
-                    impl_->FindGpuStaticMesh(instance.mesh);
-                return mesh && instance.subset_materials &&
-                       std::all_of(
-                           mesh->subsets.begin(), mesh->subsets.end(),
-                           [&](const GpuStaticSubset &subset) {
-                             return FindSubsetMaterial(instance,
-                                                       subset.name) !=
-                                    nullptr;
-                           });
-              });
-      if (!scene_consistent) {
-        REXLOG_ERROR(
-            "BFBC2 native static scene has an uncommitted mesh or "
-            "unclassified subset");
-        impl_->static_render_failed = true;
-        render_static_scene = false;
-      }
-    }
-  }
+  const bool render_static_scene = *prepared;
 
   if (!impl_->diagnostic_pipeline && !impl_->diagnostic_pipeline_failed) {
     rex::graphics::nrhi::BindingLayoutDesc layout_desc;
@@ -1323,103 +1481,11 @@ bool NativeRenderSystem::Render(
                                   impl_->depth_target);
     context.cmd->ClearRenderTarget(context.guest_output, kClearColor);
     context.cmd->ClearDepth(impl_->depth_target, 1.0f);
-
-    if (!impl_->projection_diagnostics_logged) {
-      size_t positive_w_count = 0;
-      size_t visible_center_count = 0;
-      for (const StaticSceneInstance &instance :
-           *snapshot->static_instances) {
-        const GpuStaticMesh *mesh =
-            impl_->FindGpuStaticMesh(instance.mesh);
-        const std::array<float, 4> local_center = {
-            (mesh->bounds_min[0] + mesh->bounds_max[0]) * 0.5f,
-            (mesh->bounds_min[1] + mesh->bounds_max[1]) * 0.5f,
-            (mesh->bounds_min[2] + mesh->bounds_max[2]) * 0.5f,
-            1.0f};
-        const auto world =
-            TransformRowVector(local_center, instance.transform);
-        const auto clip = TransformRowVector(
-            world, snapshot->camera->view_projection);
-        if (std::isfinite(clip[3]) && clip[3] > 0.0f) {
-          ++positive_w_count;
-          const float ndc_x = clip[0] / clip[3];
-          const float ndc_y = clip[1] / clip[3];
-          const float ndc_z = clip[2] / clip[3];
-          if (std::abs(ndc_x) <= 1.0f &&
-              std::abs(ndc_y) <= 1.0f &&
-              ndc_z >= 0.0f && ndc_z <= 1.0f) {
-            ++visible_center_count;
-          }
-        }
-      }
-      REXLOG_INFO(
-          "BFBC2 static projection census: {}/{} instance centers "
-          "have positive W, {}/{} lie in the D3D clip volume",
-          positive_w_count, snapshot->static_instances->size(),
-          visible_center_count, snapshot->static_instances->size());
-      impl_->projection_diagnostics_logged = true;
-    }
-
-    size_t draw_count = 0;
-    size_t textured_draw_count = 0;
-    size_t fallback_draw_count = 0;
-    size_t depth_only_subset_count = 0;
-    for (const StaticSceneInstance &instance :
-         *snapshot->static_instances) {
-      const GpuStaticMesh *mesh =
-          impl_->FindGpuStaticMesh(instance.mesh);
-      StaticDrawConstants constants;
-      constants.model = instance.transform;
-      constants.view_projection =
-          snapshot->camera->view_projection;
-      context.cmd->SetRootConstants(0, 32, &constants, 0);
-      for (const GpuStaticSubset &subset : mesh->subsets) {
-        const StaticSubsetMaterial *material =
-            FindSubsetMaterial(instance, subset.name);
-        if (material->fallback_reason ==
-            StaticMaterialFallbackReason::kDepthOnlySubset) {
-          ++depth_only_subset_count;
-          continue;
-        }
-        const GpuStaticTexture *texture =
-            material->textured()
-                ? impl_->FindGpuStaticTexture(
-                      material->diffuse_texture)
-                : nullptr;
-        StaticMaterialConstants material_constants;
-        material_constants.use_diffuse_texture = texture ? 1u : 0u;
-        context.cmd->SetRootConstants(1, 1, &material_constants, 0);
-        context.cmd->SetTexture(
-            2, texture ? texture->view
-                       : impl_->fallback_texture_view);
-        context.cmd->SetVertexBuffer(
-            mesh->buffer, subset.vertex_offset,
-            subset.vertex_size, sizeof(StaticMeshVertex));
-        context.cmd->SetIndexBuffer(
-            mesh->buffer, subset.index_offset,
-            subset.index_size);
-        context.cmd->DrawIndexed(subset.index_count, 0, 0);
-        ++draw_count;
-        if (texture) {
-          ++textured_draw_count;
-        } else {
-          ++fallback_draw_count;
-        }
-      }
-    }
-    if (!impl_->first_static_frame_logged) {
-      REXLOG_INFO(
-          "BFBC2 rendered {} native static instances in {} draws "
-          "({} textured, {} fallback, {} depth-only subsets skipped) "
-          "using {} GPU meshes at {}x{}",
-          snapshot->static_instances->size(), draw_count,
-          textured_draw_count, fallback_draw_count,
-          depth_only_subset_count,
-          impl_->gpu_static_meshes.size(),
-          context.guest_output_width,
-          context.guest_output_height);
-      impl_->first_static_frame_logged = true;
-    }
+    impl_->DrawStaticScene(context.cmd, *snapshot, 1.0f,
+                           impl_->first_static_frame_logged,
+                           NativeRenderModeName(mode_),
+                           context.guest_output_width,
+                           context.guest_output_height);
   } else {
     context.cmd->SetBindingLayout(impl_->diagnostic_layout);
     context.cmd->SetPipeline(impl_->diagnostic_pipeline);
@@ -1430,13 +1496,67 @@ bool NativeRenderSystem::Render(
   context.cmd->Barrier(context.guest_output, ResourceState::kRenderTarget,
                        ResourceState::kGuestOutput);
   context.cmd->FlushBarriers();
-
   if (!impl_->first_frame_logged) {
     REXLOG_INFO("BFBC2 native diagnostic frame rendered at {}x{} on D3D12",
                 context.guest_output_width, context.guest_output_height);
     impl_->first_frame_logged = true;
   }
   return true;
+}
+
+void NativeRenderSystem::OverlayThunk(
+    const rex::graphics::NativeGuestOutputRenderContext &context,
+    void *user_data) {
+  auto *renderer = static_cast<NativeRenderSystem *>(user_data);
+  if (renderer) {
+    renderer->Overlay(context);
+  }
+}
+
+void NativeRenderSystem::Overlay(
+    const rex::graphics::NativeGuestOutputRenderContext &context) {
+  std::lock_guard<std::mutex> lock(impl_->render_mutex);
+
+  if (mode_ != NativeRenderMode::kOverlay) {
+    return;
+  }
+  // Runs after the emulated output has been written for this frame. Draw
+  // nothing unless the current frame's static scene is ready, so the
+  // emulated image is always visible.
+  auto snapshot = impl_->frame_capture.latest();
+  const std::optional<bool> prepared =
+      impl_->PrepareStaticScene(context, snapshot);
+  if (!prepared || !*prepared) {
+    return;
+  }
+
+  using rex::graphics::nrhi::PrimitiveTopology;
+  using rex::graphics::nrhi::ProfileStage;
+  using rex::graphics::nrhi::ResourceState;
+
+  context.cmd->ProfileRegion(ProfileStage::kMain);
+  context.cmd->Barrier(context.guest_output, ResourceState::kGuestOutput,
+                       ResourceState::kRenderTarget);
+  context.cmd->FlushBarriers();
+  context.cmd->SetViewport({0.0f, 0.0f, static_cast<float>(context.guest_output_width),
+                            static_cast<float>(context.guest_output_height), 0.0f, 1.0f});
+  context.cmd->SetScissor(
+      {0, 0, static_cast<int32_t>(context.guest_output_width),
+       static_cast<int32_t>(context.guest_output_height)});
+  context.cmd->SetPrimitiveTopology(PrimitiveTopology::kTriangleList);
+  context.cmd->SetBindingLayout(impl_->static_layout);
+  context.cmd->SetPipeline(impl_->overlay_pipeline);
+  context.cmd->SetRenderTargets(context.guest_output, impl_->depth_target);
+  context.cmd->ClearDepth(impl_->depth_target, 1.0f);
+  impl_->DrawStaticScene(context.cmd, *snapshot, kOverlayAlpha,
+                         impl_->first_overlay_frame_logged,
+                         NativeRenderModeName(mode_),
+                         context.guest_output_width,
+                         context.guest_output_height);
+  context.cmd->ProfileRegion(ProfileStage::kTail);
+  context.cmd->Barrier(context.guest_output, ResourceState::kRenderTarget,
+                       ResourceState::kGuestOutput);
+  context.cmd->FlushBarriers();
 }
 
 } // namespace bfbc2

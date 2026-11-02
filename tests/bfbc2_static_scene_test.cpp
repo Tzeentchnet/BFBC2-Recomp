@@ -8,9 +8,10 @@
 #include "bfbc2_static_scene.h"
 
 int main(int argc, char **argv) {
-  if (argc != 2) {
+  if (argc != 2 && argc != 3) {
     std::fprintf(stderr,
-                 "usage: bfbc2_static_scene_test <merged-level-00.fbrb>\n");
+                 "usage: bfbc2_static_scene_test <merged-level-00.fbrb> "
+                 "[instances.csv]\n");
     return 2;
   }
 
@@ -70,6 +71,23 @@ int main(int argc, char **argv) {
   }
   for (const std::string &diagnostic : stats.material_diagnostics) {
     std::fprintf(stdout, "  diagnostic: %s\n", diagnostic.c_str());
+  }
+  if (argc == 3) {
+    // One row per loaded instance: mesh path, then the 16 transform floats
+    // in the order stored in StaticSceneInstance::transform.
+    std::FILE *csv = std::fopen(argv[2], "w");
+    if (!csv) {
+      std::fprintf(stderr, "cannot write %s\n", argv[2]);
+      return 1;
+    }
+    for (const bfbc2::StaticSceneInstance &instance : instances) {
+      std::fprintf(csv, "%s", instance.mesh.resource_path.c_str());
+      for (float value : instance.transform) {
+        std::fprintf(csv, ",%.6g", value);
+      }
+      std::fprintf(csv, "\n");
+    }
+    std::fclose(csv);
   }
   std::unordered_set<std::string> reported_subsets;
   for (const bfbc2::StaticSceneInstance &instance : instances) {

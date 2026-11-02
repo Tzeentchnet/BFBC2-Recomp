@@ -19,7 +19,12 @@ namespace bfbc2 {
 
 enum class NativeRenderMode {
   kOff,
+  // Replaces the guest output with the native scene, or a marker until the
+  // scene is ready.
   kDiagnostic,
+  // Leaves the emulated output in place and blends the native scene over it
+  // at half opacity, so camera and placement errors are visible directly.
+  kOverlay,
 };
 
 constexpr std::optional<NativeRenderMode> ParseNativeRenderMode(std::string_view value) {
@@ -29,6 +34,9 @@ constexpr std::optional<NativeRenderMode> ParseNativeRenderMode(std::string_view
   if (value == "diagnostic") {
     return NativeRenderMode::kDiagnostic;
   }
+  if (value == "overlay") {
+    return NativeRenderMode::kOverlay;
+  }
   return std::nullopt;
 }
 
@@ -36,6 +44,8 @@ constexpr std::string_view NativeRenderModeName(NativeRenderMode mode) {
   switch (mode) {
   case NativeRenderMode::kDiagnostic:
     return "diagnostic";
+  case NativeRenderMode::kOverlay:
+    return "overlay";
   case NativeRenderMode::kOff:
   default:
     return "off";
@@ -61,6 +71,10 @@ private:
   static bool RenderThunk(const rex::graphics::NativeGuestOutputRenderContext &context,
                           void *user_data);
   bool Render(const rex::graphics::NativeGuestOutputRenderContext &context);
+  static void OverlayThunk(
+      const rex::graphics::NativeGuestOutputRenderContext &context,
+      void *user_data);
+  void Overlay(const rex::graphics::NativeGuestOutputRenderContext &context);
 
   std::unique_ptr<Impl> impl_;
   NativeRenderMode mode_ = NativeRenderMode::kOff;

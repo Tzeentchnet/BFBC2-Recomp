@@ -23,12 +23,16 @@ bool Run() {
   CHECK(bfbc2::ParseNativeRenderMode("off") == NativeRenderMode::kOff);
   CHECK(bfbc2::ParseNativeRenderMode("diagnostic") ==
         NativeRenderMode::kDiagnostic);
+  CHECK(bfbc2::ParseNativeRenderMode("overlay") ==
+        NativeRenderMode::kOverlay);
   CHECK(!bfbc2::ParseNativeRenderMode(""));
   CHECK(!bfbc2::ParseNativeRenderMode("native"));
   CHECK(!bfbc2::ParseNativeRenderMode("DIAGNOSTIC"));
   CHECK(bfbc2::NativeRenderModeName(NativeRenderMode::kOff) == "off");
   CHECK(bfbc2::NativeRenderModeName(NativeRenderMode::kDiagnostic) ==
         "diagnostic");
+  CHECK(bfbc2::NativeRenderModeName(NativeRenderMode::kOverlay) ==
+        "overlay");
   return true;
 }
 

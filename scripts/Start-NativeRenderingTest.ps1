@@ -20,6 +20,9 @@ param(
     [ValidateRange(0, 120)]
     [int]$TraceGpuFrameAfterIntroSeconds = 0,
 
+    [ValidateSet("diagnostic", "overlay")]
+    [string]$Mode = "diagnostic",
+
     [ValidateRange(0, 100000)]
     [int]$PassCensusInterval = 0,
 
@@ -37,7 +40,7 @@ $arguments = @{
     GpuBackend = $GpuBackend
     ResolutionScale = $ResolutionScale
     Level = "SP_02"
-    NativeRenderMode = "diagnostic"
+    NativeRenderMode = $Mode
     DisableTextureOverrides = $true
 }
 
