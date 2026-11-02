@@ -135,6 +135,10 @@ Describe "Start-GameplayTest" {
             Should Be 0
         ($global:bfbc2LauncherTest.LaunchArguments -contains "--readback_resolve=fast") | Should Be $true
         ($global:bfbc2LauncherTest.LaunchArguments -match "^--gpu_backend=").Count | Should Be 0
+        ($global:bfbc2LauncherTest.LaunchArguments -match "^--bfbc2_native_render_mode=").Count |
+            Should Be 0
+        ($global:bfbc2LauncherTest.LaunchArguments -contains `
+            "--no-native_render_suppress_emulated_draws") | Should Be $false
         ($global:bfbc2LauncherTest.LaunchArguments -contains "--no-d3d12_tiled_shared_memory") | Should Be $false
         ($global:bfbc2LauncherTest.LaunchArguments -contains "--no-d3d12_bindless") | Should Be $false
         ($global:bfbc2LauncherTest.LaunchArguments -contains "--use_fuzzy_alpha_epsilon=true") | Should Be $false
@@ -332,6 +336,27 @@ Describe "Start-GameplayTest" {
         ($global:bfbc2LauncherTest.LaunchArguments -contains "--auto_skip_mission_intro=true") | Should Be $true
         [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($script:sourceSettings)) |
             Should Be ([Convert]::ToBase64String($script:originalBytes))
+    }
+
+    It "enables native diagnostics only when explicitly requested" {
+        & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+            -Level SP_02 -GpuBackend d3d12 -NativeRenderMode diagnostic
+
+        ($global:bfbc2LauncherTest.LaunchArguments -contains `
+            "--bfbc2_native_render_mode=diagnostic") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -contains `
+            "--no-native_render_suppress_emulated_draws") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--gpu_backend=d3d12") |
+            Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--auto_skip_mission_intro=true") |
+            Should Be $true
+    }
+
+    It "rejects unsupported native renderer modes before launching" {
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -NativeRenderMode invalid -ErrorAction Stop } |
+            Should Throw "Cannot validate argument on parameter 'NativeRenderMode'"
+        $global:bfbc2LauncherTest.LaunchArguments.Count | Should Be 0
     }
 
     It "passes explicit texture override controls and rejects conflicting options" {

@@ -1,0 +1,51 @@
+[CmdletBinding()]
+param(
+    [string]$BuildPreset = "win-amd64-debug",
+
+    [string]$GameDataRoot,
+
+    [string]$GameSettingsPath,
+
+    [string]$ExecutablePath,
+
+    [ValidateRange(1, 3600)]
+    [int]$TimeoutSeconds = 300,
+
+    [ValidateSet("d3d12", "vulkan")]
+    [string]$GpuBackend = "d3d12",
+
+    [ValidateRange(1, 7)]
+    [int]$ResolutionScale = 1,
+
+    [ValidateRange(0, 120)]
+    [int]$TraceGpuFrameAfterIntroSeconds = 0
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+$launcher = Join-Path $PSScriptRoot "Start-GameplayTest.ps1"
+$arguments = @{
+    BuildPreset = $BuildPreset
+    TimeoutSeconds = $TimeoutSeconds
+    GpuBackend = $GpuBackend
+    ResolutionScale = $ResolutionScale
+    Level = "SP_02"
+    NativeRenderMode = "diagnostic"
+    DisableTextureOverrides = $true
+}
+
+if (-not [string]::IsNullOrWhiteSpace($GameDataRoot)) {
+    $arguments.GameDataRoot = $GameDataRoot
+}
+if (-not [string]::IsNullOrWhiteSpace($GameSettingsPath)) {
+    $arguments.GameSettingsPath = $GameSettingsPath
+}
+if (-not [string]::IsNullOrWhiteSpace($ExecutablePath)) {
+    $arguments.ExecutablePath = $ExecutablePath
+}
+if ($TraceGpuFrameAfterIntroSeconds -gt 0) {
+    $arguments.TraceGpuFrameAfterIntroSeconds = $TraceGpuFrameAfterIntroSeconds
+}
+
+& $launcher @arguments

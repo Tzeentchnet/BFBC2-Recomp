@@ -5,6 +5,8 @@
 #include <rex/rex_app.h>
 
 #include "bfbc2_gameplay_test.h"
+#include "bfbc2_native_renderer.h"
+#include "bfbc2_package_manifest.h"
 
 class Bfbc2RecompApp : public rex::ReXApp {
 public:
@@ -25,5 +27,7 @@ public:
   void OnShutdown() override;
 
 private:
+  bfbc2::EffectivePackageView package_view_;
+  bfbc2::NativeRenderSystem native_renderer_;
   bfbc2::GameplayTest gameplay_test_;
 };

@@ -26,6 +26,7 @@
 #include <rex/logging.h>
 #include <rex/runtime.h>
 
+#include "bfbc2_fbrb.h"
 #include "bfbc2_gzip.h"
 
 REXCVAR_DEFINE_STRING(package_overlay_level, "levels/sp_01", "BFBC2/Debug",
@@ -42,11 +43,7 @@ constexpr std::string_view kTargetPrefix = "BundleTarget ";
 constexpr uintmax_t kMaximumManifestSize = 1024 * 1024;
 constexpr size_t kExpectedSourceCount = 330;
 constexpr size_t kExpectedTargetCount = 429;
-constexpr uint32_t kFbrbVersion = 2;
-constexpr size_t kMaximumCompressedMetadataSize = 16 * 1024 * 1024;
 constexpr size_t kMaximumMetadataSize = 64 * 1024 * 1024;
-constexpr uint32_t kMaximumFbrbEntryCount = 1024 * 1024;
-constexpr uint32_t kFbrbActiveEntry = 0x00010000;
 constexpr std::string_view kPackageCacheDirectory = "bfbc2_package_overlays_v1";
 constexpr std::string_view kPackageCacheDevice = "\\Device\\Bfbc2PackageCache";
 
@@ -63,26 +60,6 @@ struct BundleGroup {
 struct PackageAlias {
   std::string source;
   std::string target;
-};
-
-struct FbrbEntry {
-  std::string path;
-  uint32_t active = 0;
-  uint32_t payload_offset = 0;
-  uint32_t payload_size = 0;
-  uint32_t alternate_size = 0;
-  std::string resource_type;
-  uint32_t payload_base = 0;
-};
-
-struct FbrbArchive {
-  std::filesystem::path path;
-  std::vector<FbrbEntry> entries;
-  uint32_t uncompressed_payload_size = 0;
-  uint64_t stored_payload_offset = 0;
-  uint64_t stored_payload_size = 0;
-  uint64_t file_size = 0;
-  int64_t last_write_time = 0;
 };
 
 struct PackageOverlay {
@@ -311,6 +288,23 @@ bool IsRegularFile(const std::filesystem::path& path, bool& is_regular, std::str
   return true;
 }
 
+std::string NormalizeLogicalPackagePath(std::string_view value) {
+  std::string normalized = FoldAsciiCase(value);
+  std::replace(normalized.begin(), normalized.end(), '\\', '/');
+  constexpr std::string_view kGamePrefix = "game:";
+  constexpr std::string_view kDistributionPrefix = "dist/xenon/";
+  if (normalized.starts_with(kGamePrefix)) {
+    normalized.erase(0, kGamePrefix.size());
+  }
+  while (!normalized.empty() && normalized.front() == '/') {
+    normalized.erase(normalized.begin());
+  }
+  if (normalized.starts_with(kDistributionPrefix)) {
+    normalized.erase(0, kDistributionPrefix.size());
+  }
+  return normalized;
+}
+
 uint32_t LoadU32BigEndian(std::span<const uint8_t> input, size_t offset) {
   return (uint32_t(input[offset]) << 24) | (uint32_t(input[offset + 1]) << 16) |
          (uint32_t(input[offset + 2]) << 8) | uint32_t(input[offset + 3]);
@@ -321,152 +315,6 @@ void AppendU32BigEndian(std::vector<uint8_t>& output, uint32_t value) {
   output.push_back(static_cast<uint8_t>(value >> 16));
   output.push_back(static_cast<uint8_t>(value >> 8));
   output.push_back(static_cast<uint8_t>(value));
-}
-
-bool ReadFbrbString(std::span<const uint8_t> table, uint32_t offset, std::string& result,
-                    std::string& error) {
-  if (offset >= table.size()) {
-    error = "FbRB string offset is outside the string table";
-    return false;
-  }
-  const auto terminator = std::find(table.begin() + offset, table.end(), uint8_t{0});
-  if (terminator == table.end()) {
-    error = "FbRB string is not terminated";
-    return false;
-  }
-  result.assign(reinterpret_cast<const char*>(table.data() + offset),
-                static_cast<size_t>(terminator - table.begin() - offset));
-  return true;
-}
-
-bool ParseFbrbArchive(const std::filesystem::path& path, FbrbArchive& archive, std::string& error) {
-  std::error_code filesystem_error;
-  const uintmax_t file_size = std::filesystem::file_size(path, filesystem_error);
-  if (filesystem_error) {
-    error = "cannot inspect FbRB archive '" + path.string() + "': " + filesystem_error.message();
-    return false;
-  }
-  if (file_size < 12 || file_size > std::numeric_limits<uint64_t>::max()) {
-    error = "FbRB archive size is outside the supported range: " + path.string();
-    return false;
-  }
-
-  std::ifstream input(path, std::ios::binary);
-  if (!input) {
-    error = "cannot open FbRB archive: " + path.string();
-    return false;
-  }
-
-  std::array<uint8_t, 8> header{};
-  input.read(reinterpret_cast<char*>(header.data()), header.size());
-  if (!input || std::string_view(reinterpret_cast<const char*>(header.data()), 4) != "FbRB") {
-    error = "FbRB archive has an invalid header: " + path.string();
-    return false;
-  }
-
-  const uint32_t compressed_metadata_size = LoadU32BigEndian(header, 4);
-  if (compressed_metadata_size == 0 || compressed_metadata_size > kMaximumCompressedMetadataSize ||
-      uint64_t(compressed_metadata_size) + header.size() >= file_size) {
-    error = "FbRB compressed metadata size is invalid: " + path.string();
-    return false;
-  }
-
-  std::vector<uint8_t> compressed_metadata(compressed_metadata_size);
-  input.read(reinterpret_cast<char*>(compressed_metadata.data()), compressed_metadata.size());
-  if (!input) {
-    error = "FbRB compressed metadata is truncated: " + path.string();
-    return false;
-  }
-
-  std::vector<uint8_t> metadata;
-  std::string gzip_error;
-  if (!DecompressGzip(compressed_metadata, kMaximumMetadataSize, metadata, gzip_error)) {
-    error = "cannot decompress FbRB metadata in '" + path.string() + "': " + gzip_error;
-    return false;
-  }
-
-  size_t cursor = 0;
-  auto read_u32 = [&](uint32_t& value) {
-    if (cursor > metadata.size() || metadata.size() - cursor < 4) {
-      return false;
-    }
-    value = LoadU32BigEndian(metadata, cursor);
-    cursor += 4;
-    return true;
-  };
-
-  uint32_t version = 0;
-  uint32_t string_table_size = 0;
-  if (!read_u32(version) || version != kFbrbVersion || !read_u32(string_table_size) ||
-      string_table_size > metadata.size() - cursor) {
-    error = "FbRB metadata header is invalid: " + path.string();
-    return false;
-  }
-
-  const std::span<const uint8_t> string_table(metadata.data() + cursor, string_table_size);
-  cursor += string_table_size;
-
-  uint32_t entry_count = 0;
-  if (!read_u32(entry_count) || entry_count > kMaximumFbrbEntryCount ||
-      uint64_t(entry_count) * 24 > metadata.size() - cursor) {
-    error = "FbRB entry table is invalid: " + path.string();
-    return false;
-  }
-
-  archive = {};
-  archive.path = path;
-  archive.entries.reserve(entry_count);
-  for (uint32_t index = 0; index < entry_count; ++index) {
-    const uint32_t path_offset = LoadU32BigEndian(metadata, cursor);
-    const uint32_t active = LoadU32BigEndian(metadata, cursor + 4);
-    const uint32_t payload_offset = LoadU32BigEndian(metadata, cursor + 8);
-    const uint32_t payload_size = LoadU32BigEndian(metadata, cursor + 12);
-    const uint32_t alternate_size = LoadU32BigEndian(metadata, cursor + 16);
-    const uint32_t resource_type_offset = LoadU32BigEndian(metadata, cursor + 20);
-    cursor += 24;
-
-    if (active != 0 && active != kFbrbActiveEntry) {
-      error = "FbRB entry has an unsupported active flag: " + path.string();
-      return false;
-    }
-
-    FbrbEntry entry;
-    entry.active = active;
-    entry.payload_offset = payload_offset;
-    entry.payload_size = payload_size;
-    entry.alternate_size = alternate_size;
-    if (!ReadFbrbString(string_table, path_offset, entry.path, error) ||
-        !ReadFbrbString(string_table, resource_type_offset, entry.resource_type, error)) {
-      error += ": " + path.string();
-      return false;
-    }
-    archive.entries.push_back(std::move(entry));
-  }
-
-  if (metadata.size() - cursor != 5 || metadata[cursor] != 1) {
-    error = "FbRB payload is not a supported gzip stream: " + path.string();
-    return false;
-  }
-  archive.uncompressed_payload_size = LoadU32BigEndian(metadata, cursor + 1);
-  for (const FbrbEntry& entry : archive.entries) {
-    if (entry.active &&
-        uint64_t(entry.payload_offset) + entry.payload_size > archive.uncompressed_payload_size) {
-      error = "FbRB entry exceeds its payload: " + path.string();
-      return false;
-    }
-  }
-
-  archive.stored_payload_offset = uint64_t(header.size()) + compressed_metadata_size;
-  archive.stored_payload_size = uint64_t(file_size) - archive.stored_payload_offset;
-  archive.file_size = static_cast<uint64_t>(file_size);
-  const auto write_time = std::filesystem::last_write_time(path, filesystem_error);
-  if (filesystem_error) {
-    error = "cannot inspect FbRB modification time '" + path.string() +
-            "': " + filesystem_error.message();
-    return false;
-  }
-  archive.last_write_time = static_cast<int64_t>(write_time.time_since_epoch().count());
-  return true;
 }
 
 void HashBytes(uint64_t& hash, std::span<const uint8_t> bytes) {
@@ -489,6 +337,47 @@ void HashU64(uint64_t& hash, uint64_t value) {
   HashBytes(hash, bytes);
 }
 
+bool DescribeEffectiveSource(std::string_view logical_path,
+                             const std::filesystem::path& host_path,
+                             bool materialized_overlay,
+                             EffectivePackageSource& source,
+                             std::string& error) {
+  std::error_code filesystem_error;
+  const uintmax_t file_size =
+      std::filesystem::file_size(host_path, filesystem_error);
+  if (filesystem_error ||
+      file_size > std::numeric_limits<uint64_t>::max()) {
+    error = "cannot inspect effective package '" + host_path.string() +
+            "': " + (filesystem_error ? filesystem_error.message()
+                                      : "file size is unsupported");
+    return false;
+  }
+  const auto write_time =
+      std::filesystem::last_write_time(host_path, filesystem_error);
+  if (filesystem_error) {
+    error = "cannot inspect effective package time '" + host_path.string() +
+            "': " + filesystem_error.message();
+    return false;
+  }
+
+  source = {};
+  source.logical_path = NormalizeLogicalPackagePath(logical_path);
+  source.host_path = host_path;
+  source.file_size = static_cast<uint64_t>(file_size);
+  source.last_write_time =
+      static_cast<int64_t>(write_time.time_since_epoch().count());
+  source.materialized_overlay = materialized_overlay;
+
+  uint64_t revision = 14695981039346656037ULL;
+  HashString(revision, "bfbc2-effective-package-v1");
+  HashString(revision, source.logical_path);
+  HashU64(revision, source.file_size);
+  HashU64(revision, static_cast<uint64_t>(source.last_write_time));
+  HashU64(revision, materialized_overlay ? 1 : 0);
+  source.revision = revision;
+  return true;
+}
+
 bool BuildOverlayPlan(const std::filesystem::path& game_data_root, const BundleGroup& group,
                       PackageOverlay& overlay, std::string& error) {
   if (group.targets.size() < 2 || FoldAsciiCase(group.targets.front().relative_path) !=
@@ -504,7 +393,8 @@ bool BuildOverlayPlan(const std::filesystem::path& game_data_root, const BundleG
   uint64_t payload_base = 0;
   for (auto target = group.targets.rbegin(); target != group.targets.rend(); ++target) {
     FbrbArchive archive;
-    if (!ParseFbrbArchive(HostPackagePath(game_data_root, target->relative_path), archive, error)) {
+    if (!ReadFbrbArchiveIndex(HostPackagePath(game_data_root, target->relative_path), archive,
+                              error)) {
       return false;
     }
     if (payload_base + archive.uncompressed_payload_size > std::numeric_limits<uint32_t>::max()) {
@@ -815,8 +705,10 @@ bool MaterializeOverlay(const std::filesystem::path& cache_directory, const Pack
 
 bool PlanAliases(const std::filesystem::path& game_data_root,
                  const std::vector<BundleGroup>& groups, std::vector<PackageAlias>& aliases,
-                 const std::filesystem::path& cache_directory, size_t& physical_source_count,
-                 size_t& overlay_count, std::string& error) {
+                 std::vector<EffectivePackageSource>& effective_sources,
+                 const std::filesystem::path& cache_directory,
+                 size_t& physical_source_count, size_t& overlay_count,
+                 std::string& error) {
   physical_source_count = 0;
   overlay_count = 0;
 
@@ -861,11 +753,27 @@ bool PlanAliases(const std::filesystem::path& game_data_root,
             !MaterializeOverlay(cache_directory, overlay, error)) {
           return false;
         }
+        EffectivePackageSource effective_source;
+        if (!DescribeEffectiveSource(
+                group.source.relative_path,
+                cache_directory / overlay.cache_filename, true,
+                effective_source, error)) {
+          return false;
+        }
+        effective_sources.push_back(std::move(effective_source));
         aliases.push_back({GuestPackagePath(group.source.relative_path),
                            std::string(kPackageCacheDevice) + "\\" + overlay.cache_filename});
         ++overlay_count;
         continue;
       }
+      EffectivePackageSource effective_source;
+      if (!DescribeEffectiveSource(
+              group.source.relative_path,
+              HostPackagePath(game_data_root, group.source.relative_path),
+              false, effective_source, error)) {
+        return false;
+      }
+      effective_sources.push_back(std::move(effective_source));
       ++physical_source_count;
       continue;
     }
@@ -877,6 +785,14 @@ bool PlanAliases(const std::filesystem::path& game_data_root,
     }
 
     const PackagePath& target = group.targets.front();
+    EffectivePackageSource effective_source;
+    if (!DescribeEffectiveSource(
+            group.source.relative_path,
+            HostPackagePath(game_data_root, target.relative_path), false,
+            effective_source, error)) {
+      return false;
+    }
+    effective_sources.push_back(std::move(effective_source));
     aliases.push_back(
         {GuestPackagePath(group.source.relative_path), GuestPackagePath(target.relative_path)});
   }
@@ -885,7 +801,18 @@ bool PlanAliases(const std::filesystem::path& game_data_root,
 
 }  // namespace
 
-bool RegisterPackageManifestAliases(rex::Runtime& runtime) {
+const EffectivePackageSource *
+EffectivePackageView::Find(std::string_view logical_path) const {
+  const std::string key = NormalizeLogicalPackagePath(logical_path);
+  const auto source = std::find_if(
+      sources.begin(), sources.end(), [&](const EffectivePackageSource& value) {
+        return value.logical_path == key;
+      });
+  return source == sources.end() ? nullptr : &*source;
+}
+
+bool RegisterPackageManifestAliases(rex::Runtime& runtime,
+                                    EffectivePackageView *effective_view) {
   const std::filesystem::path manifest_path = runtime.game_data_root() / "package.mft";
 
   std::vector<BundleGroup> groups;
@@ -896,11 +823,14 @@ bool RegisterPackageManifestAliases(rex::Runtime& runtime) {
   }
 
   std::vector<PackageAlias> aliases;
+  std::vector<EffectivePackageSource> effective_sources;
+  effective_sources.reserve(groups.size());
   size_t physical_source_count = 0;
   size_t overlay_count = 0;
   const std::filesystem::path cache_directory = runtime.cache_root() / kPackageCacheDirectory;
-  if (!PlanAliases(runtime.game_data_root(), groups, aliases, cache_directory,
-                   physical_source_count, overlay_count, error)) {
+  if (!PlanAliases(runtime.game_data_root(), groups, aliases,
+                   effective_sources, cache_directory, physical_source_count,
+                   overlay_count, error)) {
     REXLOG_ERROR("Cannot use BFBC2 package manifest '{}': {}", manifest_path.string(), error);
     return false;
   }
@@ -923,6 +853,23 @@ bool RegisterPackageManifestAliases(rex::Runtime& runtime) {
       REXLOG_ERROR("Cannot register BFBC2 package alias '{}' -> '{}'", alias.source, alias.target);
       return false;
     }
+  }
+
+  if (effective_sources.size() != groups.size()) {
+    REXLOG_ERROR(
+        "BFBC2 effective package view contains {} sources; expected {}",
+        effective_sources.size(), groups.size());
+    return false;
+  }
+  uint64_t effective_revision = 14695981039346656037ULL;
+  HashString(effective_revision, "bfbc2-effective-package-view-v1");
+  for (const EffectivePackageSource& source : effective_sources) {
+    HashString(effective_revision, source.logical_path);
+    HashU64(effective_revision, source.revision);
+  }
+  if (effective_view) {
+    effective_view->revision = effective_revision;
+    effective_view->sources = std::move(effective_sources);
   }
 
   REXLOG_INFO(

@@ -38,6 +38,9 @@ param(
     [ValidateSet("auto", "d3d12", "vulkan")]
     [string]$GpuBackend = "auto",
 
+    [ValidateSet("off", "diagnostic")]
+    [string]$NativeRenderMode = "off",
+
     [ValidateRange(1, 7)]
     [int]$ResolutionScale = 1,
 
@@ -222,6 +225,10 @@ try {
     if ($GpuBackend -ne "auto") {
         $arguments += "--gpu_backend=$($GpuBackend.ToLowerInvariant())"
     }
+    if ($NativeRenderMode -ne "off") {
+        $arguments += "--bfbc2_native_render_mode=$($NativeRenderMode.ToLowerInvariant())"
+        $arguments += "--no-native_render_suppress_emulated_draws"
+    }
     if ($DisableTiledSharedMemory) {
         $arguments += "--no-d3d12_tiled_shared_memory"
     }
@@ -299,6 +306,9 @@ try {
     }
     Write-Host "  Display:    windowed"
     Write-Host "  GPU:        $GpuBackend, resolve readback $ReadbackResolve"
+    if ($NativeRenderMode -ne "off") {
+        Write-Host "  Native:     $NativeRenderMode (full emulated stream preserved)"
+    }
     Write-Host "  Draw scale: ${ResolutionScale}x requested (check the log for the effective scale)"
     if ($HighDpiAware) {
         Write-Host "  DPI:        process-only high-DPI compatibility layer requested"

@@ -15,10 +15,25 @@ endif()
 
 include(generated/rexglue.cmake)
 
-set(BFBC2_RECOMP_SOURCES
+add_library(bfbc2_formats STATIC
+    src/bfbc2_dbx.cpp
+    src/bfbc2_fbrb.cpp
     src/bfbc2_gzip.cpp
+    src/bfbc2_mesh_data.cpp
+    src/bfbc2_shader_database.cpp
+    src/bfbc2_xenon_texture.cpp
+)
+target_include_directories(bfbc2_formats PUBLIC src)
+
+set(BFBC2_RECOMP_SOURCES
+    src/bfbc2_frame_capture.cpp
     src/bfbc2_gameplay_test.cpp
+    src/bfbc2_native_content.cpp
+    src/bfbc2_native_renderer.cpp
     src/bfbc2_package_manifest.cpp
+    src/bfbc2_scene_snapshot.cpp
+    src/bfbc2_static_scene.cpp
+    src/bfbc2_xenos_camera.cpp
     src/main.cpp
 )
 
@@ -29,6 +44,7 @@ else()
 endif()
 
 rexglue_setup_target(bfbc2_recomp)
+target_link_libraries(bfbc2_recomp PRIVATE bfbc2_formats)
 
 if(WIN32 AND TARGET xxHash::xxhash)
     target_link_libraries(bfbc2_recomp PRIVATE xxHash::xxhash)
@@ -42,6 +58,52 @@ endif()
 
 add_executable(bfbc2_intro_skip_test EXCLUDE_FROM_ALL tests/bfbc2_intro_skip_test.cpp)
 target_include_directories(bfbc2_intro_skip_test PRIVATE src)
+
+add_executable(bfbc2_native_renderer_test EXCLUDE_FROM_ALL tests/bfbc2_native_renderer_test.cpp)
+target_include_directories(bfbc2_native_renderer_test PRIVATE src)
+
+add_executable(bfbc2_scene_snapshot_test EXCLUDE_FROM_ALL
+    tests/bfbc2_scene_snapshot_test.cpp
+    src/bfbc2_scene_snapshot.cpp
+)
+target_include_directories(bfbc2_scene_snapshot_test PRIVATE src)
+
+add_executable(bfbc2_xenos_camera_test EXCLUDE_FROM_ALL
+    tests/bfbc2_xenos_camera_test.cpp
+    src/bfbc2_xenos_camera.cpp
+)
+target_include_directories(bfbc2_xenos_camera_test PRIVATE src)
+
+add_executable(bfbc2_native_content_test EXCLUDE_FROM_ALL
+    tests/bfbc2_native_content_test.cpp
+    src/bfbc2_native_content.cpp
+)
+target_link_libraries(bfbc2_native_content_test PRIVATE bfbc2_formats)
+target_include_directories(bfbc2_native_content_test PRIVATE src)
+
+add_executable(bfbc2_static_scene_test EXCLUDE_FROM_ALL
+    tests/bfbc2_static_scene_test.cpp
+    src/bfbc2_static_scene.cpp
+)
+target_link_libraries(bfbc2_static_scene_test PRIVATE bfbc2_formats)
+target_include_directories(bfbc2_static_scene_test PRIVATE src)
+
+add_executable(bfbc2_fbrb_test EXCLUDE_FROM_ALL tests/bfbc2_fbrb_test.cpp)
+target_link_libraries(bfbc2_fbrb_test PRIVATE bfbc2_formats)
+
+add_executable(bfbc2_dbx_test EXCLUDE_FROM_ALL tests/bfbc2_dbx_test.cpp)
+target_link_libraries(bfbc2_dbx_test PRIVATE bfbc2_formats)
+
+add_executable(bfbc2_mesh_data_test EXCLUDE_FROM_ALL tests/bfbc2_mesh_data_test.cpp)
+target_link_libraries(bfbc2_mesh_data_test PRIVATE bfbc2_formats)
+
+add_executable(bfbc2_shader_database_test EXCLUDE_FROM_ALL
+    tests/bfbc2_shader_database_test.cpp
+)
+target_link_libraries(bfbc2_shader_database_test PRIVATE bfbc2_formats)
+
+add_executable(bfbc2_xenon_texture_test EXCLUDE_FROM_ALL tests/bfbc2_xenon_texture_test.cpp)
+target_link_libraries(bfbc2_xenon_texture_test PRIVATE bfbc2_formats)
 
 add_executable(bfbc2_guest_memory_test EXCLUDE_FROM_ALL tests/bfbc2_guest_memory_test.cpp)
 target_include_directories(bfbc2_guest_memory_test PRIVATE src)

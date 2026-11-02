@@ -167,8 +167,13 @@ void Bfbc2RecompApp::OnPostLoadXexImage() {
     rex::cvar::SetFlagByName("package_overlay_level", overlay);
   }
 
-  if (!bfbc2::RegisterPackageManifestAliases(*runtime())) {
+  if (!bfbc2::RegisterPackageManifestAliases(*runtime(), &package_view_)) {
     REX_FATAL("Cannot register BFBC2 package-manifest aliases");
+    return;
+  }
+
+  if (!native_renderer_.Start(*runtime(), package_view_)) {
+    REX_FATAL("Cannot initialize the BFBC2 native renderer");
     return;
   }
 
@@ -192,9 +197,16 @@ void Bfbc2RecompApp::OnPostLoadXexImage() {
 }
 
 void Bfbc2RecompApp::OnPostLaunchModule(rex::system::XThread *thread) {
+  if (!native_renderer_.OnPostLaunchModule()) {
+    REX_FATAL("Cannot install BFBC2 native frame capture hooks");
+    return;
+  }
   gameplay_test_.Start(runtime(), thread);
 }
 
-void Bfbc2RecompApp::OnShutdown() { gameplay_test_.Shutdown(); }
+void Bfbc2RecompApp::OnShutdown() {
+  native_renderer_.Shutdown();
+  gameplay_test_.Shutdown();
+}
 
 REX_DEFINE_APP(bfbc2_recomp, Bfbc2RecompApp::Create)
