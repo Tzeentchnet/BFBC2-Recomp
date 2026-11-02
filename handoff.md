@@ -10,6 +10,116 @@ presentation at an average of 29-31 FPS over 60 active seconds.
 Menu rendering, video playback, loading screens, and the SP_01 title sequence
 do not satisfy the gameplay milestone.
 
+## Native renderer track (latest session, 2026-11-02)
+
+This is a parallel track to the gameplay objective above. Work is on branch
+`native-render-sdk-patches` (not merged to `main`). The plan, audit, and all
+results are in
+[NativeRenderingPlan.md](./docs/Implementation/NativeRenderingPlan.md); read
+its "Implementation status and audit" section first. Recent commits:
+`58dd6bf` (camera from the main-scene pass), `74c4991` (census docs),
+`51cfd6a` (overlay mode), and `6b3c08c` (overlay docs).
+
+### Current state
+
+- Modes: `bfbc2_native_render_mode=off|diagnostic|overlay`, default `off`,
+  D3D12 only. `diagnostic` replaces the guest output. `overlay` keeps the
+  emulated frame and blends the native static scene over it at 50%, as a
+  guest-output post-processor.
+- Frame boundary: the SDK observer patch adds a command-processor swap
+  observer that runs before `IssueSwap`. One snapshot is published per
+  command swap, so camera and presented frame are coherent. The renderer
+  ignores any snapshot from another frame. `VdSwap` is recorded only as
+  `guest_frame_token`.
+- Camera: `c188-c195` is zero in steady-state gameplay. The old decoder had
+  latched a camera from the first gameplay frames and reused it forever.
+  The camera now comes from BFBC2's per-object vertex constants: `c0-c3`
+  world, `c4-c7` world-view-projection, `c8-c11` view, `c12` eye. These are
+  read only from the main-scene pass, selected by
+  [bfbc2_pass_census.cpp](./src/bfbc2_pass_census.cpp). Only the view and
+  the x/y projection scales (1.3547, 2.4083) come from the guest; depth uses
+  a native infinite-far projection with near 0.1, because the guest varies
+  its depth mapping per pass and object. In SP_02 a camera exists from
+  command frame ~719, and from ~789 every frame selects the main pass.
+- Placements: 114 of 285 DBX static placements match the game's own
+  shadow-pass world transforms (`c4-c6` rows) to within 0.05 units, so the
+  placements and the camera share one world space. In the opening view the
+  game draws none of the 16 supported meshes in its main pass; they are in
+  the valley behind the ridge. The overlay shows them through terrain because
+  it has no emulated depth or visibility. **Pixel alignment against a
+  visible emulated object is not yet proven.**
+- Shutdown (audit finding 7) is fixed on the BFBC2 side: the mode is set off
+  under the render mutex before state is released. It has not been exercised
+  by a window close; all runs ended by launcher timeout.
+
+### How to run and inspect
+
+```powershell
+cmake --build out/build/win-amd64-debug --target bfbc2_recomp
+.\scripts\Start-NativeRenderingTest.ps1 -Mode overlay -PassCensusInterval 300 -TimeoutSeconds 140
+.\scripts\Start-NativeRenderingTest.ps1 -ConstantDumpFrame 1500 -TimeoutSeconds 130
+```
+
+- A timeout exception is the normal end of these runs. Read the printed log.
+- `[PassCensus]` lines list per-frame passes; `*` marks the main pass.
+- Constant dumps go to `out\runs\constants-<run>.bin` (~20 MB, game-derived,
+  keep local). Analyze them with
+  [scripts/research](./scripts/research): `analyze_camera_layout.py`,
+  `match_static_placements.py`, and `dump_constants.py`. Run them with
+  `python -I`; they need numpy.
+- Placement CSV: `bfbc2_static_scene_test.exe <overlay.fbrb> <instances.csv>`.
+  The merged SP_02 level is the ~176 MB `overlay-*.fbrb` in
+  `C:\Users\KENP\Documents\bfbc2_recomp\cache\bfbc2_package_overlays_v1`.
+  It was `overlay-20dd2aacbecfbcf2.fbrb` this session; the name is a cache
+  hash and can change.
+- Screenshots: no repository tool exists. This session used `PrintWindow`
+  (flags 3) on the `bfbc2_recomp` window. The 1280x720 output appeared in
+  the top-left of a 1920x1080 capture because of DPI scaling.
+- Unit tests: `bfbc2_pass_census_test`, `bfbc2_xenos_camera_test`,
+  `bfbc2_scene_snapshot_test`, and `bfbc2_native_renderer_test`. Launcher:
+  `Invoke-Pester tests/Start-GameplayTest.Tests.ps1` (29 passed, 1 skipped
+  on Windows).
+
+### SDK patch workflow
+
+The SDK working tree under `third_party/rexglue-sdk` has all patches applied
+(`git status` shows `m`); that is expected. Do not reset it. To change the
+observer patch, which is last in the sequence:
+
+1. Build a temporary index from `HEAD` and apply every earlier patch with
+   `git apply --cached --ignore-space-change`, in the initializer's order.
+2. Edit the working SDK files.
+3. Regenerate the patch with `GIT_INDEX_FILE=<temp> git diff -- <files>`.
+4. Verify by applying the full sequence to a fresh temporary index: only the
+   `thirdparty/imgui` and `thirdparty/sdl3` gitlinks may differ. Then run
+   `git apply --check -R` on the working tree.
+
+The observer patch touches `command_processor.h/.cpp`,
+`native_guest_renderer.h/.cpp`, `native_rhi.h`, and `xboxkrnl_video.cpp`.
+The SDK's `counter_` is not a swap ordinal: it advanced by 3 per frame.
+
+### Next steps (in order)
+
+1. **Coverage oracle (plan option 5).** Each draw already reports
+   `index_buffer_address`. Read and hash the guest index bytes, match them to
+   native mesh subsets, and derive each frame's required placements. This
+   removes culled objects from the overlay and is a prerequisite for a strict
+   mode.
+2. **Pixel alignment.** Find or script a viewpoint where supported static
+   meshes are drawn in the main pass, then compare the overlay with the
+   emulated frame.
+3. **Strict mode (option 4).** Yield unless the camera was latched this
+   frame, the level identity matches, and coverage is 100%.
+4. Then options 6-8: Frostbite hooks, SPIR-V/Vulkan, and material coverage
+   (233 of 492 draws still use fallback color).
+
+### Session gotchas
+
+- Bash heredocs passed to Python mangled backslash escapes and PowerShell
+  backticks. Write edit scripts to the scratchpad as files instead.
+- Source files are CRLF in the working tree and LF in the repository
+  (autocrlf). Preserve the existing line endings when rewriting files.
+
 ## Current verified state
 
 - `Default.xex` loads `Game.xex` directly with `--skip_splash=true`.
