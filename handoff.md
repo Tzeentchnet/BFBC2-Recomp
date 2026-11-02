@@ -16,9 +16,10 @@ This is a parallel track to the gameplay objective above. Work is on branch
 `native-render-sdk-patches` (not merged to `main`). The plan, audit, and all
 results are in
 [NativeRenderingPlan.md](./docs/Implementation/NativeRenderingPlan.md); read
-its "Implementation status and audit" section first. Recent commits:
-`58dd6bf` (camera from the main-scene pass), `74c4991` (census docs),
-`51cfd6a` (overlay mode), and `6b3c08c` (overlay docs).
+its "Implementation status and audit" section first, then "Draw-coverage
+results". Recent commits: `58dd6bf` (camera from the main-scene pass),
+`51cfd6a` (overlay mode), and `4dcecfa` (draw-coverage oracle). The SDK
+patches were not changed this session.
 
 ### Current state
 
@@ -41,13 +42,33 @@ its "Implementation status and audit" section first. Recent commits:
   a native infinite-far projection with near 0.1, because the guest varies
   its depth mapping per pass and object. In SP_02 a camera exists from
   command frame ~719, and from ~789 every frame selects the main pass.
-- Placements: 114 of 285 DBX static placements match the game's own
-  shadow-pass world transforms (`c4-c6` rows) to within 0.05 units, so the
-  placements and the camera share one world space. In the opening view the
-  game draws none of the 16 supported meshes in its main pass; they are in
-  the valley behind the ridge. The overlay shows them through terrain because
-  it has no emulated depth or visibility. **Pixel alignment against a
-  visible emulated object is not yet proven.**
+- Draw coverage (option 5, done): [bfbc2_draw_coverage.cpp](./src/bfbc2_draw_coverage.cpp).
+  Each LOD0-2 subset of a placed mesh has a signature: index count plus an
+  FNV-1a hash of its raw index bytes (99 for SP_02). Draws with a
+  signature's index count have their guest index bytes hashed in
+  `FrameCapture::ObserveCoverage`. A match maps to a placement by
+  translation and rotation, using either `c0-c2` world with `c4-c7` clip,
+  or `c4-c6` world with `c0-c3` clip. Every snapshot carries a
+  `StaticCoverage`. `--bfbc2_native_render_coverage_filter=true` (launcher
+  `-CoverageFilter`) draws only the main-pass placements.
+- Correction: the main pass *does* draw supported meshes in the opening
+  view. The previous session's "none" came from matching shadow-pass index
+  buffer addresses; the main pass uses another LOD. Those draws are in a
+  second main-target census group (group 14 in the logs). It has the same
+  render state as the `*` group but no decodable per-object camera, so main
+  coverage now spans every group with the main target's key apart from the
+  camera hash.
+- Steady state from frame 900: 47 of 67 main-pass matches placed, covering
+  27 placements, with `clip_agree=47/47` and a maximum relative error of
+  about 2.5e-6. Native placement times the native camera reproduces the
+  guest's own object-to-clip x/y/w rows. **Placement and camera alignment
+  is proven numerically.** Pixel alignment on a visible object is still
+  unproven: vertex decoding is unchecked, and the overlay has no emulated
+  depth, so placed objects still show over foreground snow and the weapon.
+- `resolved=false` in every frame: 20 main-pass matches map to no
+  placement. At least 9 are short index buffers (6, 33, or 75 indices) at
+  a Corner placement's origin but yawed 90 or 180 degrees from it. Short
+  index data is byte-identical across meshes, so signatures collide.
 - Shutdown (audit finding 7) is fixed on the BFBC2 side: the mode is set off
   under the render mutex before state is released. It has not been exercised
   by a window close; all runs ended by launcher timeout.
@@ -57,28 +78,39 @@ its "Implementation status and audit" section first. Recent commits:
 ```powershell
 cmake --build out/build/win-amd64-debug --target bfbc2_recomp
 .\scripts\Start-NativeRenderingTest.ps1 -Mode overlay -PassCensusInterval 300 -TimeoutSeconds 140
+.\scripts\Start-NativeRenderingTest.ps1 -Mode overlay -CoverageFilter -PassCensusInterval 300 -TimeoutSeconds 130
 .\scripts\Start-NativeRenderingTest.ps1 -ConstantDumpFrame 1500 -TimeoutSeconds 130
 ```
 
 - A timeout exception is the normal end of these runs. Read the printed log.
 - `[PassCensus]` lines list per-frame passes; `*` marks the main pass.
+- `[Coverage]` lines precede each census: totals, `clip_agree`, then
+  `placed/matched by pass` per census group. The expected values are in
+  [Testing](./docs/Implementation/Testing.md#draw-coverage).
 - Constant dumps go to `out\runs\constants-<run>.bin` (~20 MB, game-derived,
   keep local). Analyze them with
   [scripts/research](./scripts/research): `analyze_camera_layout.py`,
-  `match_static_placements.py`, and `dump_constants.py`. Run them with
-  `python -I`; they need numpy.
+  `match_static_placements.py`, `analyze_main_target_placements.py` (clip
+  agreement on the main target), and `dump_constants.py`. Run them with
+  `python -I`; they need numpy. `out\runs\constants-20261102-104357-622d5472.bin`
+  is a frame-1500 dump of the opening view.
 - Placement CSV: `bfbc2_static_scene_test.exe <overlay.fbrb> <instances.csv>`.
   The merged SP_02 level is the ~176 MB `overlay-*.fbrb` in
   `C:\Users\KENP\Documents\bfbc2_recomp\cache\bfbc2_package_overlays_v1`.
   It was `overlay-20dd2aacbecfbcf2.fbrb` this session; the name is a cache
   hash and can change.
-- Screenshots: no repository tool exists. This session used `PrintWindow`
-  (flags 3) on the `bfbc2_recomp` window. The 1280x720 output appeared in
-  the top-left of a 1920x1080 capture because of DPI scaling.
-- Unit tests: `bfbc2_pass_census_test`, `bfbc2_xenos_camera_test`,
-  `bfbc2_scene_snapshot_test`, and `bfbc2_native_renderer_test`. Launcher:
-  `Invoke-Pester tests/Start-GameplayTest.Tests.ps1` (29 passed, 1 skipped
+- Screenshots: no repository tool exists. Use `PrintWindow` (flags 3) on
+  the `bfbc2_recomp` window from a PowerShell script run alongside the
+  launcher, for example via `Start-Job`. The 1280x720 output appeared in the
+  top-left of a 1920x1080 capture because of DPI scaling.
+- Unit tests: `bfbc2_draw_coverage_test`, `bfbc2_pass_census_test`,
+  `bfbc2_xenos_camera_test`, `bfbc2_scene_snapshot_test`,
+  `bfbc2_static_scene_test`, and `bfbc2_native_renderer_test`. Launcher:
+  `Invoke-Pester tests/Start-GameplayTest.Tests.ps1` (30 passed, 1 skipped
   on Windows).
+- The SDK's synthetic input supports buttons and triggers but not sticks.
+  Scripting a new viewpoint needs an SDK patch to
+  `rex/kernel/xam/input_injection.h`.
 
 ### SDK patch workflow
 
@@ -100,18 +132,22 @@ The SDK's `counter_` is not a swap ordinal: it advanced by 3 per frame.
 
 ### Next steps (in order)
 
-1. **Coverage oracle (plan option 5).** Each draw already reports
-   `index_buffer_address`. Read and hash the guest index bytes, match them to
-   native mesh subsets, and derive each frame's required placements. This
-   removes culled objects from the overlay and is a prerequisite for a strict
-   mode.
-2. **Pixel alignment.** Find or script a viewpoint where supported static
-   meshes are drawn in the main pass, then compare the overlay with the
-   emulated frame.
-3. **Strict mode (option 4).** Yield unless the camera was latched this
-   frame, the level identity matches, and coverage is 100%.
+1. **Unplaced-match policy.** Before a strict mode can require
+   `main_pass_resolved()`, decide how to treat the 20 unplaced main-pass
+   matches. Options: ignore signatures below a minimum index count, or
+   extend the observer patch with vertex-fetch addresses and hash vertex
+   data too. Log the unplaced draws' index counts and translations first.
+2. **Strict mode (option 4).** Yield unless the camera was latched this
+   frame, the level identity matches, and main-pass coverage is resolved.
+   Draw only covered placements, as the filter does now.
+3. **Visible pixel alignment.** Placement and camera are proven; vertex
+   decoding and visibility are not. Either compare native vertex positions
+   with guest vertex data (needs vertex-fetch addresses), or give the
+   overlay emulated depth so occluded placements disappear.
 4. Then options 6-8: Frostbite hooks, SPIR-V/Vulkan, and material coverage
-   (233 of 492 draws still use fallback color).
+   (233 of 492 draws still use fallback color). Measure the hashing cost in
+   a release build. Debug runs advanced exactly 300 command frames per
+   20 seconds with and without the oracle, which looks like a cap.
 
 ### Session gotchas
 
