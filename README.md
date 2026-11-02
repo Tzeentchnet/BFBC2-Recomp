@@ -234,13 +234,21 @@ contexts and may still write guest memory.
 To sample squad movement without the additional navigation probes, use
 `-TraceFriendlyPositions` instead of `-TraceFriendlyOrders`.
 
-The default runtime mode preserves scalar PPC subnormals; VMX flushing is
-unchanged. For comparative testing only, `-FlushScalarDenormals` restores the
-SDK's faster scalar flush-to-zero mode and warns because it reproduces the
-mission-2 navigation radius corruption. A normal executable launch can select
-the same legacy mode with `--ppc_scalar_flush_denormals=true`. Preserving
-subnormals may affect audio or CPU performance; that tradeoff has not yet been
-measured for BFBC2.
+The default runtime mode preserves scalar PPC subnormals on initialized guest
+threads; VMX flushing on those threads is unchanged. For comparative testing
+only, `-FlushScalarDenormals` restores the SDK's faster scalar flush-to-zero
+mode and warns because it reproduces the mission-2 navigation radius
+corruption. A normal executable launch can select the same legacy mode with
+`--ppc_scalar_flush_denormals=true`. Preserving subnormals may affect audio or
+CPU performance; that tradeoff has not yet been measured for BFBC2.
+
+A separate FPSCR initialization gap remains for guest callbacks on host
+threads, including threads used by audio and graphics. Startup APCs can also
+run before initialization. An isolated Windows probe showed that host
+callbacks can load zero floating-point control registers, unmasking exceptions
+and failing to apply the selected scalar and VMX policies. Whether this affects
+actual callbacks or contributes to the intermittent graphics problems is not
+yet known; see [handoff.md](./handoff.md) for the evidence and limitations.
 
 ## Focused regression tests
 
@@ -251,7 +259,8 @@ Invoke-Pester .\tests\Start-GameplayTest.Tests.ps1
 ```
 
 The floating-point test covers the graph-radius bit pattern, scalar
-subnormals, VMX mode, FPSCR updates, and the optional legacy flush mode.
+subnormals, VMX mode, FPSCR updates, and the optional legacy flush mode. It
+does not cover host-thread or startup APC initialization.
 
 ## Bring-up order
 

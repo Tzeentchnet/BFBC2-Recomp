@@ -166,6 +166,57 @@ Rendered, controllable SP_01 gameplay has been confirmed by the user. No valid
   and distinguish these shutdown issues from the rendering defects and the
   mission-2 navigation failure.
 
+## Broader floating-point investigation
+
+- The existing `bfbc2_ppc_fpscr_test` passes on the current Windows x86-64
+  build. The precise-scalar change is a runtime policy for initialized guest
+  threads, not a navigation-specific workaround.
+- An isolated probe called two actual generated Game functions from the
+  current DLL with synthetic guest memory and the subnormal bit pattern
+  `0x00007041`. In precise mode, the getter `0x82B543E8` returned the original
+  bits, and the copier `0x82FC1308` preserved them in both its integer and
+  floating-point copies. With legacy flushing, the getter and the copier's
+  float-converted field became zero while the integer copy still contained
+  `0x00007041`. A normal `1.0` field remained intact in both modes. This proves
+  the old defect can affect Game code beyond navigation, but the tested data
+  were synthetic and the functions' higher-level roles and real inputs are
+  not established.
+- A static scan found 52,003 generated scalar float-load conversions in 93
+  Game C++ files. This is a count of conversion sites, not a count of failures.
+  A separate Splash routine, `0x82E3DA00`, also converts float bit patterns
+  before a byte swap and is susceptible to the navigation-style loss when its
+  input has the affected pattern. Its execution and inputs have not been
+  observed. Mission-2 tests bypass Splash, so this finding does not explain
+  those graphics symptoms.
+- A distinct SDK initialization gap remains. `ThreadState` zeroes the guest
+  context; `XHostThread::Execute` does not initialize its FPSCR; and
+  `XThread::Execute` delivers startup APCs before initializing it. An isolated
+  probe used the current runtime, a real `XHostThread`, and synthetic callbacks
+  through both the ordinary and interrupt dispatcher paths. With the runtime
+  CVar verified as either false or true, both paths started with `fpu_csr=0`,
+  `vmx_csr=0`, and `scalar_flush_denormals=false`. The first synthetic scalar
+  or VMX mode switch loaded zero into x86 MXCSR: FP exceptions were unmasked
+  and VMX flush bits were unset. The probe restored the native host CSR
+  immediately after each deliberate switch. This verifies the callback gap,
+  not that a real gameplay callback has performed such a switch.
+- Prior mission-2 logs show the GPU VSync and audio host workers and a
+  registered GPU interrupt callback. The VSync and audio implementations can
+  dispatch guest callbacks through host-thread contexts; the examined logs do
+  not establish which callbacks executed floating-point instructions. The
+  registered GPU callback and the directly inspected vblank callees use
+  integer operations, but can dispatch further indirect callbacks. The local
+  audio worker already remasks host FP exceptions after callbacks. Neither the
+  host-thread gap nor the old scalar defect is proven to cause the missing
+  weapon or half-black screen, and no new gameplay run was made for this check.
+- [Skate SDK PR #26](https://github.com/mchughalex/rexglue-skate3/pull/26)
+  includes initialization before startup APCs and initialization of host
+  callback contexts while preserving the native host CSR. Those changes are
+  not yet in the BFBC2 local SDK patch. The next step is to port and test that
+  initialization, including ordinary guest startup, startup APCs, both
+  callback paths, scalar/VMX policies, and native CSR restoration. A subsequent
+  windowed SP_02 comparison should retain the automatic intro skip and assess
+  both squad movement and the graphics symptoms without assuming a connection.
+
 The sections below retain earlier investigation records. Their descriptions of
 the runner, worktree, blockers, and next steps reflect the time they were
 written; use the latest status above for the current situation.
