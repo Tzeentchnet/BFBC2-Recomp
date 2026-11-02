@@ -21,7 +21,7 @@ results", "Unplaced-match policy", "Strict static mode results", and
 "Material gate results". Recent commits: `58dd6bf` (camera from the
 main-scene pass), `51cfd6a` (overlay mode), `4dcecfa` (draw-coverage
 oracle), `d1f9777` (shared-signature policy and strict `static` mode), and
-the material-gate commit that follows `ef3b02d` (this section). The SDK
+`7cb62ea` (material gate, this section). The SDK
 patches were not changed in the last four sessions.
 
 ### Latest session: material gate (step 1, done and verified)
@@ -256,7 +256,7 @@ cmake --build out/build/win-amd64-debug --target bfbc2_recomp
   `bfbc2_xenos_camera_test`, `bfbc2_scene_snapshot_test` (includes the strict
   classifier), `bfbc2_static_scene_test`, and `bfbc2_native_renderer_test`.
   Launcher: `Invoke-Pester tests/Start-GameplayTest.Tests.ps1` (32 passed,
-  1 skipped on Windows). All passed at the material-gate commit.
+  1 skipped on Windows). All passed at `7cb62ea`.
 - `bfbc2_static_scene_test.exe` with no arguments prints usage and exits 2;
   it needs the overlay path.
 - The SDK's synthetic input supports buttons and triggers but not sticks.
