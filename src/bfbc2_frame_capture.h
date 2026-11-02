@@ -4,15 +4,20 @@
 #define BFBC2_FRAME_CAPTURE_H_
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
+#include <vector>
 
+#include "bfbc2_pass_census.h"
 #include "bfbc2_scene_snapshot.h"
 #include "bfbc2_xenos_camera.h"
 
 namespace rex::graphics {
+struct GuestCommandSwapObservation;
 struct GuestDrawObservation;
 }
 
@@ -22,6 +27,11 @@ class Runtime;
 
 namespace bfbc2 {
 
+// Publishes one scene snapshot per command-processor swap. Draw observations
+// and the command swap both run on the command-processor thread, so the camera
+// in a snapshot comes from the same frame that the native renderer replaces
+// immediately afterwards. The guest VdSwap boundary is tracked separately as
+// a guest-state token.
 class FrameCapture final {
 public:
   FrameCapture() = default;
@@ -38,27 +48,55 @@ public:
   std::shared_ptr<const SceneSnapshot> latest() const {
     return collector_.latest();
   }
+  // Token of the most recent command swap. A snapshot whose frame_token
+  // differs was not published for the frame being presented.
+  uint64_t command_frame_token() const {
+    return command_frame_token_.load(std::memory_order_acquire);
+  }
 
 private:
   static void FrameBoundaryThunk(void *user_data);
   static void DrawThunk(
       const rex::graphics::GuestDrawObservation &observation,
       void *user_data);
+  static void CommandSwapThunk(
+      const rex::graphics::GuestCommandSwapObservation &observation,
+      void *user_data);
   void OnFrameBoundary();
   void OnGuestDraw(
       const rex::graphics::GuestDrawObservation &observation);
+  void OnCommandSwap(
+      const rex::graphics::GuestCommandSwapObservation &observation);
+  bool ShouldLogCensus(const PassCensusFrame &frame, uint64_t token);
+  void WriteConstantDump(uint64_t token);
 
   rex::Runtime *runtime_ = nullptr;
-  uint64_t frame_token_ = 0;
+  std::atomic<uint64_t> guest_frame_token_{0};
+  std::atomic<uint64_t> command_frame_token_{0};
   bool started_ = false;
   bool revision_verified_ = false;
   bool first_frame_logged_ = false;
+  bool first_command_frame_logged_ = false;
   bool first_complete_frame_logged_ = false;
   bool first_draw_logged_ = false;
-  bool first_camera_logged_ = false;
-  std::optional<XenosCameraCandidate> cached_camera_;
+  bool first_object_camera_logged_ = false;
+  bool first_block_camera_logged_ = false;
+  uint32_t census_interval_ = 0;
+  uint32_t census_change_logs_ = 0;
+  std::optional<PassKey> last_main_pass_target_;
+  // Last decode of the c188-c195 block, cached while those words are
+  // unchanged. Used only for draws without the per-object layout.
+  std::optional<XenosCameraCandidate> block_camera_;
   std::array<uint32_t, 32> cached_camera_constants_{};
+  uint64_t cached_camera_hash_ = 0;
   bool has_cached_camera_constants_ = false;
+  PassCensus census_;
+  // Opt-in raw per-draw register dump for one command frame.
+  uint64_t constant_dump_token_ = 0;
+  std::string constant_dump_path_;
+  std::vector<uint32_t> constant_dump_;
+  uint32_t constant_dump_draws_ = 0;
+  bool constant_dump_written_ = false;
   SceneCollector collector_;
 };
 

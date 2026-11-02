@@ -261,6 +261,7 @@ struct NativeRenderSystem::Impl {
   bool unsupported_backend_logged = false;
   bool invalid_context_logged = false;
   bool first_snapshot_logged = false;
+  bool stale_snapshot_logged = false;
   bool first_frame_logged = false;
   bool static_assets_ready_logged = false;
   bool static_asset_failure_logged = false;
@@ -1083,9 +1084,16 @@ void NativeRenderSystem::Shutdown() {
   }
 
   if (registered_) {
-    // Keep user_data valid while atomically removing the callback, then wait
-    // for any callback that loaded it before the unregister to finish.
+    // Keep user_data valid while atomically removing the callback. A callback
+    // that already loaded it may still be running on the command-processor
+    // thread.
     rex::graphics::SetNativeGuestOutputRenderer(nullptr, this);
+  }
+  {
+    // Waits for an in-flight callback and makes any later one yield before
+    // it touches the capture, content store, or GPU state below.
+    std::lock_guard<std::mutex> lock(impl_->render_mutex);
+    mode_ = NativeRenderMode::kOff;
   }
   impl_->frame_capture.Shutdown();
   impl_->content_store.Shutdown();
@@ -1115,7 +1123,6 @@ void NativeRenderSystem::Shutdown() {
   }
   registered_ = false;
   started_ = false;
-  mode_ = NativeRenderMode::kOff;
 }
 
 bool NativeRenderSystem::RenderThunk(
@@ -1131,11 +1138,26 @@ bool NativeRenderSystem::Render(
   if (mode_ != NativeRenderMode::kDiagnostic) {
     return false;
   }
-  const auto snapshot = impl_->frame_capture.latest();
+  auto snapshot = impl_->frame_capture.latest();
   if (snapshot && !impl_->first_snapshot_logged) {
-    REXLOG_INFO("BFBC2 native diagnostic renderer observed guest frame token {}",
-                snapshot->frame_token);
+    REXLOG_INFO(
+        "BFBC2 native diagnostic renderer observed command frame token {} "
+        "(guest token {})",
+        snapshot->frame_token, snapshot->guest_frame_token);
     impl_->first_snapshot_logged = true;
+  }
+  // The snapshot is published by the command swap that precedes this
+  // callback on the same thread; anything else belongs to another frame.
+  if (snapshot &&
+      snapshot->frame_token != impl_->frame_capture.command_frame_token()) {
+    if (!impl_->stale_snapshot_logged) {
+      REXLOG_WARN(
+          "BFBC2 native diagnostic renderer ignored stale snapshot token {} "
+          "at command frame token {}",
+          snapshot->frame_token, impl_->frame_capture.command_frame_token());
+      impl_->stale_snapshot_logged = true;
+    }
+    snapshot.reset();
   }
   for (const std::string &diagnostic :
        impl_->content_store.DrainDiagnostics()) {

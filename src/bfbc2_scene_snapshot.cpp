@@ -43,11 +43,12 @@ bool SceneCollector::RecordStaticInstance(
 }
 
 std::shared_ptr<const SceneSnapshot>
-SceneCollector::Publish(uint64_t frame_token) {
+SceneCollector::Publish(uint64_t frame_token, uint64_t guest_frame_token) {
   auto snapshot = std::make_shared<SceneSnapshot>();
   {
     std::lock_guard lock(pending_mutex_);
     snapshot->frame_token = frame_token;
+    snapshot->guest_frame_token = guest_frame_token;
     snapshot->content_revision = content_revision_;
     snapshot->camera = std::move(pending_camera_);
     if (pending_instances_.empty()) {

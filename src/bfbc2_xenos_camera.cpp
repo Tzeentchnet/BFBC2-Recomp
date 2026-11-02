@@ -141,6 +141,44 @@ Matrix4 InvertOrthonormalAffine(const Matrix4 &value) {
   return result;
 }
 
+// Inverts [A t; 0 1] for matrices applied to column vectors.
+std::optional<Matrix4> InvertAffineColumns(const Matrix4 &value) {
+  const float a = value[0], b = value[1], c = value[2];
+  const float d = value[4], e = value[5], f = value[6];
+  const float g = value[8], h = value[9], i = value[10];
+  const float cofactor0 = e * i - f * h;
+  const float cofactor1 = f * g - d * i;
+  const float cofactor2 = d * h - e * g;
+  const float determinant = a * cofactor0 + b * cofactor1 + c * cofactor2;
+  if (!std::isfinite(determinant) || std::abs(determinant) < 1.0e-6f) {
+    return std::nullopt;
+  }
+  const float inverse_determinant = 1.0f / determinant;
+  Matrix4 result{};
+  result[0] = cofactor0 * inverse_determinant;
+  result[1] = (c * h - b * i) * inverse_determinant;
+  result[2] = (b * f - c * e) * inverse_determinant;
+  result[4] = cofactor1 * inverse_determinant;
+  result[5] = (a * i - c * g) * inverse_determinant;
+  result[6] = (c * d - a * f) * inverse_determinant;
+  result[8] = cofactor2 * inverse_determinant;
+  result[9] = (b * g - a * h) * inverse_determinant;
+  result[10] = (a * e - b * d) * inverse_determinant;
+  for (size_t row = 0; row < 3; ++row) {
+    result[row * 4 + 3] = -(result[row * 4] * value[3] +
+                            result[row * 4 + 1] * value[7] +
+                            result[row * 4 + 2] * value[11]);
+  }
+  result[15] = 1.0f;
+  return result;
+}
+
+bool HasAffineLastRow(const Matrix4 &value) {
+  return std::abs(value[12]) < 1.0e-4f && std::abs(value[13]) < 1.0e-4f &&
+         std::abs(value[14]) < 1.0e-4f &&
+         std::abs(value[15] - 1.0f) < 1.0e-4f;
+}
+
 } // namespace
 
 std::optional<XenosCameraCandidate>
@@ -177,6 +215,96 @@ DecodeXenosCameraConstants(std::span<const uint32_t> constants) {
       !HasFullRank(result.camera.projection)) {
     return std::nullopt;
   }
+  return result;
+}
+
+std::optional<XenosCameraCandidate>
+DecodeXenosObjectCameraConstants(std::span<const uint32_t> constants) {
+  constexpr uint32_t kWorldConstant = 0;
+  constexpr uint32_t kWorldClipConstant = 4;
+  constexpr uint32_t kViewConstant = 8;
+  constexpr uint32_t kEyeConstant = 12;
+  if (constants.size() < (kEyeConstant + 1) * 4) {
+    return std::nullopt;
+  }
+
+  // All three matrices are rows applied to column vectors.
+  const Matrix4 world = LoadMatrix(constants, kWorldConstant);
+  const Matrix4 world_clip = LoadMatrix(constants, kWorldClipConstant);
+  const Matrix4 view = LoadMatrix(constants, kViewConstant);
+  std::array<float, 3> eye{};
+  for (size_t component = 0; component < eye.size(); ++component) {
+    eye[component] =
+        std::bit_cast<float>(constants[kEyeConstant * 4 + component]);
+  }
+  if (!IsFiniteMatrix(world) || !IsFiniteMatrix(world_clip) ||
+      !IsFiniteMatrix(view) ||
+      !std::all_of(eye.begin(), eye.end(), [](float component) {
+        return std::isfinite(component) && std::abs(component) < 1.0e8f;
+      })) {
+    return std::nullopt;
+  }
+  if (!HasAffineLastRow(world)) {
+    return std::nullopt;
+  }
+  const Matrix4 view_rows = Transpose(view);
+  if (!IsOrthonormalAffine(view_rows)) {
+    return std::nullopt;
+  }
+  const float eye_scale =
+      std::max({1.0f, std::abs(eye[0]), std::abs(eye[1]), std::abs(eye[2])});
+  for (size_t row = 0; row < 3; ++row) {
+    const float view_space = view[row * 4] * eye[0] +
+                             view[row * 4 + 1] * eye[1] +
+                             view[row * 4 + 2] * eye[2] + view[row * 4 + 3];
+    if (std::abs(view_space) > 1.0e-3f * eye_scale) {
+      return std::nullopt;
+    }
+  }
+
+  const auto world_inverse = InvertAffineColumns(world);
+  if (!world_inverse) {
+    return std::nullopt;
+  }
+  const Matrix4 camera_to_world = InvertOrthonormalAffine(view_rows);
+  const Matrix4 guest_projection =
+      Multiply(Multiply(world_clip, *world_inverse), Transpose(camera_to_world));
+  if (!IsFiniteMatrix(guest_projection)) {
+    return std::nullopt;
+  }
+
+  // Require a right-handed, on-axis perspective projection: clip x and y
+  // depend only on view x and y, and clip w is -view z.
+  const float x_scale = guest_projection[0];
+  const float y_scale = guest_projection[5];
+  if (!(x_scale > 1.0e-3f) || !(y_scale > 1.0e-3f)) {
+    return std::nullopt;
+  }
+  const float tolerance = 1.0e-3f * std::max(x_scale, y_scale);
+  if (std::abs(guest_projection[1]) > tolerance ||
+      std::abs(guest_projection[2]) > tolerance ||
+      std::abs(guest_projection[3]) > tolerance ||
+      std::abs(guest_projection[4]) > tolerance ||
+      std::abs(guest_projection[6]) > tolerance ||
+      std::abs(guest_projection[7]) > tolerance ||
+      std::abs(guest_projection[12]) > 1.0e-3f ||
+      std::abs(guest_projection[13]) > 1.0e-3f ||
+      std::abs(guest_projection[14] + 1.0f) > 1.0e-3f ||
+      std::abs(guest_projection[15]) > 1.0e-3f) {
+    return std::nullopt;
+  }
+
+  XenosCameraCandidate result;
+  result.camera_to_world = camera_to_world;
+  result.camera.view = view_rows;
+  result.camera.projection = {
+      x_scale, 0.0f, 0.0f, 0.0f,
+      0.0f, y_scale, 0.0f, 0.0f,
+      0.0f, 0.0f, -1.0f, -1.0f,
+      0.0f, 0.0f, -kNativeCameraNear, 0.0f,
+  };
+  result.camera.view_projection =
+      Multiply(result.camera.view, result.camera.projection);
   return result;
 }
 

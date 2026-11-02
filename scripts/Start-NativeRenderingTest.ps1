@@ -18,7 +18,13 @@ param(
     [int]$ResolutionScale = 1,
 
     [ValidateRange(0, 120)]
-    [int]$TraceGpuFrameAfterIntroSeconds = 0
+    [int]$TraceGpuFrameAfterIntroSeconds = 0,
+
+    [ValidateRange(0, 100000)]
+    [int]$PassCensusInterval = 0,
+
+    [ValidateRange(0, 1000000)]
+    [int]$ConstantDumpFrame = 0
 )
 
 Set-StrictMode -Version Latest
@@ -46,6 +52,12 @@ if (-not [string]::IsNullOrWhiteSpace($ExecutablePath)) {
 }
 if ($TraceGpuFrameAfterIntroSeconds -gt 0) {
     $arguments.TraceGpuFrameAfterIntroSeconds = $TraceGpuFrameAfterIntroSeconds
+}
+if ($PassCensusInterval -gt 0) {
+    $arguments.NativeRenderPassCensusInterval = $PassCensusInterval
+}
+if ($ConstantDumpFrame -gt 0) {
+    $arguments.NativeRenderConstantDumpFrame = $ConstantDumpFrame
 }
 
 & $launcher @arguments

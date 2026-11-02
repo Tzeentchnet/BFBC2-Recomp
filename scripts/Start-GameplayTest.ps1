@@ -41,6 +41,12 @@ param(
     [ValidateSet("off", "diagnostic")]
     [string]$NativeRenderMode = "off",
 
+    [ValidateRange(0, 100000)]
+    [int]$NativeRenderPassCensusInterval = 0,
+
+    [ValidateRange(0, 1000000)]
+    [int]$NativeRenderConstantDumpFrame = 0,
+
     [ValidateRange(1, 7)]
     [int]$ResolutionScale = 1,
 
@@ -73,6 +79,12 @@ $ErrorActionPreference = "Stop"
 if (($DisableTiledSharedMemory -or $DisableBindlessResources -or $UseFuzzyAlphaEpsilon) -and
     $GpuBackend -ne "d3d12") {
     throw "D3D12-specific comparison switches require -GpuBackend d3d12."
+}
+if ($NativeRenderPassCensusInterval -gt 0 -and $NativeRenderMode -eq "off") {
+    throw "-NativeRenderPassCensusInterval requires -NativeRenderMode diagnostic."
+}
+if ($NativeRenderConstantDumpFrame -gt 0 -and $NativeRenderMode -eq "off") {
+    throw "-NativeRenderConstantDumpFrame requires -NativeRenderMode diagnostic."
 }
 if ($DisableTextureOverrides -and -not [string]::IsNullOrWhiteSpace($TextureOverrideDirectory)) {
     throw "-DisableTextureOverrides cannot be combined with -TextureOverrideDirectory."
@@ -228,6 +240,14 @@ try {
     if ($NativeRenderMode -ne "off") {
         $arguments += "--bfbc2_native_render_mode=$($NativeRenderMode.ToLowerInvariant())"
         $arguments += "--no-native_render_suppress_emulated_draws"
+        if ($NativeRenderPassCensusInterval -gt 0) {
+            $arguments += "--bfbc2_native_render_pass_census_interval=$NativeRenderPassCensusInterval"
+        }
+        if ($NativeRenderConstantDumpFrame -gt 0) {
+            $constantDumpFile = Join-Path $logDir "constants-$runId.bin"
+            $arguments += "--bfbc2_native_render_constant_dump_frame=$NativeRenderConstantDumpFrame"
+            $arguments += "--bfbc2_native_render_constant_dump_path=`"$constantDumpFile`""
+        }
     }
     if ($DisableTiledSharedMemory) {
         $arguments += "--no-d3d12_tiled_shared_memory"
@@ -308,6 +328,12 @@ try {
     Write-Host "  GPU:        $GpuBackend, resolve readback $ReadbackResolve"
     if ($NativeRenderMode -ne "off") {
         Write-Host "  Native:     $NativeRenderMode (full emulated stream preserved)"
+        if ($NativeRenderPassCensusInterval -gt 0) {
+            Write-Host "  Census:     every $NativeRenderPassCensusInterval command-processor frames"
+        }
+        if ($NativeRenderConstantDumpFrame -gt 0) {
+            Write-Host "  Constants:  command frame $NativeRenderConstantDumpFrame to $constantDumpFile"
+        }
     }
     Write-Host "  Draw scale: ${ResolutionScale}x requested (check the log for the effective scale)"
     if ($HighDpiAware) {

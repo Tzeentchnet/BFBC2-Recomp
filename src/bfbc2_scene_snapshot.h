@@ -74,7 +74,12 @@ enum class SceneSnapshotState {
 };
 
 struct SceneSnapshot {
+  // Command-processor swap ordinal that published this snapshot.
   uint64_t frame_token = 0;
+  // Guest VdSwap count observed at publication; the guest runs ahead of
+  // the command processor, so this is at least frame_token when both
+  // counters start together.
+  uint64_t guest_frame_token = 0;
   uint64_t content_revision = 0;
   std::chrono::steady_clock::time_point published_at{};
   std::optional<SceneCamera> camera;
@@ -92,7 +97,8 @@ public:
   bool SetStaticInstances(std::vector<StaticSceneInstance> instances);
   void RecordCamera(const SceneCamera &camera);
   bool RecordStaticInstance(const StaticSceneInstance &instance);
-  std::shared_ptr<const SceneSnapshot> Publish(uint64_t frame_token);
+  std::shared_ptr<const SceneSnapshot> Publish(uint64_t frame_token,
+                                                uint64_t guest_frame_token = 0);
   std::shared_ptr<const SceneSnapshot> latest() const;
   void Reset();
 

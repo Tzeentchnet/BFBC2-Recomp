@@ -31,6 +31,7 @@ set(BFBC2_RECOMP_SOURCES
     src/bfbc2_native_content.cpp
     src/bfbc2_native_renderer.cpp
     src/bfbc2_package_manifest.cpp
+    src/bfbc2_pass_census.cpp
     src/bfbc2_scene_snapshot.cpp
     src/bfbc2_static_scene.cpp
     src/bfbc2_xenos_camera.cpp
@@ -73,6 +74,12 @@ add_executable(bfbc2_xenos_camera_test EXCLUDE_FROM_ALL
     src/bfbc2_xenos_camera.cpp
 )
 target_include_directories(bfbc2_xenos_camera_test PRIVATE src)
+
+add_executable(bfbc2_pass_census_test EXCLUDE_FROM_ALL
+    tests/bfbc2_pass_census_test.cpp
+    src/bfbc2_pass_census.cpp
+)
+target_include_directories(bfbc2_pass_census_test PRIVATE src)
 
 add_executable(bfbc2_native_content_test EXCLUDE_FROM_ALL
     tests/bfbc2_native_content_test.cpp

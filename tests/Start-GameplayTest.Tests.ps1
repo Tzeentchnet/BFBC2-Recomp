@@ -352,6 +352,38 @@ Describe "Start-GameplayTest" {
             Should Be $true
     }
 
+    It "passes pass-census and constant-dump options only with native diagnostics" {
+        & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+            -Level SP_02 -GpuBackend d3d12 -NativeRenderMode diagnostic `
+            -NativeRenderPassCensusInterval 300
+
+        ($global:bfbc2LauncherTest.LaunchArguments -contains `
+            "--bfbc2_native_render_pass_census_interval=300") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -match `
+            "^--bfbc2_native_render_constant_dump_frame=").Count | Should Be 0
+
+        & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+            -Level SP_02 -GpuBackend d3d12 -NativeRenderMode diagnostic `
+            -NativeRenderConstantDumpFrame 1500
+        ($global:bfbc2LauncherTest.LaunchArguments -contains `
+            "--bfbc2_native_render_constant_dump_frame=1500") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -match `
+            '^--bfbc2_native_render_constant_dump_path=".*constants-.*\.bin"$').Count |
+            Should Be 1
+
+        $global:bfbc2LauncherTest.LaunchArguments = @()
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -NativeRenderConstantDumpFrame 1500 -ErrorAction Stop } |
+            Should Throw "-NativeRenderConstantDumpFrame requires -NativeRenderMode diagnostic."
+        $global:bfbc2LauncherTest.LaunchArguments.Count | Should Be 0
+
+        $global:bfbc2LauncherTest.LaunchArguments = @()
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -NativeRenderPassCensusInterval 300 -ErrorAction Stop } |
+            Should Throw "-NativeRenderPassCensusInterval requires -NativeRenderMode diagnostic."
+        $global:bfbc2LauncherTest.LaunchArguments.Count | Should Be 0
+    }
+
     It "rejects unsupported native renderer modes before launching" {
         { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
               -NativeRenderMode invalid -ErrorAction Stop } |
