@@ -127,6 +127,123 @@ DatabaseFixture MakeDatabase() {
   return fixture;
 }
 
+std::vector<uint8_t> MakeShaderCode() {
+  // Header, constant-table size field, constant table, info, literals, and
+  // one microcode instruction.
+  constexpr uint32_t kTableField = 28;
+  constexpr uint32_t kTable = kTableField + 4;
+  constexpr uint32_t kTableSize = 0x1C + 2 * 20 + 11 + 16;
+  constexpr uint32_t kInfo = kTable + kTableSize;
+  constexpr uint32_t kData = kInfo + 8;
+  std::vector<uint8_t> bytes;
+  AppendU32(bytes, 0x102A1100);
+  AppendU32(bytes, kData);
+  AppendU32(bytes, 16 + 12);
+  AppendU32(bytes, 0);
+  AppendU32(bytes, kTableField);
+  AppendU32(bytes, 0);
+  AppendU32(bytes, kInfo);
+  AppendU32(bytes, kTableSize);
+  AppendU32(bytes, 0x1C);
+  AppendU32(bytes, 0);
+  AppendU32(bytes, 0xFFFF0300);
+  AppendU32(bytes, 2);
+  AppendU32(bytes, 0x1C);
+  AppendU32(bytes, 0);
+  AppendU32(bytes, 0);
+  const uint32_t names = 0x1C + 2 * 20;
+  AppendU32(bytes, names);
+  AppendU16(bytes, 2);
+  AppendU16(bytes, 0);
+  AppendU16(bytes, 1);
+  AppendU16(bytes, 0);
+  AppendU32(bytes, 0);
+  AppendU32(bytes, 0);
+  AppendU32(bytes, names + 11);
+  AppendU16(bytes, 3);
+  AppendU16(bytes, 3);
+  AppendU16(bytes, 1);
+  AppendU16(bytes, 0);
+  AppendU32(bytes, 0);
+  AppendU32(bytes, 0);
+  AppendString(bytes, "colorScale");
+  AppendString(bytes, "sampler_Texture");
+  AppendU32(bytes, 16);
+  AppendU32(bytes, 12);
+  AppendU32(bytes, 0x3F000000);
+  AppendU32(bytes, 0x3F800000);
+  AppendU32(bytes, 0x40000000);
+  AppendU32(bytes, 0);
+  AppendU32(bytes, 0x11223344);
+  AppendU32(bytes, 0x55667788);
+  AppendU32(bytes, 0x99AABBCC);
+  return bytes;
+}
+
+std::vector<uint8_t> MakeParameterBlock() {
+  constexpr std::string_view path = "Objects/Test/Textures/Test_OcRGB";
+  std::vector<uint8_t> bytes;
+  AppendU32(bytes, 0x20 + 140 + 8);
+  AppendU32(bytes, 0x20);
+  AppendU32(bytes, 0x20);
+  AppendU32(bytes, 0x20 + 140);
+  AppendU32(bytes, 0x20 + 140);
+  AppendU32(bytes, 0x20 + 140);
+  bytes.push_back(8);
+  bytes.push_back(8);
+  AppendU16(bytes, 1);
+  AppendU32(bytes, 0x400);
+  bytes.insert(bytes.end(), {3, 0, 0, 0});
+  AppendString(bytes, path);
+  bytes.insert(bytes.end(), 128 - path.size() - 1, 0);
+  bytes.insert(bytes.end(), 8, 0);
+  bytes.insert(bytes.end(), 8, 0);
+  return bytes;
+}
+
+bool RunShaderCode() {
+  const std::vector<uint8_t> valid = MakeShaderCode();
+  bfbc2::XenonShaderCode code;
+  std::string error;
+  CHECK(bfbc2::ParseXenonShaderCode(valid, code, error));
+  CHECK(code.constants.size() == 2);
+  CHECK(code.constants[0].name == "colorScale");
+  CHECK(code.constants[0].register_set ==
+        bfbc2::XenonShaderRegisterSet::kFloat4);
+  CHECK(code.constants[1].name == "sampler_Texture");
+  CHECK(code.constants[1].register_set ==
+        bfbc2::XenonShaderRegisterSet::kSampler);
+  CHECK(code.constants[1].register_index == 3);
+  CHECK((code.literals == std::vector<float>{0.5f, 1.0f, 2.0f, 0.0f}));
+  CHECK((code.ucode ==
+         std::vector<uint32_t>{0x11223344, 0x55667788, 0x99AABBCC}));
+
+  auto wrong_magic = valid;
+  wrong_magic[0] = 0x11;
+  CHECK(!bfbc2::ParseXenonShaderCode(wrong_magic, code, error));
+  CHECK(error.find("magic") != std::string::npos);
+  auto truncated = valid;
+  truncated.pop_back();
+  CHECK(!bfbc2::ParseXenonShaderCode(truncated, code, error));
+  // The microcode size word follows the literal size in the info section.
+  auto bad_microcode = valid;
+  bad_microcode[valid.size() - 28 - 1] = 13;
+  CHECK(!bfbc2::ParseXenonShaderCode(bad_microcode, code, error));
+  CHECK(error.find("microcode") != std::string::npos);
+
+  const std::vector<uint8_t> block = MakeParameterBlock();
+  std::vector<bfbc2::ShaderDatabaseTexture> textures;
+  CHECK(bfbc2::ParseShaderParameterTextures(block, textures, error));
+  CHECK(textures.size() == 1);
+  CHECK(textures[0].slot == 3);
+  CHECK(textures[0].path == "Objects/Test/Textures/Test_OcRGB");
+  auto overflowing = block;
+  overflowing[0x1B] = 2;
+  CHECK(!bfbc2::ParseShaderParameterTextures(overflowing, textures, error));
+  CHECK(error.find("exceeds") != std::string::npos);
+  return true;
+}
+
 bool Run() {
   const DatabaseFixture fixture = MakeDatabase();
   const std::vector<uint8_t> &valid = fixture.bytes;
@@ -224,6 +341,79 @@ bool RunCorpus(const std::filesystem::path &path) {
   CHECK(std::find(textures.begin(), textures.end(),
                   "Objects/Objects/BarrierSandbag_1/Textures/"
                   "Sandbags_OcRGB") != textures.end());
+
+  // Every container parses, and almost every program texture slot names a
+  // sampler register of the program's pixel shader.
+  size_t vertex_elements = 0;
+  for (const auto *shaders :
+       {&database.vertex_shaders, &database.pixel_shaders}) {
+    for (const bfbc2::ShaderDatabaseShader &shader : *shaders) {
+      bfbc2::XenonShaderCode code;
+      if (!bfbc2::ParseXenonShaderCode(shader.code, code, error)) {
+        std::fprintf(stderr, "%s\n", error.c_str());
+        return false;
+      }
+      CHECK(!code.ucode.empty());
+      vertex_elements += shader.vertex_elements.size();
+    }
+  }
+  for (const bfbc2::ShaderDatabaseShader &shader : database.vertex_shaders) {
+    CHECK(!shader.vertex_elements.empty());
+  }
+  size_t sampled_slots = 0;
+  size_t unsampled_slots = 0;
+  for (const bfbc2::ShaderDatabaseProgram &program : database.programs) {
+    std::vector<bfbc2::ShaderDatabaseTexture> program_textures;
+    if (!bfbc2::ParseShaderParameterTextures(
+            database.parameter_blocks[program.pixel_parameter_block],
+            program_textures, error)) {
+      std::fprintf(stderr, "%s\n", error.c_str());
+      return false;
+    }
+    bfbc2::XenonShaderCode code;
+    CHECK(bfbc2::ParseXenonShaderCode(
+        database.pixel_shaders[program.pixel_shader].code, code, error));
+    for (const bfbc2::ShaderDatabaseTexture &texture : program_textures) {
+      const bool sampled = std::any_of(
+          code.constants.begin(), code.constants.end(),
+          [&](const bfbc2::XenonShaderConstant &constant) {
+            return constant.register_set ==
+                       bfbc2::XenonShaderRegisterSet::kSampler &&
+                   constant.register_index == texture.slot;
+          });
+      ++(sampled ? sampled_slots : unsampled_slots);
+    }
+  }
+  const bfbc2::ShaderDatabaseGroup *group = nullptr;
+  CHECK(bfbc2::FindShaderDatabaseEntryGroup(
+            database,
+            "Objects/Objects/BuildingBlocks/BuildingBlocks_Straight_Mesh/"
+            "Objects/Objects/BuildingBlocks/Shaders/"
+            "BuildingBlocks_Walkway_SnowStones",
+            group) == bfbc2::ShaderDatabaseEntryStatus::kSuccess);
+  bool found_occlusion_slot = false;
+  for (uint16_t program_index : group->programs) {
+    const bfbc2::ShaderDatabaseProgram &program =
+        database.programs[program_index];
+    std::vector<bfbc2::ShaderDatabaseTexture> program_textures;
+    CHECK(bfbc2::ParseShaderParameterTextures(
+        database.parameter_blocks[program.pixel_parameter_block],
+        program_textures, error));
+    for (const bfbc2::ShaderDatabaseTexture &texture : program_textures) {
+      found_occlusion_slot |=
+          texture.slot == 3 &&
+          texture.path ==
+              "Objects/Objects/BuildingBlocks/Textures/BuildingBlocks_OcRGB";
+    }
+  }
+  CHECK(found_occlusion_slot);
+  std::fprintf(stdout,
+               "parsed %zu shader containers and %zu vertex elements; %zu "
+               "program texture slots are sampler registers, %zu are not "
+               "sampled\n",
+               database.vertex_shaders.size() + database.pixel_shaders.size(),
+               vertex_elements, sampled_slots, unsampled_slots);
+  CHECK(sampled_slots > 10 * unsampled_slots);
   std::fprintf(stdout,
                "parsed %zu shader entries, %zu programs, and %zu parameter "
                "blocks\n",
@@ -240,5 +430,5 @@ int main(int argc, char **argv) {
                  "usage: bfbc2_shader_database_test [Single.res]\n");
     return 2;
   }
-  return Run() && (argc == 1 || RunCorpus(argv[1])) ? 0 : 1;
+  return Run() && RunShaderCode() && (argc == 1 || RunCorpus(argv[1])) ? 0 : 1;
 }

@@ -506,13 +506,46 @@ Mesh material resolution:
 
 BFBC2 prop materials are layered. An `OcRGB` texture holds occlusion and
 layer weights rather than color (`BuildingBlocks_OcRGB` averages
-(155, 0, 53)). It blends several tiled `Dt_` color layers, often with a
+(155, 0, 53); the decoded BuildingBlocks shaders read only its red channel). It blends several tiled `Dt_` color layers, often with a
 `_TRASH/Snow/Snow_Trash_01_C` overlay gated by `Snow_TrashMask_01`. `Dt_`
 textures are real color; `Dt_RazorWire` is the razor wire's only texture.
-Each texture record in a shader parameter block is 140 bytes, starting at
-offset 32: a 4-byte slot index and a 128-byte NUL-padded path. No sampler or
-parameter names are stored, so the slot-to-layer mapping is in the pixel
-shader.
+Shader-database layouts below were validated on every record of the SP_02
+database (`bfbc2_shader_database_test <Single.res>` checks them):
+
+- **Parameter-block texture table.** The table offset is the `u32` at
+  `0x04` (always `0x20`) and the texture count the `u16` at `0x1A`. Each
+  record is 140 bytes: a slot byte (the next byte is sometimes 1), 3 bytes,
+  a 128-byte NUL-padded path, and 8 zero bytes. The table ends at the `u32`
+  at `0x0C`. Only a program's pixel parameter block has textures. All 1,864
+  blocks parse this way.
+- **Slot = sampler register = fetch constant.** Of 12,739 program texture
+  records, 12,650 name a sampler register of the program's pixel shader
+  constant table, and the microcode fetches that register as the texture
+  fetch constant of the same index (checked by disassembly for the
+  BuildingBlocks, Boulder, and razor-wire shaders). The other 89 are
+  textures that a reduced program variant does not sample. Sampler 0 is
+  `outdoorLightShadowmapTexture` in lit shaders.
+- **Shader code** is an Xbox 360 shader container: magic `0x102A1100`
+  (pixel) or `0x102A1101` (vertex), then header words 1 (data offset),
+  2 (data size, to end of code), 4 (offset of the constant-table size word;
+  the D3DX constant table follows it), and 6 (shader info). The info starts
+  with the literal-block size and microcode size; the data section is the
+  literal block followed by the big-endian microcode. In pixel shaders the
+  literals are the compiler's float constants, ending at `c251`. All 2,767
+  shaders parse this way.
+- **Vertex declaration tail.** The element count includes the terminating
+  element (stream `0xFF`). Elements are D3DVERTEXELEMENT9 records (`u16`
+  stream, `u16` offset, `u32` type, method, usage, usage index, pad). Every
+  SP_02 element is `TEXCOORD` with a distinct usage index. The vertex
+  shader's info block lists its inputs (count at `+0x1C`, words from
+  `+0x28`: vfetch slot in bits 0-11, usage in 12-15, usage index in 16-19).
+  BuildingBlocks vertices are 32 bytes: position (`FLOAT16_4`, index 0),
+  normal and tangent (`0x2A2190`, indices 1-2), and four `FLOAT16_2` sets at
+  offsets 16-28 (indices 3-6). The tiling UV is index 6 (offset 28, the set
+  the rigid decoder reads); the `OcRGB` occlusion UV is index 4 (offset 20).
+
+The decoded BFBC2 prop materials are in the native rendering plan's
+[layered material decode](./Implementation/NativeRenderingPlan.md#layered-material-decode).
 
 Across the 45 unique subset definitions currently reached in SP_02, 23 have a
 selected color texture (15 of them layered), 15 are `_ZOnly` depth

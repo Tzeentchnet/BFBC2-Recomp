@@ -18,7 +18,9 @@ and 7 and part of finding 3. Updated again after the draw-coverage oracle
 ([results](#draw-coverage-results)), which measures finding 5, and after
 the strict static mode ([results](#strict-static-mode-results)), which
 addresses option 4, and after the material gate
-([results](#material-gate-results)), which addresses option 8.
+([results](#material-gate-results)), which addresses option 8. The
+[layered material decode](#layered-material-decode) maps texture slots and
+two BuildingBlocks material shaders offline.
 
 The format, DBX, MeshData, texture, and content-store layers are bounded and
 covered by focused tests. The largest gaps are in frame capture and frame
@@ -475,7 +477,78 @@ No strict SP_02 frame can be native until layered materials are rendered.
 The shader database's parameter blocks list only a slot index and path per
 texture, with no sampler or parameter names, so the layer and channel
 mapping must come from the Xenon pixel shader or the guest's per-draw
-texture-fetch constants.
+texture-fetch constants. The next section decodes it from the pixel shader.
+
+### Layered material decode
+
+Done offline on 2026-11-02, without SDK patches.
+[`ParseXenonShaderCode`](../../src/bfbc2_shader_database.cpp) splits a
+shader into its constant table, literal constants, and microcode, and
+`ParseShaderParameterTextures` reads a parameter block's texture table by
+slot (layouts in [FileFormats](../FileFormats.md#materials-and-shaders)).
+[`shader_database_survey.py`](../../scripts/research/shader_database_survey.py)
+prints them per entry, and
+[`xenos_disasm.cpp`](../../scripts/research/xenos_disasm.cpp) disassembles
+the microcode with the SDK's `Shader::AnalyzeUcode`.
+
+**Slot mapping.** A program's texture slot is its pixel shader's sampler
+register, which the microcode fetches as the texture fetch constant of the
+same index. This holds for 12,650 of 12,739 SP_02 program texture records;
+the rest are not sampled by that variant. The guest's per-draw fetch
+constants are not needed for this.
+
+**Interpolators.** Vertex shader 639 (BuildingBlocks) writes `o3` = world
+position (`c4-c6`, the world matrix), `o4` = normalized world normal, `o5` =
+the occlusion UV set, and `o0-o2` = three shadow-cascade coordinates. Its
+inputs are vertex `TEXCOORD` indices 0 (position), 1 (normal), and 4. Vertex
+shader 151 also reads index 6 and writes `o5` = (index 6, index 4). Index 6
+is the 32-byte vertex's offset-28 UV (what the rigid decoder reads as UV);
+index 4 is offset 20.
+
+**Each entry has a depth-only program and two lit programs.** The lit
+programs differ only in lighting (the second adds `pointLightPos0`,
+`pointLightColor0`, and `pointLightRadius0`); the albedo math is identical.
+The shared output is `albedo * occlusion * colorScale * lighting`, where
+lighting is hemisphere ambient plus a shadowed key light. Shadows and
+lighting are out of scope, so a native model renders `albedo * occlusion`.
+
+`BuildingBlocks_Walkway_SnowStones` (pixel shaders 492 and 739; textures
+slot 1 `Dt_Stonewall_006`, 2 `SP04_SnowRough3_C`, 3 `BuildingBlocks_OcRGB`),
+with `p` the world position and `n` the world normal:
+
+```text
+stone = lerp(tex1(p.zy * (0.15, -0.15)), tex1(p.xy * (-0.3, -0.15)), |n.z|)
+a     = tex2(p.xz * 0.09)
+b     = tex2(p.xz * 0.4)
+snow  = b + 0.447 * (2 * a * b - b)
+albedo    = lerp(stone, 1.5 * snow, n.y)       (n.y is not clamped)
+occlusion = tex3(uv4).r * 0.5 + 0.5
+```
+
+`BuildingBlocks_Stones_SnowStones` (pixel shaders 68 and 1004; slot 1
+`Dt_Stonewall_002`, 2 `Snow_Trash_01_C`, 3 `BuildingBlocks_OcRGB`, 4
+`Msk_Generic`), with `uv6` the tiling UV:
+
+```text
+weight    = tex3(uv4).r * tex4(uv6 * 0.19).r
+albedo    = lerp(1 - tex1(uv6), 1.2 * tex2(uv6 * 2), weight)
+occlusion = tex3(uv4).r * 0.5 + 0.5
+```
+
+The `1 - tex1` is in the microcode (`add r1, -r1, c251.y` covers the stone
+color fetched into `r1.yzw`); it has not been compared with a guest frame.
+`BuildingBlocks_Main_SnowStones` (pixel shaders 63 and 751) samples only
+`Dt_Stonewall_006` and its normal map, so it is single-layer. Only red of
+`OcRGB` is read by these shaders.
+
+**Scale of the remaining work.** The 13 placed SP_02 meshes use about 20
+distinct lit pixel shaders. Several are larger graphs: the razor-wire base
+(pixel shader 361) samples five material textures plus the reflection cube
+map, and the sandbags (347, 1192, 1264, 1597) five. Hand-decoding each
+family into a native model is reliable but grows with every new prop.
+Translating the guest's own pixel shader with the SDK's shader translator
+would scale, but it is "general Xenos shader translation", which this plan
+lists as out of scope. That is a decision for the plan owner.
 
 ### SDK reproducibility
 

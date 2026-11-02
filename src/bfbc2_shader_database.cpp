@@ -3,6 +3,7 @@
 #include "bfbc2_shader_database.h"
 
 #include <algorithm>
+#include <bit>
 #include <limits>
 #include <unordered_set>
 
@@ -15,6 +16,30 @@ constexpr size_t kProgramReferenceOffset = 0x20;
 constexpr size_t kProgramKeySize = 0x58;
 constexpr size_t kVertexLayoutSize = 0x59;
 constexpr size_t kTextureFieldSize = 0x80;
+constexpr size_t kVertexElementSize = 12;
+constexpr uint16_t kVertexElementEndStream = 0xFF;
+// Parameter-block texture table: offset at 0x04, count at 0x1A, and one
+// record per texture of a slot word, the path field, and 8 reserved bytes.
+constexpr size_t kParameterTextureOffsetField = 0x04;
+constexpr size_t kParameterTextureCountField = 0x1A;
+constexpr size_t kParameterTextureRecordSize = 4 + kTextureFieldSize + 8;
+// Xbox 360 shader container header words.
+constexpr uint32_t kShaderContainerMagicMask = 0xFFFFFF00;
+constexpr uint32_t kShaderContainerMagic = 0x102A1100;
+constexpr size_t kShaderContainerHeaderSize = 7 * 4;
+constexpr uint32_t kConstantTableHeaderSize = 0x1C;
+constexpr size_t kConstantInfoSize = 20;
+
+uint16_t LoadU16(std::span<const uint8_t> bytes, size_t offset) {
+  return static_cast<uint16_t>((uint16_t(bytes[offset]) << 8) |
+                               uint16_t(bytes[offset + 1]));
+}
+
+uint32_t LoadU32(std::span<const uint8_t> bytes, size_t offset) {
+  return (uint32_t(bytes[offset]) << 24) |
+         (uint32_t(bytes[offset + 1]) << 16) |
+         (uint32_t(bytes[offset + 2]) << 8) | uint32_t(bytes[offset + 3]);
+}
 
 class Reader {
 public:
@@ -136,13 +161,15 @@ bool ReadShader(Reader &reader, bool vertex,
     error = "shader code exceeds the configured byte limit";
     return false;
   }
-  if (!reader.Skip(code_size) || !reader.U32(shader.parameter_block) ||
+  std::span<const uint8_t> code;
+  if (!reader.Bytes(code_size, code) || !reader.U32(shader.parameter_block) ||
       !reader.U32(shader.binding) ||
       !reader.U32(shader.register_table)) {
     error = "shader record is truncated at offset " +
             std::to_string(reader.cursor());
     return false;
   }
+  shader.code.assign(code.begin(), code.end());
   if (!vertex) {
     return true;
   }
@@ -157,10 +184,26 @@ bool ReadShader(Reader &reader, bool vertex,
     return false;
   }
   size_t tail_size = 0;
-  if (!ProductFits(element_count, 12, 16, tail_size) ||
-      !reader.Skip(tail_size)) {
+  std::span<const uint8_t> tail;
+  if (!ProductFits(element_count, kVertexElementSize, 16, tail_size) ||
+      !reader.Bytes(tail_size, tail)) {
     error = "Xbox vertex shader declaration tail is truncated";
     return false;
+  }
+  shader.vertex_elements.reserve(element_count);
+  for (uint32_t index = 0; index < element_count; ++index) {
+    const size_t offset = index * kVertexElementSize;
+    XenonVertexElement element;
+    element.stream = LoadU16(tail, offset);
+    if (element.stream == kVertexElementEndStream) {
+      break;
+    }
+    element.offset = LoadU16(tail, offset + 2);
+    element.type = LoadU32(tail, offset + 4);
+    element.method = tail[offset + 8];
+    element.usage = tail[offset + 9];
+    element.usage_index = tail[offset + 10];
+    shader.vertex_elements.push_back(element);
   }
   return true;
 }
@@ -550,28 +593,11 @@ ShaderDatabaseEntryStatus FindShaderDatabaseEntryTexturePaths(
     const XenonShaderDatabase &database, std::string_view entry_name,
     std::vector<std::string> &texture_paths) {
   texture_paths.clear();
-  const std::string folded_name = FoldPath(entry_name);
-  const ShaderDatabaseEntry *entry = nullptr;
-  for (const ShaderDatabaseEntry &candidate : database.entries) {
-    if (FoldPath(candidate.name) != folded_name) {
-      continue;
-    }
-    if (entry) {
-      return ShaderDatabaseEntryStatus::kAmbiguous;
-    }
-    entry = &candidate;
-  }
-  if (!entry) {
-    return ShaderDatabaseEntryStatus::kNotFound;
-  }
-
-  const auto group =
-      std::find_if(database.groups.begin(), database.groups.end(),
-                   [&](const ShaderDatabaseGroup &candidate) {
-                     return candidate.guid == entry->group;
-                   });
-  if (group == database.groups.end()) {
-    return ShaderDatabaseEntryStatus::kNotFound;
+  const ShaderDatabaseGroup *group = nullptr;
+  const ShaderDatabaseEntryStatus status =
+      FindShaderDatabaseEntryGroup(database, entry_name, group);
+  if (status != ShaderDatabaseEntryStatus::kSuccess) {
+    return status;
   }
 
   std::unordered_set<std::string> seen;
@@ -593,6 +619,161 @@ ShaderDatabaseEntryStatus FindShaderDatabaseEntryTexturePaths(
     }
   }
   return ShaderDatabaseEntryStatus::kSuccess;
+}
+
+ShaderDatabaseEntryStatus
+FindShaderDatabaseEntryGroup(const XenonShaderDatabase &database,
+                             std::string_view entry_name,
+                             const ShaderDatabaseGroup *&group) {
+  group = nullptr;
+  const std::string folded_name = FoldPath(entry_name);
+  const ShaderDatabaseEntry *entry = nullptr;
+  for (const ShaderDatabaseEntry &candidate : database.entries) {
+    if (FoldPath(candidate.name) != folded_name) {
+      continue;
+    }
+    if (entry) {
+      return ShaderDatabaseEntryStatus::kAmbiguous;
+    }
+    entry = &candidate;
+  }
+  if (!entry) {
+    return ShaderDatabaseEntryStatus::kNotFound;
+  }
+  const auto found =
+      std::find_if(database.groups.begin(), database.groups.end(),
+                   [&](const ShaderDatabaseGroup &candidate) {
+                     return candidate.guid == entry->group;
+                   });
+  if (found == database.groups.end()) {
+    return ShaderDatabaseEntryStatus::kNotFound;
+  }
+  group = &*found;
+  return ShaderDatabaseEntryStatus::kSuccess;
+}
+
+bool ParseShaderParameterTextures(std::span<const uint8_t> block,
+                                  std::vector<ShaderDatabaseTexture> &textures,
+                                  std::string &error) {
+  textures.clear();
+  error.clear();
+  if (block.size() < kParameterTextureCountField + 2 ||
+      LoadU32(block, 0) != block.size()) {
+    error = "parameter block header is truncated or has a wrong size";
+    return false;
+  }
+  const size_t offset = LoadU32(block, kParameterTextureOffsetField);
+  const size_t count = LoadU16(block, kParameterTextureCountField);
+  if (offset > block.size() ||
+      count > (block.size() - offset) / kParameterTextureRecordSize) {
+    error = "parameter block texture table exceeds the block";
+    return false;
+  }
+  textures.reserve(count);
+  for (size_t index = 0; index < count; ++index) {
+    const size_t record = offset + index * kParameterTextureRecordSize;
+    const std::span<const uint8_t> field =
+        block.subspan(record + 4, kTextureFieldSize);
+    const auto terminator = std::find(field.begin(), field.end(), 0);
+    if (terminator == field.begin() || terminator == field.end()) {
+      error = "parameter block texture " + std::to_string(index) +
+              " has an empty or unterminated path";
+      return false;
+    }
+    ShaderDatabaseTexture texture;
+    // The slot is the record's first byte; the second is sometimes 1.
+    texture.slot = block[record];
+    texture.path.assign(reinterpret_cast<const char *>(field.data()),
+                        static_cast<size_t>(terminator - field.begin()));
+    std::replace(texture.path.begin(), texture.path.end(), '\\', '/');
+    textures.push_back(std::move(texture));
+  }
+  return true;
+}
+
+bool ParseXenonShaderCode(std::span<const uint8_t> code,
+                          XenonShaderCode &result, std::string &error) {
+  result = {};
+  error.clear();
+  if (code.size() < kShaderContainerHeaderSize) {
+    error = "shader container header is truncated";
+    return false;
+  }
+  result.magic = LoadU32(code, 0);
+  if ((result.magic & kShaderContainerMagicMask) != kShaderContainerMagic) {
+    error = "shader container has an unknown magic";
+    return false;
+  }
+  // Header words: 1 data offset, 2 data size, 4 constant table size field,
+  // 6 shader info; the info starts with the literal and microcode sizes.
+  const size_t data_offset = LoadU32(code, 4);
+  const size_t data_size = LoadU32(code, 8);
+  const size_t table_field = LoadU32(code, 16);
+  const size_t info_offset = LoadU32(code, 24);
+  if (data_offset > code.size() || data_size != code.size() - data_offset ||
+      info_offset > data_offset || data_offset - info_offset < 8 ||
+      table_field > info_offset || info_offset - table_field < 4) {
+    error = "shader container section offsets are inconsistent";
+    return false;
+  }
+  const size_t literal_size = LoadU32(code, info_offset);
+  const size_t ucode_size = LoadU32(code, info_offset + 4);
+  if (literal_size % 16 != 0 || ucode_size % 12 != 0 ||
+      literal_size > data_size || ucode_size != data_size - literal_size) {
+    error = "shader container literal or microcode size is inconsistent";
+    return false;
+  }
+
+  const size_t table_size = LoadU32(code, table_field);
+  const size_t table = table_field + 4;
+  if (table_size > info_offset - table ||
+      table_size < kConstantTableHeaderSize ||
+      LoadU32(code, table) != kConstantTableHeaderSize) {
+    error = "shader constant table header is invalid";
+    return false;
+  }
+  const std::span<const uint8_t> constants = code.subspan(table, table_size);
+  const size_t constant_count = LoadU32(constants, 12);
+  const size_t info = LoadU32(constants, 16);
+  if (info > table_size ||
+      constant_count > (table_size - info) / kConstantInfoSize) {
+    error = "shader constant table exceeds its section";
+    return false;
+  }
+  result.constants.reserve(constant_count);
+  for (size_t index = 0; index < constant_count; ++index) {
+    const size_t record = info + index * kConstantInfoSize;
+    const size_t name = LoadU32(constants, record);
+    const uint16_t register_set = LoadU16(constants, record + 4);
+    if (name >= table_size ||
+        register_set > static_cast<uint16_t>(XenonShaderRegisterSet::kSampler)) {
+      error = "shader constant " + std::to_string(index) + " is invalid";
+      return false;
+    }
+    const auto name_begin = constants.begin() + name;
+    const auto name_end = std::find(name_begin, constants.end(), 0);
+    if (name_end == constants.end()) {
+      error = "shader constant name is unterminated";
+      return false;
+    }
+    XenonShaderConstant constant;
+    constant.name.assign(name_begin, name_end);
+    constant.register_set = static_cast<XenonShaderRegisterSet>(register_set);
+    constant.register_index = LoadU16(constants, record + 6);
+    constant.register_count = LoadU16(constants, record + 8);
+    result.constants.push_back(std::move(constant));
+  }
+
+  result.literals.reserve(literal_size / 4);
+  for (size_t offset = 0; offset < literal_size; offset += 4) {
+    result.literals.push_back(
+        std::bit_cast<float>(LoadU32(code, data_offset + offset)));
+  }
+  result.ucode.reserve(ucode_size / 4);
+  for (size_t offset = 0; offset < ucode_size; offset += 4) {
+    result.ucode.push_back(LoadU32(code, data_offset + literal_size + offset));
+  }
+  return true;
 }
 
 } // namespace bfbc2

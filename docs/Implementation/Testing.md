@@ -354,8 +354,13 @@ scanned and lists each placed subset whose index data another mesh shares.
 SP_02 lists 10 subsets with 6 distinct signatures.
 
 `bfbc2_shader_database_test.exe [Single.res]` optionally validates a
-user-extracted real shader database after its synthetic malformed-input and
-cross-reference tests. `bfbc2_static_scene_test.exe
+user-extracted real shader database after its synthetic malformed-input,
+cross-reference, shader-container, and parameter-texture tests. Extract it
+with `bfbc2_fbrb_test.exe <overlay.fbrb> --extract-entry
+Levels/SP_02/shaders/Single.res <output>`. On SP_02 it parses all 2,767
+shader containers and 6,628 vertex elements and reports `12650 program
+texture slots are sampler registers, 89 are not sampled`.
+`bfbc2_static_scene_test.exe
 <merged-level-00.fbrb>` validates the effective SP_02 cache overlay printed by
 the launcher and emits the per-subset material census. An optional second
 argument writes every loaded instance's mesh path and 16 transform values to

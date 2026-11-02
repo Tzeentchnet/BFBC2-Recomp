@@ -32,10 +32,26 @@ struct ShaderDatabaseLimits {
   size_t maximum_group_program_indices = 4 * 1024 * 1024;
 };
 
+// One D3DVERTEXELEMENT9 of a vertex shader's declaration. BFBC2 tags every
+// element TEXCOORD with a distinct usage index; the vertex shader's input
+// table names the indices it reads.
+struct XenonVertexElement {
+  uint16_t stream = 0;
+  uint16_t offset = 0;
+  uint32_t type = 0;
+  uint8_t method = 0;
+  uint8_t usage = 0;
+  uint8_t usage_index = 0;
+};
+
 struct ShaderDatabaseShader {
   uint32_t parameter_block = 0;
   uint32_t binding = 0;
   uint32_t register_table = 0;
+  // The Xbox 360 shader container; see ParseXenonShaderCode.
+  std::vector<uint8_t> code;
+  // Vertex shaders only, without the terminating element.
+  std::vector<XenonVertexElement> vertex_elements;
 };
 
 struct ShaderDatabaseProgram {
@@ -71,6 +87,40 @@ enum class ShaderDatabaseEntryStatus {
   kAmbiguous,
 };
 
+enum class XenonShaderRegisterSet : uint16_t {
+  kBool = 0,
+  kInt4 = 1,
+  kFloat4 = 2,
+  kSampler = 3,
+};
+
+// A D3DXSHADER_CONSTANTINFO record of the container's constant table.
+// Sampler registers equal the texture fetch constants of the microcode.
+struct XenonShaderConstant {
+  std::string name;
+  XenonShaderRegisterSet register_set = XenonShaderRegisterSet::kFloat4;
+  uint16_t register_index = 0;
+  uint16_t register_count = 0;
+};
+
+// An Xbox 360 shader container (magic 0x102A11xx) split into its parts.
+struct XenonShaderCode {
+  uint32_t magic = 0;
+  std::vector<XenonShaderConstant> constants;
+  // The literal block before the microcode. In pixel shaders it holds the
+  // compiler's literal float constants, four per register.
+  std::vector<float> literals;
+  // Xenos microcode as host-order dwords, three per instruction.
+  std::vector<uint32_t> ucode;
+};
+
+// A texture record of a program's pixel parameter block. The slot is the
+// pixel shader's sampler register.
+struct ShaderDatabaseTexture {
+  uint32_t slot = 0;
+  std::string path;
+};
+
 bool ParseXenonShaderDatabase(
     std::span<const uint8_t> input, XenonShaderDatabase &database,
     std::string &error,
@@ -79,5 +129,18 @@ bool ParseXenonShaderDatabase(
 ShaderDatabaseEntryStatus FindShaderDatabaseEntryTexturePaths(
     const XenonShaderDatabase &database, std::string_view entry_name,
     std::vector<std::string> &texture_paths);
+
+// Finds the program group of an entry, compared case-insensitively.
+ShaderDatabaseEntryStatus
+FindShaderDatabaseEntryGroup(const XenonShaderDatabase &database,
+                             std::string_view entry_name,
+                             const ShaderDatabaseGroup *&group);
+
+bool ParseShaderParameterTextures(std::span<const uint8_t> block,
+                                  std::vector<ShaderDatabaseTexture> &textures,
+                                  std::string &error);
+
+bool ParseXenonShaderCode(std::span<const uint8_t> code,
+                          XenonShaderCode &result, std::string &error);
 
 } // namespace bfbc2
