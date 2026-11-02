@@ -10,6 +10,7 @@ Related documents:
 
 - [Architecture](./Architecture.md)
 - [File formats](./FileFormats.md)
+- [Native rendering vertical-slice plan](./Implementation/NativeRenderingPlan.md)
 - [Known issues and investigations](./Implementation/KnownIssues.md)
 - [Graphics settings and resolution scaling](./Implementation/GraphicsSettings.md)
 - [Local PC texture overrides](./Implementation/TextureOverrides.md)
@@ -344,8 +345,10 @@ Project-owned startup now:
 5. Yield with `false` whenever the current state is unsupported.
 
 Registration is default-off and revision checked. Callback unregistration
-happens while `user_data` is still valid, followed by a wait for callbacks
-that acquired it before removal.
+happens while `user_data` is still valid. The SDK does not wait for callbacks
+that loaded the renderer before removal. BFBC2 serializes those callbacks only
+partially, through its render mutex; see finding 7 in the
+[renderer audit](./Implementation/NativeRenderingPlan.md#findings).
 
 Do not store frame-scoped `nrhi::Cmd` pointers or presenter-owned texture
 pointers beyond their documented lifetime.

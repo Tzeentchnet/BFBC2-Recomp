@@ -1,0 +1,656 @@
+# BFBC2 Native Rendering Vertical-Slice Plan
+
+Last updated: 2026-11-02
+
+> This is the approved implementation plan captured before the native
+> rendering work began. Sections after
+> [Implementation status and audit](#implementation-status-and-audit)
+> intentionally retain their original future tense and proposed file layout.
+> See [Rendering](../Rendering.md) for validated coverage and smoke-run
+> results.
+
+## Implementation status and audit
+
+Audited: 2026-11-02, against commits `3b2aa8d` (renderer) and `f08cdd3`
+(documentation).
+
+The format, DBX, MeshData, texture, and content-store layers are bounded and
+covered by focused tests. The largest gaps are in frame capture and frame
+classification. Those layers diverged from this plan, and that divergence is
+the source of most of the risks below.
+
+### Todo status
+
+| # | Todo | Status | Notes |
+| --- | --- | --- | --- |
+| 1 | Contracts and capture criteria | Partial | `Game.xex` SHA-256 check exists. Modes are `off` and `diagnostic` only. There is no frame classifier or per-frame fallback-reason taxonomy; the material fallback taxonomy exists. |
+| 2 | External provenance | Partial | Code derives from `mathewsbinny/bfbc2-tool-suite` (MIT, recorded in `THIRD_PARTY_NOTICES.txt`), which this plan did not anticipate. The upstream origin of its Xenon untile algorithm is unverified. |
+| 3 | Emulated SP_02 baseline | Partial | A structured draw observer and a `VdSwap` boundary exist. No per-pass baseline identifies which pass supplies the camera. |
+| 4 | Diagnostic launch mode | Done | `Start-NativeRenderingTest.ps1`, with launcher tests for explicit opt-in and invalid modes. |
+| 5 | Lifecycle shell | Done (D3D12) | Registration, unregistration with callback drain, and output transitions. The diagnostic pattern replaces, rather than overlays, the output. |
+| 6 | Frame capture and publication | Deviated | Camera comes from Xenos constants `c188-c195`; static instances come from level DBX data rather than Frostbite hooks. See findings 2-5. |
+| 7 | Runtime format core | Done | FbRB, DBX, and gzip layers in flat `src/bfbc2_*` files rather than `src/formats/`. |
+| 8 | Static asset subset | Partial | Rigid MeshData and BC1/BC2/BC3 textures. BC5 and some mesh declarations are reported as unsupported. |
+| 9 | Fence-gated content store | Mostly done | Bounded workers, versioned derived cache, and decoded/archive eviction. GPU resources are never evicted. See finding 6. |
+| 10 | D3D12 static slice | Partial | 285 instances render, but omitted placements and substitute materials do not reject the frame. |
+| 11 | Fallback, diagnostics, A/B | Not started | Only first-occurrence logs; no counters, live toggle, or paired captures. |
+| 12 | Vulkan parity | Not started | HLSL is embedded as strings; no SPIR-V generation. |
+| 13 | Validation and documentation | Partial | Format and store unit tests exist. Renderer tests cover only mode parsing; nothing tests frame capture or camera selection. |
+| 14 | Measurement and optimization | Not started | Correctly deferred. |
+
+[Rendering](../Rendering.md#implementation-phases) uses a separate Phase 0-8
+roadmap. Phases 0-3 correspond to todos 3-10 above; later phases extend
+beyond this vertical slice.
+
+### Deviations from the confirmed decisions
+
+- **Scene source.** Static instances are parsed once at startup from every
+  `StaticModelGroupEntity_*` group in the selected `level-00.fbrb` overlay
+  ([static scene](../../src/bfbc2_static_scene.cpp)). This was a reasonable
+  bring-up shortcut, but it carries no runtime level identity, visibility,
+  LOD, or destruction state.
+- **Camera source.** The camera is decoded from shader constants observed per
+  draw, not from a Frostbite view hook.
+- **Modes.** The planned `sp02_static` mode, which yields unless the frame is
+  complete, does not exist. `diagnostic` returns `true` on every D3D12 frame.
+- **Fallback policy.** The vertical slice substitutes a diagnostic color for
+  unclassified materials (233 of 492 color draws in the smoke run) and does not
+  reject frames with unresolved placements. The runtime gate below requires
+  zero silent omissions or substitutions. Record this as an explicit
+  diagnostic relaxation, or enforce it in a strict mode.
+- **Repository layout and shaders.** Flat `src/` files, inline HLSL, no
+  `game_functions.toml` capture targets, and no shader-generation tooling.
+- **SDK changes.** The observer APIs were first committed directly into the SDK
+  submodule as an unpublished commit (`f0facd0`). This has been corrected; see
+  [SDK reproducibility](#sdk-reproducibility).
+
+### Findings
+
+1. **Frame boundary and camera are not coherent.** `NotifyGuestFrameBoundary`
+   runs on the guest thread in `VdSwap`. The draw observer runs on the
+   command-processor thread, which lags the guest. The camera recorded at
+   token N is whatever the command processor last decoded, possibly mid-frame
+   N-1. The presenter later reads `latest()`, which may not correspond to the
+   frame it replaces. This undermines every A/B gate that ties captures to one
+   scene token.
+2. **The camera may come from any pass.**
+   [`FrameCapture::OnGuestDraw`](../../src/bfbc2_frame_capture.cpp) keeps the
+   last `c188-c195` value that decodes as an orthonormal camera with a
+   full-rank view-projection. Shadow cascades, reflections, and the
+   first-person weapon pass (different field of view and near plane) can all
+   pass that test. `surface_pitch` is available but unused.
+3. **No frame is ever classified as unsupported.** `cached_camera_` is never
+   cleared, so after the first camera every snapshot is `kComplete`, including
+   menus, pause, loading, and cutscenes. The static list is published every
+   frame from startup data.
+4. **The diagnostic marker replaces the output.** Before a scene is ready,
+   the renderer draws an opaque full-screen triangle and returns `true`, so
+   emulated output is not visible underneath it.
+5. **Omissions are only counted.** Unresolved placements and unsupported meshes
+   are counted at startup, but a frame missing them still returns `true`.
+6. **Transient failures become terminal.** `kQueueFull` and `kStopped` in
+   `CommitStaticMeshes` and the per-frame mesh census set
+   `static_render_failed` permanently. The plan treats queue pressure as
+   retryable. It is latent today (25 assets, 256-entry queue).
+7. **Unregistration does not drain in-flight callbacks.**
+   `SetNativeGuestOutputRenderer(nullptr, ...)` only swaps two atomics; it does
+   not wait for a presenter callback that already loaded the renderer
+   pointer. `NativeRenderSystem::Shutdown` relies on `render_mutex`, but it
+   writes `mode_ = kOff` after releasing that mutex. A late callback that takes
+   the mutex inside that window sees `kDiagnostic` with a null device. It then
+   recreates GPU resources that are never released, and it can run after the
+   system is destroyed. This has not been reproduced. Set the mode inside
+   the lock, and add a draining unregistration to the SDK; see
+   [Upstream notes](../UpstreamNotes.md#native-render-frame-and-draw-observers).
+
+Smaller items:
+
+- Vertex and index buffers use the upload heap, so the GPU reads them over the
+  bus.
+- Instance-to-mesh and subset-to-material lookups are linear string
+  comparisons on every frame. They can be resolved to indices once because the
+  instance list is fixed.
+- The device-mismatch error logs on every frame.
+- `kCacheVersion` must be bumped manually on any decoder change, or stale
+  decodes are served from the derived cache.
+- `LoadStaticScene` reads the full level payload synchronously at startup, and
+  the content store reads it again.
+- Back-face culling is disabled and textures use `_UNORM` formats. Winding and
+  color space have not been checked against emulated output.
+
+### Investigation options
+
+In recommended order:
+
+1. **SDK reproducibility.** Done; see below.
+2. **Camera-pass census and coherent boundary.** Over one command-processor
+   frame, log each distinct (`c188` hash, `surface_pitch`, `index_count`)
+   group to identify which passes write those constants and in what order.
+   Then latch the camera only from the main-scene render target. Add a
+   command-processor-side swap observer that is ordered with draws, use it as
+   the camera and presentation boundary, and keep `VdSwap` as the guest-state
+   token. Do this before other visual work; every comparison depends on it.
+3. **Overlay mode.** Blend native depth edges or a 50% tint over emulated
+   output instead of replacing it. Camera, axis, transform, and winding errors
+   become visible immediately without readback.
+4. **Minimal classifier and strict mode.** Add a strict `static` mode beside
+   `diagnostic` that returns `false` when the camera was not latched this
+   frame, the main-scene pass is absent, the level identity does not match, or
+   coverage (option 5) is below 100%. Level identity could come from a VFS-open
+   observation of `levels/*/level-00.fbrb`.
+5. **Draw-stream coverage oracle.** Extend `GuestDrawObservation` with
+   vertex-fetch and index-buffer addresses, then match guest draws to native
+   subsets to report required versus drawn instances per frame. This makes
+   the 100%-instance gate measurable without Frostbite hooks.
+6. **Frostbite hooks.** Trace the guest code that writes the camera constants
+   back to view setup, and trace static-model-group creation and visibility.
+   Only these make todo 6 achievable as planned, including destruction state.
+7. **Vulkan preparation.** Move shaders to `.hlsl` files and add SPIR-V
+   generation with source, entry, and macro hash checks (todo 12).
+8. **Material coverage.** Break down the 7 fallback definitions and 233
+   fallback draws by `StaticMaterialFallbackReason` to find the dominant
+   resolver gap.
+
+Options 6-8 can proceed in parallel after option 4.
+
+### SDK reproducibility
+
+The renderer originally required SDK commit `f0facd0`. That commit was not on
+any remote branch, and its observer changes were not stored in `patches/`, so
+a fresh clone could not initialize the submodule. Its nested `imgui` and
+`sdl3` gitlinks also pointed at local-only commits containing the existing
+ImGui and SDL patches.
+
+Correction made on 2026-11-02:
+
+- Rebuilt the patch sequence from `7eb0faf` and confirmed that the result
+  matches the `f0facd0` tree for every SDK file. The nested gitlinks
+  intentionally remain at the `7eb0faf` values that the initializer expects.
+- Added
+  [rexglue-native-render-observers.patch](../../patches/rexglue-native-render-observers.patch).
+  It adds the guest frame-boundary and draw observers, their D3D12/Vulkan and
+  `VdSwap` call sites, and `nrhi::kTexturePlacementAlignment`.
+- Regenerated
+  [rexglue-vfs-full-path-symbolic-link.patch](../../patches/rexglue-vfs-full-path-symbolic-link.patch)
+  to apply after the longest-match patch. It previously failed on a clean base
+  because it was cut from a cumulative tree.
+- Folded the `.hpd` read-position log into
+  [rexglue-handle-table-and-io-diagnostics.patch](../../patches/rexglue-handle-table-and-io-diagnostics.patch).
+- Re-pinned the submodule to `7eb0faf`. The local SDK checkout keeps
+  `f0facd0` on branch `bfbc2-baked-f0facd0` for comparison.
+
+See [Upstream notes](../UpstreamNotes.md#native-renderer-and-vfs-patches) for
+which of these are upstream candidates.
+
+## Problem and proposed approach
+
+BFBC2 currently presents frames through ReXGlue's emulated Xenos command
+processor. The project needs a Frostbite-aware native renderer without losing
+the emulated path as its correctness oracle or breaking Default/Splash/Game
+module lifecycle behavior.
+
+The first delivery will add an explicitly selected diagnostic mode to the
+existing `bfbc2_recomp.exe`. In that mode, BFBC2 will:
+
+1. Observe a deterministic SP_02 frame through bounded emulated-GPU and
+   Frostbite-level capture.
+2. Publish an immutable, revision-checked scene snapshot at the guest frame
+   boundary.
+3. Resolve user-owned FbRB/DBX/MeshData/XenonTexture content at runtime into a
+   neutral asset model and a local derived cache.
+4. Draw a complete supported subset of depth-tested, textured static geometry
+   through ReXGlue's `NativeGuestOutputRenderer` and `nrhi`.
+5. Return `false` for every unsupported, incomplete, pending, or failed frame
+   so the existing emulated image remains visible.
+6. Bring the path up on D3D12 first, then require Vulkan parity before the
+   vertical slice is complete.
+
+This is a title-native scene renderer, not a replacement Xenos command
+processor. ReGPU is an MIT-licensed behavioral and algorithmic reference, not
+the renderer integration boundary.
+
+## Confirmed decisions
+
+- Architecture: Frostbite-specific scene reconstruction through ReXGlue's
+  native guest-output callback and native RHI.
+- Delivery boundary: renderer foundation plus one repeatable SP_02 static-scene
+  vertical slice.
+- Runtime isolation: the existing executable with a dedicated diagnostic launch
+  profile; normal launches keep native rendering off.
+- Asset path: runtime decode from the user's mounted game data, with bounded
+  local derived caches and no required conversion step.
+- Visual target: correct camera plus depth-tested, textured static geometry.
+- Backend order: D3D12 first, followed by a Vulkan parity gate.
+- External reuse: selective source reuse is allowed only from the standalone
+  MIT-licensed ReGPU repository after provenance and notice review.
+- Emulated draw/resolve suppression: out of scope and disabled throughout this
+  delivery.
+- Performance: keep the first delivery correctness-first, then run a separate
+  measured optimization phase after Vulkan parity. That phase will verify the
+  selected discrete adapter and suppress only emulated passes proven to have no
+  required guest-visible side effects.
+
+## Current-state findings
+
+- BFBC2 pins ReXGlue commit
+  `7eb0faf7787f5e01333c228b8e3f03c32f7295ea`, the same base surveyed in Skate 3
+  Recomp. `NativeGuestOutputRenderer`, D3D12/Vulkan `nrhi`, submission counters,
+  deferred destruction, shader bytecode caching, and presenter integration are
+  already available.
+- Project-owned source does not yet register a native renderer.
+- The deterministic SP_02 launcher, one-frame GPU trace, D3D12 diagnostics,
+  package-overlay materialization, gzip support, and transactional
+  `FunctionDispatcher` hook patterns provide useful foundations.
+- FbRB structure and selected MeshData/XenonTexture fields are documented, but
+  the reusable format/runtime library and DBX resolver do not yet exist.
+- `nrhi` is sufficient for this slice: one color target, D32 depth, 16-bit
+  indices, triangle lists/strips, BC1-BC5 and selected uncompressed textures,
+  explicit barriers, and bounded texture tables. Any newly discovered need
+  must be demonstrated by the captured SP_02 subset before extending the SDK.
+- ReXGlue already requests the high-performance adapter on Windows, asks DXGI
+  for `DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE` on D3D12, and prefers discrete
+  Vulkan devices when feature support is otherwise comparable. The native path
+  uses the same selected device and queue; it does not activate a second GPU.
+
+## Reference and licensing boundary
+
+Reference revisions:
+
+- Skate 3 Recomp:
+  `f6e0ae87fdfecbadb5c1e36c55d66a744187a3cd`
+- PGR4-ReGPU:
+  `752dcff78fe4bf1ca0f2e9f49597d6669dddd777`
+- ReGPU:
+  `5924641be58ed9ad7baefc54d44f40e61c9323cc`
+
+Rules:
+
+- Skate 3 Recomp has no verified repository-wide license grant. Its
+  application code, shaders, hook tables, and title-specific glue remain
+  reference-only.
+- PGR4-ReGPU had no repository-wide license grant at the reference revision
+  above. It added an MIT `LICENSE` on 2026-11-02 (commit `4166b2d`); see the
+  [survey](../RecompProjects.md#licensing). Code from revisions at or after that
+  commit follows the same MIT reuse rule as standalone ReGPU, which needs a
+  recorded post-license revision. PGR4-specific hooks and glue remain
+  reference-only because they are title-specific.
+- Standalone ReGPU has an MIT license. Reuse must be isolated to a specific
+  function or algorithm, record source path/commit, retain the MIT copyright
+  and permission notice, and be covered by BFBC2-owned tests.
+- ReGPU texture-address code has a stated relationship to Xenia. Prefer an
+  independently implemented, specification/test-driven decoder. If any related
+  code is reused, resolve provenance and retain every applicable BSD/MIT notice.
+- Do not vendor ReGPU or add a ReGPU backend in this delivery.
+- Do not commit extracted archives, decoded assets, captures, generated guest
+  code, or game-derived golden images.
+
+## Target architecture
+
+```text
+SP_02 deterministic launch
+          |
+          v
+Bounded emulated-frame capture -----> local diagnostic artifacts
+          |
+          v
+Revision-checked Frostbite hooks
+  - frame boundary and camera
+  - static submissions and transforms
+  - stable asset/material identity
+          |
+          v
+Immutable FrameScene snapshot
+          |
+          +-----------------------------+
+          |                             |
+          v                             v
+Runtime content source             Frame classifier
+  FbRB/package overlay               complete / pending /
+  DBX references                     unsupported / failed
+  MeshData/XenonTexture                    |
+          |                                |
+          v                                |
+Neutral assets and derived cache           |
+          |                                |
+          v                                |
+Fence-gated native content store <---------+
+          |
+          v
+BFBC2 native renderer
+  depth + opaque textured static pass
+          |
+          v
+ReXGlue nrhi -> D3D12, then Vulkan
+          |
+          v
+guest-output texture
+```
+
+### Runtime state model
+
+The renderer will expose an explicit mode such as:
+
+- `off`: default; no callback registration or capture overhead.
+- `diagnostic`: callback/resource-transition test pattern and instrumentation.
+- `sp02_static`: the supported vertical slice.
+
+Only the dedicated native-render launcher selects a non-off mode. The native
+callback returns `true` only in `sp02_static` when the current snapshot is
+classified as complete and all required resources and pipelines are resident.
+All other states return `false`.
+
+Transient conditions such as assets still decoding remain retryable and emit
+bounded status counters. Corrupt assets, hook revision mismatches, shader
+compile failures, and allocation failures are logged explicitly, attach a
+stable fallback reason, and disable the affected native path rather than
+producing a success-shaped black or partial frame.
+
+### Threading and ownership
+
+- `Bfbc2RecompApp` owns one `NativeRenderSystem`.
+- Guest hooks only capture bounded POD data and publish a
+  `shared_ptr<const FrameScene>` at the authoritative guest frame boundary.
+- The render callback never retains `nrhi::Cmd` or the presenter-owned output
+  texture beyond the callback.
+- Decode workers may parse and prepare upload buffers, but render-thread-only
+  views, shaders, layouts, pipelines, and command recording remain in the
+  callback.
+- Upload regions and evicted resources are gated by
+  `CurrentSubmission`/`CompletedSubmission`; no frame-modulo reuse assumption
+  is allowed.
+- Shutdown unregisters the callback first, rolls back guest hooks, stops and
+  joins workers, then releases renderer state through deferred destruction.
+
+## Planned repository surfaces
+
+Existing files to change:
+
+- `CMakeLists.txt`: add reusable format/render libraries, shader-generation
+  steps, and focused test targets.
+- `src/bfbc2_recomp_app.h` and `src/main.cpp`: own, initialize, register,
+  unregister, and shut down the native-render system.
+- `config/game_functions.toml`: add only capture targets proven necessary for
+  the supported executable revision.
+- `scripts/Start-GameplayTest.ps1`: expose reusable native-render arguments
+  without changing its normal defaults.
+- `docs/Architecture.md`, `docs/Rendering.md`, `docs/FileFormats.md`,
+  `docs/RecompProjects.md`, and `docs/Implementation/Testing.md`: document the
+  implemented boundary, invocation, fallback behavior, validation, and
+  licensing conclusions.
+- `patches/` and `scripts/Initialize-Sdk.ps1`: only if a bounded, backend-neutral
+  capture observer cannot be implemented with existing ReXGlue diagnostics.
+  Any SDK change must remain a reproducible patch and have focused tests.
+
+New project-owned components:
+
+- `src/formats/`: endian-safe binary reader, reusable FbRB index/payload layer,
+  minimal DBX object/reference resolver, neutral rigid MeshData model, Xenon
+  texture metadata/untile decoder, and one coordinate-transform policy.
+- `src/rendering/`: diagnostic mode/configuration, hook transaction, frame
+  capture, immutable scene types, frame classifier, runtime content source,
+  native content store, renderer, and bounded metrics.
+- `src/rendering/shaders/`: shared HLSL for the diagnostic and textured-static
+  passes.
+- `scripts/Start-NativeRenderingTest.ps1`: thin deterministic SP_02 launch
+  profile over the existing gameplay-test path.
+- `scripts/Compile-NativeShaders.ps1` or an equivalent CMake helper: generate
+  and verify Vulkan SPIR-V from the same HLSL/entry/macro tuple used by D3D12.
+- `scripts/Measure-NativeRendering.ps1`: follow-up benchmark profile that fixes
+  route, backend, adapter, resolution, settings, warm-up, sample count, and
+  output schema.
+- Focused C++ and PowerShell tests under `tests/`.
+- `THIRD_PARTY_NOTICES.txt` only if standalone ReGPU code is actually copied;
+  otherwise document it as a reference without implying code reuse.
+
+## Todos and dependencies
+
+### 1. Freezing contracts and capture criteria
+
+Define the renderer modes, lifecycle, snapshot schema, supported SP_02
+classification, fallback reason taxonomy, metrics, local artifact layout, and
+acceptance capture procedure. Record executable/content revision checks before
+introducing hard-coded hook addresses.
+
+This todo has no implementation prerequisite.
+
+### 2. Auditing external provenance
+
+Record the exact external revisions and per-file license status. For every
+candidate ReGPU helper, decide between independent implementation and MIT reuse,
+then specify required notices before code is introduced. Explicitly reject
+unlicensed Skate application source and PGR4-ReGPU source from revisions
+before its 2026-11-02 MIT license.
+
+This todo is independent and blocks any externally derived implementation.
+
+### 3. Capturing the emulated SP_02 baseline
+
+Use the existing deterministic launcher and one-frame GPU trace to capture a
+bounded target frame: guest swap identity, camera candidates, draw count,
+render targets/resolves, shader identities, constants, texture fetches, and
+vertex/index bindings. Add only the smallest structured ReXGlue observer needed
+when existing trace output is insufficient. Captures stay under `out/runs`.
+
+This todo is independent of renderer implementation and supplies evidence for
+hook selection and `nrhi` capability decisions.
+
+### 4. Adding the isolated diagnostic launch mode
+
+Add the default-off renderer mode and a thin
+`Start-NativeRenderingTest.ps1` profile that fixes SP_02, backend, window,
+settings snapshot, and renderer mode. Extend launcher tests for argument
+validation, cleanup, and proof that normal gameplay launches do not enable the
+renderer.
+
+Depends on todo 1.
+
+### 5. Building the native-render lifecycle shell
+
+Introduce `NativeRenderSystem`, app ownership, callback registration, explicit
+unregistration, shader-cache path configuration, shutdown ordering, and a
+D3D12 diagnostic test pattern. Exercise the exact output transition
+`kGuestOutput -> kRenderTarget -> kGuestOutput`; return `false` on every setup
+or pipeline failure.
+
+Depends on todos 1 and 4.
+
+### 6. Implementing bounded frame capture and publication
+
+Correlate the emulated baseline with Frostbite functions, then add a
+revision-checked transactional hook table. Capture camera, frame token, static
+rigid submissions, transforms, and stable asset/material identity. Copy all
+render-thread-required dynamic values into an immutable snapshot and publish it
+only at the proven guest frame boundary. Roll back all hooks if any target is
+missing or cannot be replaced.
+
+Depends on todo 3.
+
+### 7. Extracting the reusable runtime format core
+
+Refactor the FbRB parsing currently hidden in package-overlay implementation
+into a bounds-checked library without changing overlay behavior. Add minimal
+DBX traversal and reference resolution sufficient for captured static assets.
+Keep neutral structures independent of the renderer and Blender. Use synthetic
+fixtures plus optional user-local corpus tests.
+
+Depends on todo 2.
+
+### 8. Decoding the static asset subset
+
+Implement rigid 16-bit-index MeshData and the texture formats actually observed
+in the target capture, including endian conversion, swizzle, tiling, packed
+mips, and strict bounds validation. Centralize coordinate handedness, up axis,
+winding, and UV policy. Unsupported declarations and formats are explicit
+results, not approximations.
+
+Depends on todos 3 and 7.
+
+### 9. Building the fence-gated content store
+
+Resolve content through the active package-overlay/VFS view, key assets by
+revision/path/type/payload identity, decode on bounded workers, and commit
+uploads in the render callback. Add local derived-cache versioning and
+corruption handling. Create texture views and pipelines only on the render
+thread, and gate upload-region reuse and eviction by completed submissions.
+
+Depends on todos 5 and 8.
+
+### 10. Rendering the D3D12 static vertical slice
+
+Convert the published camera and static instances into a render list, allocate
+depth at output size, upload transform/material constants, and issue the opaque
+textured pass through `nrhi`. Render every required static instance in the
+declared supported subset or reject the whole frame. Keep lighting, shadows,
+terrain-specific blending, vegetation, water, dynamics, and UI out of this
+slice.
+
+Depends on todos 6 and 9.
+
+### 11. Hardening fallback, diagnostics, and A/B comparison
+
+Add bounded counters and one stable reason for every yielded frame; expose
+snapshot age, required/resident/unsupported assets, draw counts, submission
+lag, and active backend. Add live diagnostic/native/emulated selection and
+paired captures tied to the same published scene token. Verify that the full
+emulated stream still runs and that toggling display paths does not mutate
+guest state.
+
+Depends on todos 5, 6, and 10.
+
+### 12. Adding Vulkan shader and renderer parity
+
+Generate committed or build-produced SPIR-V from the same HLSL variant
+identity, store a source/entry/macro hash, and fail validation on stale blobs.
+Run the same scene/content code through Vulkan, fixing shared abstractions
+rather than branching title logic by backend. Validate non-coherent memory,
+render-pass closure on fallback, resize recreation, and deferred destruction.
+
+Depends on todo 10.
+
+### 13. Completing validation and documentation
+
+Run focused unit/integration tests, D3D12 WARP checks where applicable, D3D12
+and Vulkan validation layers, deterministic SP_02 runs, resize/scaled-output
+cases, failure injection, and normal-launch regression checks. Update the
+architecture, rendering, formats, testing, upstream, and project-survey
+documentation. Add third-party notices only for code actually reused.
+
+Depends on todos 2, 11, and 12.
+
+### 14. Measuring and optimizing the mature native path
+
+After the cross-backend vertical slice is complete, verify and record the active
+adapter, then benchmark emulated, native-with-full-emulation, and candidate
+suppressed modes on the same deterministic route. Record guest and presenter
+cadence, CPU frame cost, per-stage GPU time, draw counts, upload traffic,
+fallbacks, peak dedicated/shared GPU memory, and optional power telemetry.
+
+Classify emulated passes by render target, resolve, memory export, query, fence,
+and later guest read. Suppress one proven-redundant class at a time behind an
+explicit experimental setting. Retain a suppression rule only when guest-state
+digests, scene-submission digests, visual parity, transitions, and failure
+fallback remain valid. Do not attempt multi-GPU rendering; both native and
+emulated paths continue to use the one selected ReXGlue device.
+
+Depends on todo 13. This is a follow-up and does not block the correctness
+vertical slice.
+
+## Dependency summary
+
+```text
+contracts -> diagnostic mode -> lifecycle shell
+baseline capture -> frame hooks
+provenance -> format core
+baseline + format core -> asset decoders
+lifecycle + decoders -> content store
+frame hooks + content store -> D3D12 static slice
+D3D12 slice -> fallback/A-B hardening
+D3D12 slice -> Vulkan parity
+provenance + hardening + Vulkan parity -> final validation/docs
+final validation/docs -> measured adapter/performance optimization
+```
+
+## Verification and acceptance gates
+
+### Automated tests
+
+- Synthetic FbRB/DBX/MeshData/texture fixtures cover valid input, truncation,
+  overflow, bad offsets, bad counts, unsupported declarations, endian
+  conversion, swizzle, tiling, and mip bounds.
+- Package-overlay tests prove the refactor produces byte-identical logical
+  archive behavior for existing generated fixtures.
+- Hook-transaction tests prove all-or-nothing install and rollback.
+- Snapshot tests prove monotonic frame tokens, immutable publication, stale
+  rejection, and shutdown without a live callback.
+- Classifier tests cover off, startup, Splash, loading, video/menu, pending
+  assets, unsupported format/material, pipeline failure, supported SP_02, and
+  stale snapshot states.
+- Content-store tests cover cache-key invalidation, bounded queues, failed
+  decode retry policy, submission-gated upload reuse, eviction, resize, and
+  cancellation.
+- Shader tooling tests fail when SPIR-V does not match the HLSL source,
+  entrypoint, and macro hash.
+- Launcher tests prove the native mode is explicit and that temporary settings
+  and artifacts follow existing cleanup guarantees.
+
+### Runtime gates
+
+- A normal launch registers no native callback and preserves current rendering
+  and gameplay behavior.
+- Diagnostic D3D12 mode renders a test pattern with valid resource transitions,
+  resize behavior, and no D3D12 validation errors.
+- The target SP_02 snapshot renders 100% of its declared required static
+  instances after warm-up; zero required instances are silently omitted or
+  substituted.
+- Any missing required instance, asset, shader, view, pipeline, or camera value
+  yields the complete frame to emulation.
+- Once resident, the target scene remains native for 300 consecutive guest
+  frame tokens without fallback, stale-scene reuse, unbounded queue growth, or
+  resource-lifetime errors.
+- D3D12 and Vulkan produce identical scene-submission digests. With MSAA,
+  post-processing, and nondeterministic effects disabled, at least 99% of
+  compared output pixels differ by no more than 2/255 per color channel, with
+  no pixel differing by more than 8/255.
+- Switching native/emulated display for a captured scene leaves the guest frame
+  token, tracked guest-state digest, and gameplay-swap cadence unchanged.
+- 720p, scaled output, window resize, missing local cache, corrupt cache entry,
+  shader failure, allocation failure, and shutdown all produce explicit,
+  non-black outcomes.
+- Emulated-pass suppression remains disabled and no wide-output behavior is
+  introduced.
+
+### Follow-up performance gates
+
+- The benchmark artifact records the adapter name, vendor/device IDs, backend,
+  driver, renderer mode, resolution, settings, and content revision. Automatic
+  selection must resolve to the intended discrete GPU; the explicit
+  `d3d12_adapter` and `vulkan_device` paths are tested as overrides.
+- Each comparison uses the same deterministic SP_02 route, three runs of at
+  least 600 post-warm-up guest frame tokens per mode, and identical capture
+  instrumentation.
+- A suppression candidate is retained only if it has zero additional
+  fallbacks, identical guest-state and scene-submission digests, and still
+  passes the cross-backend pixel threshold.
+- A candidate must reduce median GPU frame time by at least 5% or by more than
+  the measured run-to-run noise, without regressing p95 CPU frame time or guest
+  frame cadence by more than 5%. Results are reported even when no candidate
+  meets this bar.
+- Suppression and default native enablement remain experimental until the same
+  checks pass on representative indoor, outdoor, terrain, water, vegetation,
+  destruction, menu, pause, loading, and video transitions.
+
+## Out of scope for the first delivery
+
+- ReGPU as a graphics-system replacement or alternate command processor.
+- Native menus, HUD, video, loading screens, or hybrid UI composition.
+- Skinned meshes, characters, vehicles, destruction, particles, decals, and
+  dynamic lights.
+- Terrain layer blending, water, vegetation, atmosphere, shadows, SSAO,
+  reflections, volumetrics, bloom, and final color grading.
+- General Xenos shader translation.
+- Emulated-pass suppression, ultrawide output, performance optimization, or
+  enabling native rendering by default within the first delivery. Suppression
+  and performance work are tracked by the post-parity follow-up above.
+
+These remain later milestones after the static slice proves capture,
+asset-resolution, fallback, lifetime, and cross-backend correctness.

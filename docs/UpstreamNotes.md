@@ -1,6 +1,7 @@
 # Upstream SDK graphics notes
 
-Last assessed: 2026-11-01
+Last assessed: 2026-11-01 (graphics fixes); 2026-11-02
+([native renderer and VFS patches](#native-renderer-and-vfs-patches))
 
 The mission-2 rendering investigation found several general ReXGlue SDK
 correctness defects. They are candidates for upstream fixes, not BFBC2-specific
@@ -201,3 +202,90 @@ performance, Vulkan behavior, and licensing of the separate Blender plugin
 integration. Keep game-derived packs, screenshots, and traces out of any
 submission. See [Local PC texture overrides](./Implementation/TextureOverrides.md)
 for what the pilot actually verifies.
+
+## Native renderer and VFS patches
+
+These patches were extracted from an unpublished SDK commit on 2026-11-02;
+see [SDK reproducibility](./Implementation/NativeRenderingPlan.md#sdk-reproducibility).
+None has been checked against current official SDK `development`, the Skate
+fork's head, or [fork PR #23](https://github.com/mchughalex/rexglue-skate3/pull/23).
+Do that before filing anything.
+
+| Patch | Upstream action | Target |
+| --- | --- | --- |
+| Native-render observers | Issue now; PR after the API settles | Skate SDK fork |
+| VFS longest-prefix symbolic links | PR | Fork, then official SDK if applicable |
+| VFS status codes | PR, adapted | Fork, then official SDK if applicable |
+| VFS full-path alias precedence | Issue first | Fork |
+| `.hpd` read-position logging | Keep local | — |
+
+### Native-render frame and draw observers
+
+[rexglue-native-render-observers.patch](../patches/rexglue-native-render-observers.patch)
+adds two hooks beside `NativeGuestOutputRenderer`:
+
+- a guest frame-boundary observer called from `VdSwap` on the guest thread;
+- a per-draw observer called from both command processors before each
+  non-copy draw. It exposes the 512 float constants, primitive type, index
+  count, surface pitch, and shader presence.
+
+It also adds `nrhi::kTexturePlacementAlignment` (512).
+
+Any title-specific renderer built on the native-output interface needs this
+kind of observation, so the use case is generic. That interface exists in the
+Skate fork; whether official SDK has an equivalent was not checked. Open an
+issue on the fork describing the use case before submitting a PR, because
+the API is likely to change:
+
+- The renderer audit found that a guest-thread boundary is not ordered with
+  command-processor draws. A command-processor-side swap observer is probably
+  also needed.
+- Coverage validation needs vertex-fetch and index-buffer addresses in the draw
+  observation.
+- Each observer and its user data are stored as two separate atomics, and
+  unregistering does not wait for in-flight callbacks. The existing
+  `SetNativeGuestOutputRenderer` has the same limitation. Callers cannot
+  safely destroy `user_data` after unregistering, because a callback that
+  already loaded the pointer may still run. BFBC2's observers compensate with
+  a global mutex, but its renderer shutdown does not fully (see finding 7 in
+  the [renderer audit](./Implementation/NativeRenderingPlan.md#findings)).
+  Propose a registration API that drains in-flight callbacks for both, for
+  example a reader count or epoch that unregistration waits on.
+- The draw observation points directly into the live register file. Document
+  that it is callback-scoped, or copy only the requested ranges.
+
+Draws cost one atomic load when no observer is registered. Measure the
+per-draw cost with an observer registered before proposing it. The alignment
+constant is small and generic, and can be submitted with any related `nrhi`
+change.
+
+### VFS symbolic-link resolution
+
+These three patches apply in sequence to `virtual_file_system.cpp`. They
+support BFBC2's exact package aliases and archive overlays; see
+[Architecture](./Architecture.md).
+
+- [Longest-prefix matching](../patches/rexglue-vfs-longest-symbolic-link.patch):
+  the SDK selected the first prefix match in `std::unordered_map` iteration
+  order. With nested aliases, the selected target therefore depended on hash
+  order. The patch chooses the longest match and breaks ties
+  lexicographically. This is a generic determinism fix and the best PR
+  candidate; add an SDK unit test with two nested aliases.
+- [Status codes](../patches/rexglue-vfs-status-codes.patch): a missing parent
+  now returns `STATUS_OBJECT_PATH_NOT_FOUND` and a missing leaf returns
+  `STATUS_OBJECT_NAME_NOT_FOUND`, instead of `STATUS_NO_SUCH_FILE` for both.
+  This matches NT semantics. The hunks also edit the fork-specific
+  `LogSkate3ChanCenterStreamFileOpen` calls, so adapt them for official SDK.
+- [Full-path alias precedence](../patches/rexglue-vfs-full-path-symbolic-link.patch):
+  when opening without a root entry, `OpenFile` first resolves the full path
+  through symbolic links, before parent and child lookup. An exact full-path
+  alias therefore takes precedence over, or stands in for, an entry under the
+  parent device. This changes lookup precedence for every title that
+  registers such aliases. Discuss it in an issue before proposing it.
+
+### Local diagnostics
+
+The `.hpd` read-position field folded into
+[rexglue-handle-table-and-io-diagnostics.patch](../patches/rexglue-handle-table-and-io-diagnostics.patch)
+is BFBC2 investigation logging and should stay local. The handle-table
+allocation change in the same patch was not assessed in this pass.
