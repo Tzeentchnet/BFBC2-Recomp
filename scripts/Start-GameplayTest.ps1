@@ -4,6 +4,8 @@ param(
 
     [string]$GameDataRoot,
 
+    [string]$GameSettingsPath,
+
     [string]$ExecutablePath,
 
     [ValidateRange(1, 3600)]
@@ -26,7 +28,35 @@ param(
 
     [switch]$TraceIntro,
 
+    [switch]$TraceGuestMemory,
+
     [switch]$KeepIntro,
+
+    [ValidateSet("none", "fast", "some", "full", "auto")]
+    [string]$ReadbackResolve = "fast",
+
+    [ValidateSet("auto", "d3d12", "vulkan")]
+    [string]$GpuBackend = "auto",
+
+    [ValidateRange(1, 7)]
+    [int]$ResolutionScale = 1,
+
+    [switch]$HighDpiAware,
+
+    [switch]$DisableTiledSharedMemory,
+
+    [switch]$DisableBindlessResources,
+
+    [switch]$UseFuzzyAlphaEpsilon,
+
+    [switch]$RefreshSharedMemoryEachFrame,
+
+    [switch]$DisableTextureOverrides,
+
+    [string]$TextureOverrideDirectory,
+
+    [ValidateRange(0, 120)]
+    [int]$TraceGpuFrameAfterIntroSeconds = 0,
 
     # Start another single-player level, e.g. SP_02. Adds the Server.Level and
     # Client.Level settings and selects the matching package overlay.
@@ -36,6 +66,43 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+if (($DisableTiledSharedMemory -or $DisableBindlessResources -or $UseFuzzyAlphaEpsilon) -and
+    $GpuBackend -ne "d3d12") {
+    throw "D3D12-specific comparison switches require -GpuBackend d3d12."
+}
+if ($DisableTextureOverrides -and -not [string]::IsNullOrWhiteSpace($TextureOverrideDirectory)) {
+    throw "-DisableTextureOverrides cannot be combined with -TextureOverrideDirectory."
+}
+if ($TraceGpuFrameAfterIntroSeconds -gt 0 -and ($Level -ne "SP_02" -or $KeepIntro)) {
+    throw "-TraceGpuFrameAfterIntroSeconds requires the automatic SP_02 intro skip."
+}
+if ($HighDpiAware -and [Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
+    throw "-HighDpiAware requires Windows."
+}
+$guestMemoryEnvironment = [Environment]::GetEnvironmentVariable(
+    "REX_GUEST_PHYSICAL_MEMORY_TRACE", "Process"
+)
+if ($TraceGuestMemory -and $null -ne $guestMemoryEnvironment -and
+    @("true", "1", "yes") -cnotcontains $guestMemoryEnvironment) {
+    throw "REX_GUEST_PHYSICAL_MEMORY_TRACE takes precedence over -TraceGuestMemory. Unset it or use true, 1, or yes."
+}
+$explicitResolutionScale = $PSBoundParameters.ContainsKey("ResolutionScale")
+if ($explicitResolutionScale) {
+    $conflictingScaleEnvironment = @(
+        foreach ($name in @("REX_RESOLUTION_SCALE", "REX_DRAW_RESOLUTION_SCALE_X", "REX_DRAW_RESOLUTION_SCALE_Y")) {
+            $value = [Environment]::GetEnvironmentVariable($name, "Process")
+            $parsedValue = 0
+            if ($null -ne $value -and
+                (-not [int]::TryParse($value, [ref]$parsedValue) -or $parsedValue -ne $ResolutionScale)) {
+                $name
+            }
+        }
+    )
+    if ($conflictingScaleEnvironment.Count -gt 0) {
+        throw "Runtime environment overrides take precedence over -ResolutionScale. Unset or match: $($conflictingScaleEnvironment -join ', ')."
+    }
+}
 
 $RepoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 if ([string]::IsNullOrWhiteSpace($GameDataRoot)) {
@@ -61,7 +128,17 @@ if (-not (Test-Path -LiteralPath $resolvedExecutable -PathType Leaf)) {
     throw "BFBC2 executable does not exist: $resolvedExecutable"
 }
 
-$sourceOverridePath = Join-Path $resolvedGameDataRoot "XenonGameSettings.cfg"
+if ($PSBoundParameters.ContainsKey("GameSettingsPath")) {
+    if ([string]::IsNullOrWhiteSpace($GameSettingsPath)) {
+        throw "-GameSettingsPath must name an existing settings file."
+    }
+    $sourceOverridePath = [System.IO.Path]::GetFullPath($GameSettingsPath)
+    if (-not (Test-Path -LiteralPath $sourceOverridePath -PathType Leaf)) {
+        throw "Game settings file does not exist or is not a file: $sourceOverridePath"
+    }
+} else {
+    $sourceOverridePath = Join-Path $resolvedGameDataRoot "XenonGameSettings.cfg"
+}
 $encoding = [System.Text.Encoding]::GetEncoding(28591)
 $sourceText = ""
 $byteOrderMark = ""
@@ -130,14 +207,40 @@ try {
         "--campaign_level=$Level"
         "--auto_start_campaign_hold_ms=$CampaignHoldMilliseconds"
         "--no-fullscreen"
-        "--resolution_scale=1"
-        "--readback_resolve=fast"
+        "--resolution_scale=$ResolutionScale"
+        "--readback_resolve=$($ReadbackResolve.ToLowerInvariant())"
         "--d3d12_present_frame_limiter=true"
         "--d3d12_present_frame_limiter_fps=30"
         "--vblank_no_vsync_use_present_limiter=true"
         "--vblank_host_clock_pacing=true"
         "--presenter_present_cadence_log=true"
     )
+    if ($explicitResolutionScale) {
+        $arguments += "--draw_resolution_scale_x=$ResolutionScale"
+        $arguments += "--draw_resolution_scale_y=$ResolutionScale"
+    }
+    if ($GpuBackend -ne "auto") {
+        $arguments += "--gpu_backend=$($GpuBackend.ToLowerInvariant())"
+    }
+    if ($DisableTiledSharedMemory) {
+        $arguments += "--no-d3d12_tiled_shared_memory"
+    }
+    if ($DisableBindlessResources) {
+        $arguments += "--no-d3d12_bindless"
+    }
+    if ($UseFuzzyAlphaEpsilon) {
+        $arguments += "--use_fuzzy_alpha_epsilon=true"
+    }
+    if ($RefreshSharedMemoryEachFrame) {
+        $arguments += "--clear_memory_page_state=true"
+    }
+    if ($DisableTextureOverrides) {
+        $arguments += "--no-texture_overrides"
+    } elseif (-not [string]::IsNullOrWhiteSpace($TextureOverrideDirectory)) {
+        $textureDirectory = [System.IO.Path]::GetFullPath($TextureOverrideDirectory)
+        $arguments += "--texture_overrides=true"
+        $arguments += "--texture_override_directory=`"$textureDirectory`""
+    }
     if ($DisableMnkMode) {
         $arguments += "--no-mnk_mode"
     } else {
@@ -163,6 +266,16 @@ try {
     if ($TraceIntro) {
         $arguments += "--gameplay_intro_trace=true"
     }
+    if ($TraceGuestMemory) {
+        $arguments += "--guest_physical_memory_trace=true"
+    } else {
+        $arguments += "--no-guest_physical_memory_trace"
+    }
+    if ($TraceGpuFrameAfterIntroSeconds -gt 0) {
+        $traceDirectory = Join-Path $logDir "gpu-trace-$runId"
+        $arguments += "--trace_gpu_prefix=`"$traceDirectory`""
+        $arguments += "--gameplay_gpu_trace_after_intro_ms=$($TraceGpuFrameAfterIntroSeconds * 1000)"
+    }
     $skipRecognizedIntro = -not $KeepIntro -and $Level -eq "SP_02"
     if ($skipRecognizedIntro) {
         $arguments += "--auto_skip_mission_intro=true"
@@ -179,8 +292,34 @@ try {
     Write-Host "Starting deterministic campaign test..."
     Write-Host "  Executable: $resolvedExecutable"
     Write-Host "  Game data:  $resolvedGameDataRoot"
-    Write-Host "  Settings:   isolated copy; original preserved"
+    if ($PSBoundParameters.ContainsKey("GameSettingsPath")) {
+        Write-Host "  Settings:   isolated copy of $sourceOverridePath; source preserved"
+    } else {
+        Write-Host "  Settings:   isolated copy; original preserved"
+    }
     Write-Host "  Display:    windowed"
+    Write-Host "  GPU:        $GpuBackend, resolve readback $ReadbackResolve"
+    Write-Host "  Draw scale: ${ResolutionScale}x requested (check the log for the effective scale)"
+    if ($HighDpiAware) {
+        Write-Host "  DPI:        process-only high-DPI compatibility layer requested"
+    }
+    if ($DisableTiledSharedMemory) {
+        Write-Host "  D3D12:      tiled shared memory disabled for comparison"
+    }
+    if ($DisableBindlessResources) {
+        Write-Host "  D3D12:      bindless resources disabled for comparison"
+    }
+    if ($UseFuzzyAlphaEpsilon) {
+        Write-Host "  Alpha:      fuzzy test comparisons enabled for comparison"
+    }
+    if ($RefreshSharedMemoryEachFrame) {
+        Write-Host "  GPU memory: refresh CPU-backed pages each frame for comparison"
+    }
+    if ($DisableTextureOverrides) {
+        Write-Host "  Textures:   local overrides disabled"
+    } elseif (-not [string]::IsNullOrWhiteSpace($TextureOverrideDirectory)) {
+        Write-Host "  Textures:   overrides from $textureDirectory"
+    }
     Write-Host "  Intro:      $(if ($skipRecognizedIntro) { 'skip recognized opening once (Xbox Back)' } else { 'preserved' })"
     Write-Host "  Timeout:    $TimeoutSeconds seconds"
     Write-Host "  Input:      $(if ($DisableMnkMode) { 'controller only' } else { 'mouse and keyboard' })"
@@ -197,6 +336,13 @@ try {
     if ($TraceIntro) {
         Write-Host "  Trace:      mission cutscene playback and input"
     }
+    if ($TraceGuestMemory) {
+        Write-Host "  Trace:      guest physical-memory reservations"
+    }
+    if ($TraceGpuFrameAfterIntroSeconds -gt 0) {
+        Write-Host "  GPU trace:  one frame $TraceGpuFrameAfterIntroSeconds seconds after the intro skip"
+        Write-Host "  Trace dir:  $traceDirectory"
+    }
     if ($CampaignHoldMilliseconds -gt 0) {
         Write-Host "  Campaign debug hold: $CampaignHoldMilliseconds milliseconds"
     }
@@ -208,13 +354,33 @@ try {
     Write-Host "  Log:        $logFile"
 
     $processStartTime = [DateTime]::UtcNow
-    $process = Start-Process `
-        -FilePath $resolvedExecutable `
-        -WorkingDirectory $RepoRoot `
-        -ArgumentList $arguments `
-        -RedirectStandardOutput $stdoutFile `
-        -RedirectStandardError $stderrFile `
-        -PassThru
+    $previousCompatLayer = [Environment]::GetEnvironmentVariable("__COMPAT_LAYER", "Process")
+    try {
+        if ($HighDpiAware -and $previousCompatLayer -notmatch '(?i)(^|\s)HIGHDPIAWARE(\s|$)') {
+            $compatLayer = if ([string]::IsNullOrWhiteSpace($previousCompatLayer)) {
+                "HIGHDPIAWARE"
+            } else {
+                "$previousCompatLayer HIGHDPIAWARE"
+            }
+            [Environment]::SetEnvironmentVariable("__COMPAT_LAYER", $compatLayer, "Process")
+        }
+        $process = Start-Process `
+            -FilePath $resolvedExecutable `
+            -WorkingDirectory $RepoRoot `
+            -ArgumentList $arguments `
+            -RedirectStandardOutput $stdoutFile `
+            -RedirectStandardError $stderrFile `
+            -PassThru
+    } finally {
+        if ($HighDpiAware) {
+            if ($null -eq $previousCompatLayer) {
+                Remove-Item -LiteralPath "Env:\__COMPAT_LAYER" -ErrorAction SilentlyContinue
+            } else {
+                [Environment]::SetEnvironmentVariable("__COMPAT_LAYER", $previousCompatLayer, "Process")
+            }
+        }
+    }
+    Write-Host "  Process:    $($process.Id)"
     $timedOut = -not $process.WaitForExit($TimeoutSeconds * 1000)
     if ($timedOut) {
         $process.Refresh()

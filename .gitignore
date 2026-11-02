@@ -1,6 +1,7 @@
 # User-supplied copyrighted game data
 *.iso
 /game/
+/mods/textures/
 
 # ReXGlue-generated code
 /generated/*

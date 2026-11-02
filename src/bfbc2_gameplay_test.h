@@ -29,6 +29,7 @@ private:
   std::mutex monitor_mutex_;
   std::thread monitor_thread_;
   std::thread sampler_thread_;
+  std::thread memory_sampler_thread_;
 };
 
 } // namespace bfbc2

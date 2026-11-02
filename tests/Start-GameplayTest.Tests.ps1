@@ -2,6 +2,9 @@ $launcher = Join-Path (Split-Path -Parent $PSScriptRoot) "scripts\Start-Gameplay
 
 Describe "Start-GameplayTest" {
     BeforeEach {
+        $script:previousGuestTraceEnvironment =
+            [Environment]::GetEnvironmentVariable("REX_GUEST_PHYSICAL_MEMORY_TRACE", "Process")
+        Remove-Item -LiteralPath "Env:\REX_GUEST_PHYSICAL_MEMORY_TRACE" -ErrorAction SilentlyContinue
         $script:fixtureRoot = Join-Path $TestDrive ([guid]::NewGuid().ToString("N"))
         $script:gameRoot = Join-Path $script:fixtureRoot "game data"
         $script:executable = Join-Path $script:fixtureRoot "fake game.exe"
@@ -31,6 +34,7 @@ Describe "Start-GameplayTest" {
             Timeout = $false
             ProcessExitCode = 0
             AlterSnapshot = $false
+            CompatLayerAtLaunch = $null
             Process = $null
         }
         $global:bfbc2LauncherTest.Process = [pscustomobject]@{
@@ -60,6 +64,8 @@ Describe "Start-GameplayTest" {
             param($FilePath, $WorkingDirectory, $ArgumentList, $RedirectStandardOutput,
                   $RedirectStandardError, $PassThru)
             $global:bfbc2LauncherTest.LaunchArguments = @($ArgumentList)
+            $global:bfbc2LauncherTest.CompatLayerAtLaunch =
+                [Environment]::GetEnvironmentVariable("__COMPAT_LAYER", "Process")
             $settingsArgument = @($ArgumentList | Where-Object {
                 $_ -like "--gameplay_test_settings_root=*"
             })[0]
@@ -94,12 +100,23 @@ Describe "Start-GameplayTest" {
             }
         }
         Remove-Variable -Scope Global -Name bfbc2LauncherTest
+        if ($null -eq $script:previousGuestTraceEnvironment) {
+            Remove-Item -LiteralPath "Env:\REX_GUEST_PHYSICAL_MEMORY_TRACE" -ErrorAction SilentlyContinue
+        } else {
+            [Environment]::SetEnvironmentVariable(
+                "REX_GUEST_PHYSICAL_MEMORY_TRACE", $script:previousGuestTraceEnvironment, "Process"
+            )
+        }
     }
 
     It "preserves user settings and launches windowed with one-shot intro skipping" {
+        $previousCompatLayer = [Environment]::GetEnvironmentVariable("__COMPAT_LAYER", "Process")
         & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
             -Level SP_02 -DisableMnkMode -TraceIntro
 
+        ($global:bfbc2LauncherTest.CompatLayerAtLaunch -eq $previousCompatLayer) | Should Be $true
+        ([Environment]::GetEnvironmentVariable("__COMPAT_LAYER", "Process") -eq $previousCompatLayer) |
+            Should Be $true
         [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($script:sourceSettings)) |
             Should Be ([Convert]::ToBase64String($script:originalBytes))
         $snapshot = [System.Text.Encoding]::GetEncoding(28591).GetString($global:bfbc2LauncherTest.SnapshotBytes)
@@ -113,12 +130,268 @@ Describe "Start-GameplayTest" {
         $snapshot | Should Not Match "Levels/SP_03"
         $snapshot | Should Not Match "DisableMovies|DisableCutscenes"
         ($global:bfbc2LauncherTest.LaunchArguments -contains "--no-fullscreen") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--resolution_scale=1") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -match "^--draw_resolution_scale_[xy]=").Count |
+            Should Be 0
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--readback_resolve=fast") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -match "^--gpu_backend=").Count | Should Be 0
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--no-d3d12_tiled_shared_memory") | Should Be $false
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--no-d3d12_bindless") | Should Be $false
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--use_fuzzy_alpha_epsilon=true") | Should Be $false
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--clear_memory_page_state=true") | Should Be $false
         ($global:bfbc2LauncherTest.LaunchArguments -contains "--auto_skip_mission_intro=true") | Should Be $true
         ($global:bfbc2LauncherTest.LaunchArguments -contains "--campaign_level=SP_02") | Should Be $true
         ($global:bfbc2LauncherTest.LaunchArguments -contains "--no-mnk_mode") | Should Be $true
         ($global:bfbc2LauncherTest.LaunchArguments -contains "--no-ppc_scalar_flush_denormals") | Should Be $true
         ($global:bfbc2LauncherTest.LaunchArguments -contains "--gameplay_intro_trace=true") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--no-guest_physical_memory_trace") |
+            Should Be $true
         Test-Path -LiteralPath $global:bfbc2LauncherTest.SettingsDirectory | Should Be $false
+    }
+
+    It "copies an alternate settings file without changing either source" {
+        $alternate = Join-Path $script:fixtureRoot "alternate settings.cfg"
+        $alternateBytes = [System.Text.Encoding]::GetEncoding(28591).GetBytes(
+            "Client.LoadMenu true`r`nServer.Level Levels/SP_03`r`n" +
+            "VisualTerrain.GeometryLodScale 250`r`n"
+        )
+        [System.IO.File]::WriteAllBytes($alternate, $alternateBytes)
+
+        & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+            -GameSettingsPath $alternate -Level SP_02 -TraceGuestMemory
+
+        $snapshot = [System.Text.Encoding]::GetEncoding(28591).GetString(
+            $global:bfbc2LauncherTest.SnapshotBytes
+        )
+        $snapshot | Should Match "VisualTerrain\.GeometryLodScale 250"
+        $snapshot | Should Match "Server\.Level Levels/SP_02"
+        $snapshot | Should Not Match "Levels/SP_03|Test\.Value"
+        [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($alternate)) |
+            Should Be ([Convert]::ToBase64String($alternateBytes))
+        [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($script:sourceSettings)) |
+            Should Be ([Convert]::ToBase64String($script:originalBytes))
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--guest_physical_memory_trace=true") |
+            Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--no-guest_physical_memory_trace") |
+            Should Be $false
+        Test-Path -LiteralPath $global:bfbc2LauncherTest.SettingsDirectory | Should Be $false
+    }
+
+    It "rejects invalid alternate settings paths before launching" {
+        $missing = Join-Path $script:fixtureRoot "missing.cfg"
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -GameSettingsPath $missing } | Should Throw "does not exist or is not a file"
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -GameSettingsPath $script:gameRoot } | Should Throw "does not exist or is not a file"
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -GameSettingsPath " " } | Should Throw "must name an existing settings file"
+        $global:bfbc2LauncherTest.LaunchArguments.Count | Should Be 0
+    }
+
+    It "rejects environment overrides that would disable requested guest-memory tracing" {
+        foreach ($value in @("false", "0", "TRUE", "invalid")) {
+            [Environment]::SetEnvironmentVariable("REX_GUEST_PHYSICAL_MEMORY_TRACE", $value, "Process")
+            { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+                  -TraceGuestMemory } | Should Throw "takes precedence"
+            $global:bfbc2LauncherTest.LaunchArguments.Count | Should Be 0
+        }
+        foreach ($value in @("true", "1", "yes")) {
+            [Environment]::SetEnvironmentVariable("REX_GUEST_PHYSICAL_MEMORY_TRACE", $value, "Process")
+            & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+                -TraceGuestMemory
+            ($global:bfbc2LauncherTest.LaunchArguments -contains "--guest_physical_memory_trace=true") |
+                Should Be $true
+        }
+    }
+
+    It "sets both scale axes explicitly for every supported requested scale" {
+        foreach ($scale in 1..7) {
+            & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+                -Level SP_02 -ResolutionScale $scale
+
+            ($global:bfbc2LauncherTest.LaunchArguments -contains "--resolution_scale=$scale") |
+                Should Be $true
+            ($global:bfbc2LauncherTest.LaunchArguments -contains "--draw_resolution_scale_x=$scale") |
+                Should Be $true
+            ($global:bfbc2LauncherTest.LaunchArguments -contains "--draw_resolution_scale_y=$scale") |
+                Should Be $true
+            ($global:bfbc2LauncherTest.LaunchArguments -match "^--resolution_scale=").Count |
+                Should Be 1
+            ($global:bfbc2LauncherTest.LaunchArguments -match "^--draw_resolution_scale_[xy]=").Count |
+                Should Be 2
+        }
+    }
+
+    It "rejects unsupported requested scales before launching" {
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -ResolutionScale 0 -ErrorAction Stop } | Should Throw "Cannot validate argument on parameter 'ResolutionScale'"
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -ResolutionScale 8 -ErrorAction Stop } | Should Throw "Cannot validate argument on parameter 'ResolutionScale'"
+        $global:bfbc2LauncherTest.LaunchArguments.Count | Should Be 0
+    }
+
+    It "rejects conflicting scale environment variables instead of silently overriding the request" {
+        $names = @("REX_RESOLUTION_SCALE", "REX_DRAW_RESOLUTION_SCALE_X", "REX_DRAW_RESOLUTION_SCALE_Y")
+        $previousValues = @{}
+        foreach ($name in $names) {
+            $previousValues[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
+            Remove-Item -LiteralPath "Env:\$name" -ErrorAction SilentlyContinue
+        }
+        try {
+            foreach ($name in $names) {
+                [Environment]::SetEnvironmentVariable($name, "4", "Process")
+                { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+                      -Level SP_02 -ResolutionScale 3 } | Should Throw "take precedence"
+                Remove-Item -LiteralPath "Env:\$name" -ErrorAction SilentlyContinue
+            }
+            [Environment]::SetEnvironmentVariable($names[0], "invalid", "Process")
+            { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+                  -Level SP_02 -ResolutionScale 3 } | Should Throw "take precedence"
+            $global:bfbc2LauncherTest.LaunchArguments.Count | Should Be 0
+            Remove-Item -LiteralPath "Env:\$($names[0])" -ErrorAction SilentlyContinue
+
+            [Environment]::SetEnvironmentVariable($names[1], "3", "Process")
+            & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+                -Level SP_02 -ResolutionScale 3
+            ($global:bfbc2LauncherTest.LaunchArguments -contains "--draw_resolution_scale_x=3") |
+                Should Be $true
+        } finally {
+            foreach ($name in $names) {
+                if ($null -eq $previousValues[$name]) {
+                    Remove-Item -LiteralPath "Env:\$name" -ErrorAction SilentlyContinue
+                } else {
+                    [Environment]::SetEnvironmentVariable($name, $previousValues[$name], "Process")
+                }
+            }
+        }
+    }
+
+    It "enables high-DPI awareness only for the launched process and restores prior layers" `
+        -Skip:([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
+        $name = "__COMPAT_LAYER"
+        $previousValue = [Environment]::GetEnvironmentVariable($name, "Process")
+        try {
+            Remove-Item -LiteralPath "Env:\__COMPAT_LAYER" -ErrorAction SilentlyContinue
+            & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+                -Level SP_02 -HighDpiAware
+            $global:bfbc2LauncherTest.CompatLayerAtLaunch | Should Be "HIGHDPIAWARE"
+            ($null -eq [Environment]::GetEnvironmentVariable($name, "Process")) | Should Be $true
+
+            [Environment]::SetEnvironmentVariable($name, "RunAsInvoker", "Process")
+            & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+                -Level SP_02 -HighDpiAware
+            $global:bfbc2LauncherTest.CompatLayerAtLaunch | Should Be "RunAsInvoker HIGHDPIAWARE"
+            [Environment]::GetEnvironmentVariable($name, "Process") | Should Be "RunAsInvoker"
+        } finally {
+            if ($null -eq $previousValue) {
+                Remove-Item -LiteralPath "Env:\__COMPAT_LAYER" -ErrorAction SilentlyContinue
+            } else {
+                [Environment]::SetEnvironmentVariable($name, $previousValue, "Process")
+            }
+        }
+    }
+
+    It "restores an existing high-DPI layer when process creation fails" `
+        -Skip:([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
+        $name = "__COMPAT_LAYER"
+        $previousValue = [Environment]::GetEnvironmentVariable($name, "Process")
+        try {
+            [Environment]::SetEnvironmentVariable($name, "RunAsInvoker HighDpiAware", "Process")
+            $global:bfbc2LauncherTest.LaunchFailure = $true
+            { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+                -Level SP_02 -HighDpiAware } | Should Throw "mock launch failure"
+            $global:bfbc2LauncherTest.CompatLayerAtLaunch | Should Be "RunAsInvoker HighDpiAware"
+            [Environment]::GetEnvironmentVariable($name, "Process") | Should Be "RunAsInvoker HighDpiAware"
+        } finally {
+            if ($null -eq $previousValue) {
+                Remove-Item -LiteralPath "Env:\__COMPAT_LAYER" -ErrorAction SilentlyContinue
+            } else {
+                [Environment]::SetEnvironmentVariable($name, $previousValue, "Process")
+            }
+        }
+    }
+
+    It "rejects the Windows-only high-DPI option on other platforms" `
+        -Skip:([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -HighDpiAware } | Should Throw "requires Windows"
+        $global:bfbc2LauncherTest.LaunchArguments.Count | Should Be 0
+    }
+
+    It "supports opt-in renderer comparisons without changing the display or intro behavior" {
+        & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+            -Level SP_02 -GpuBackend d3d12 -ReadbackResolve full `
+            -DisableTiledSharedMemory -DisableBindlessResources -UseFuzzyAlphaEpsilon
+
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--gpu_backend=d3d12") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--readback_resolve=full") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--no-d3d12_tiled_shared_memory") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--no-d3d12_bindless") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--use_fuzzy_alpha_epsilon=true") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--no-fullscreen") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--auto_skip_mission_intro=true") | Should Be $true
+        [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($script:sourceSettings)) |
+            Should Be ([Convert]::ToBase64String($script:originalBytes))
+    }
+
+    It "passes explicit texture override controls and rejects conflicting options" {
+        & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+            -Level SP_02 -DisableTextureOverrides
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--no-texture_overrides") |
+            Should Be $true
+
+        $script:textureDirectory = Join-Path $script:fixtureRoot "texture pack"
+        & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+            -Level SP_02 -TextureOverrideDirectory $script:textureDirectory
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--texture_overrides=true") |
+            Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--texture_override_directory=`"$script:textureDirectory`"") |
+            Should Be $true
+
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+            -DisableTextureOverrides -TextureOverrideDirectory $script:textureDirectory } |
+            Should Throw "cannot be combined"
+    }
+
+    It "enables shared-memory refresh only when requested" {
+        & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+            -Level SP_02 -GpuBackend vulkan -RefreshSharedMemoryEachFrame
+
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--clear_memory_page_state=true") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--no-fullscreen") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--auto_skip_mission_intro=true") | Should Be $true
+    }
+
+    It "rejects D3D12-only comparisons when the backend is not explicitly D3D12" {
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -UseFuzzyAlphaEpsilon -GpuBackend vulkan } | Should Throw "require -GpuBackend d3d12"
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -DisableTiledSharedMemory } | Should Throw "require -GpuBackend d3d12"
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -DisableBindlessResources -GpuBackend vulkan } | Should Throw "require -GpuBackend d3d12"
+        $global:bfbc2LauncherTest.LaunchArguments.Count | Should Be 0
+    }
+
+    It "can request one local GPU trace after the confirmed mission-2 skip" {
+        & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+            -Level SP_02 -TraceGpuFrameAfterIntroSeconds 12
+
+        ($global:bfbc2LauncherTest.LaunchArguments -contains `
+            "--gameplay_gpu_trace_after_intro_ms=12000") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -match '^--trace_gpu_prefix=') |
+            Should Not BeNullOrEmpty
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--auto_skip_mission_intro=true") |
+            Should Be $true
+    }
+
+    It "rejects a post-intro GPU trace without the recognized skip" {
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -Level SP_01 -TraceGpuFrameAfterIntroSeconds 12 } |
+            Should Throw "requires the automatic SP_02 intro skip"
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -Level SP_02 -KeepIntro -TraceGpuFrameAfterIntroSeconds 12 } |
+            Should Throw "requires the automatic SP_02 intro skip"
+        $global:bfbc2LauncherTest.LaunchArguments.Count | Should Be 0
     }
 
     It "warns when scalar denormal flushing is explicitly enabled" {

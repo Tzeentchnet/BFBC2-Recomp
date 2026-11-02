@@ -24,6 +24,8 @@
 #include <vector>
 
 #include <rex/cvar.h>
+#include <rex/graphics/command_processor.h>
+#include <rex/graphics/flags.h>
 #include <rex/graphics/graphics_system.h>
 #include <rex/graphics/shared_memory.h>
 #include <rex/input/input.h>
@@ -33,6 +35,7 @@
 #include <rex/system/function_dispatcher.h>
 #include <rex/system/kernel_state.h>
 #include <rex/system/util/object_table.h>
+#include <rex/system/xmemory.h>
 #include <rex/system/xthread.h>
 
 #ifdef _WIN32
@@ -41,6 +44,7 @@
 
 #include "generated/default/bfbc2_recomp_init.h"
 
+#include "bfbc2_guest_memory.h"
 #include "bfbc2_intro_skip.h"
 
 REXCVAR_DECLARE(std::string, campaign_level);
@@ -51,6 +55,8 @@ REXCVAR_DEFINE_BOOL(guest_sampler, false, "BFBC2/Debug",
 REXCVAR_DEFINE_INT32(guest_sampler_window_seconds, 10, "BFBC2/Debug",
                      "Seconds per --guest_sampler reporting window")
     .range(1, 120);
+REXCVAR_DEFINE_BOOL(guest_physical_memory_trace, false, "BFBC2/Debug",
+                    "Periodically log reserved and free guest physical memory");
 REXCVAR_DEFINE_INT32(auto_start_campaign_hold_ms, 0, "BFBC2/Debug",
                      "Debug hold on the guest main thread before starting the campaign")
     .range(0, 60000);
@@ -64,6 +70,9 @@ REXCVAR_DEFINE_BOOL(gameplay_intro_trace, false, "BFBC2/Debug",
                     "Trace mission cutscene playback and skip input");
 REXCVAR_DEFINE_BOOL(auto_skip_mission_intro, false, "BFBC2/Debug",
                     "Skip a recognized mission intro once using Xbox Back");
+REXCVAR_DEFINE_INT32(gameplay_gpu_trace_after_intro_ms, 0, "BFBC2/Debug",
+                     "Capture one GPU frame this many milliseconds after a confirmed intro skip")
+    .range(0, 120000);
 
 namespace bfbc2 {
 namespace {
@@ -2760,6 +2769,45 @@ struct PendingGameFunction {
   PPCFunc* function;
 };
 
+void RunGuestPhysicalMemorySampler(rex::Runtime* runtime, std::atomic<bool>& stop_requested,
+                                   std::condition_variable& condition, std::mutex& mutex) {
+  auto* heap = runtime->memory()->GetPhysicalHeap();
+  if (!heap) {
+    REXLOG_ERROR("[GuestMemory] physical heap is unavailable");
+    return;
+  }
+
+  bool was_low = false;
+  while (!stop_requested.load()) {
+    const uint32_t total_pages = heap->GetTotalPageCount();
+    const uint32_t free_pages = heap->GetUnreservedPageCount();
+    const uint32_t page_size = heap->page_size();
+    const auto snapshot = MakeGuestPhysicalMemorySnapshot(total_pages, free_pages, page_size);
+    if (!snapshot) {
+      REXLOG_ERROR("[GuestMemory] invalid physical heap statistics: total_pages={} "
+                   "free_pages={} page_size={}",
+                   total_pages, free_pages, page_size);
+      return;
+    }
+
+    REXLOG_INFO("[GuestMemory] physical_total_bytes={} reserved_bytes={} free_bytes={} "
+                "page_size={}",
+                snapshot->total_bytes, snapshot->reserved_bytes, snapshot->free_bytes, page_size);
+    if (snapshot->IsLow() && !was_low) {
+      REXLOG_WARN("[GuestMemory] guest physical free space is below {} bytes; "
+                  "allocations may fail earlier due to fragmentation",
+                  kLowGuestPhysicalMemoryBytes);
+    }
+    was_low = snapshot->IsLow();
+
+    std::unique_lock lock(mutex);
+    if (condition.wait_for(lock, std::chrono::seconds(10),
+                           [&stop_requested]() { return stop_requested.load(); })) {
+      return;
+    }
+  }
+}
+
 constexpr PendingGameFunction kPendingGameFunctions[] = {
     {0x82C6F590, &PendingGameFunction82C6F590}, {0x82E02108, &PendingGameFunction82E02108},
     {0x82EAFC18, &PendingGameFunction82EAFC18}, {0x82EB0558, &PendingGameFunction82EB0558},
@@ -2780,6 +2828,15 @@ void GameplayTest::Start(rex::Runtime* runtime, rex::system::XThread* thread) {
       RunGuestSampler(runtime, stop_requested_, monitor_condition_, monitor_mutex_);
     });
   }
+  if (REXCVAR_GET(guest_physical_memory_trace) && !memory_sampler_thread_.joinable()) {
+    if (!runtime || !runtime->memory()) {
+      REXLOG_ERROR("--guest_physical_memory_trace requires initialized guest memory");
+    } else {
+      memory_sampler_thread_ = std::thread([this, runtime]() {
+        RunGuestPhysicalMemorySampler(runtime, stop_requested_, monitor_condition_, monitor_mutex_);
+      });
+    }
+  }
   if (!REXCVAR_GET(auto_start_campaign)) {
     if (REXCVAR_GET(auto_skip_mission_intro)) {
       REXLOG_ERROR("--auto_skip_mission_intro requires --auto_start_campaign");
@@ -2790,12 +2847,22 @@ void GameplayTest::Start(rex::Runtime* runtime, rex::system::XThread* thread) {
     if (REXCVAR_GET(friendly_position_trace)) {
       REXLOG_ERROR("--friendly_position_trace requires --auto_start_campaign");
     }
+    if (REXCVAR_GET(gameplay_gpu_trace_after_intro_ms)) {
+      REXLOG_ERROR("--gameplay_gpu_trace_after_intro_ms requires --auto_start_campaign");
+    }
     return;
   }
   if (!runtime || !thread) {
     REXLOG_ERROR(
         "--auto_start_campaign cannot start without a runtime and main "
         "guest thread");
+    return;
+  }
+  if (REXCVAR_GET(gameplay_gpu_trace_after_intro_ms) &&
+      (!REXCVAR_GET(auto_skip_mission_intro) || REXCVAR_GET(trace_gpu_prefix).empty())) {
+    REXLOG_ERROR(
+        "--gameplay_gpu_trace_after_intro_ms requires --auto_skip_mission_intro and "
+        "a --trace_gpu_prefix directory");
     return;
   }
 
@@ -2931,6 +2998,31 @@ void GameplayTest::Start(rex::Runtime* runtime, rex::system::XThread* thread) {
         }
       }
     }
+    if (REXCVAR_GET(gameplay_gpu_trace_after_intro_ms)) {
+      bool intro_confirmed;
+      {
+        std::lock_guard lock(g_intro_skip_mutex);
+        intro_confirmed = g_intro_skip_gate.phase() == IntroSkipGate::Phase::kConfirmed;
+      }
+      if (!intro_confirmed) {
+        REXLOG_ERROR("[GpuTrace] cannot capture: the opening skip was not confirmed");
+        return;
+      }
+      if (wait_or_stop(std::chrono::milliseconds(REXCVAR_GET(gameplay_gpu_trace_after_intro_ms)))) {
+        return;
+      }
+      auto* graphics =
+          dynamic_cast<rex::graphics::GraphicsSystem*>(runtime->graphics_system());
+      auto* command_processor = graphics ? graphics->command_processor() : nullptr;
+      if (!command_processor) {
+        REXLOG_ERROR("[GpuTrace] cannot capture: graphics command processor is unavailable");
+        return;
+      }
+      command_processor->CallInThread([graphics]() {
+        REXLOG_INFO("[GpuTrace] requesting one frame after the opening skip");
+        graphics->RequestFrameTrace();
+      });
+    }
     if (REXCVAR_GET(friendly_order_trace) || REXCVAR_GET(friendly_position_trace)) {
       bool observed_positions = false;
       for (uint32_t sample = 0; sample < 90; ++sample) {
@@ -2954,6 +3046,9 @@ void GameplayTest::Shutdown() {
   }
   if (sampler_thread_.joinable()) {
     sampler_thread_.join();
+  }
+  if (memory_sampler_thread_.joinable()) {
+    memory_sampler_thread_.join();
   }
   ShutdownFriendlyGpuWriteTrace();
 }
