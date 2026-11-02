@@ -5,14 +5,19 @@ PowerShell from the repository root and the Windows AMD64 debug preset.
 
 ## Known setup limitation
 
-A clean SDK patch sequence currently fails on an overlapping VFS patch after
-applying the scalar patch. On the existing dirty SDK, the graphics patch also
-fails both forward and reverse checks after the texture-override patch modifies
-some of the same files, so an initializer rerun can stop there. The two patches
-have been verified in order using an isolated index. The handle-table patch
-also fails both checks on the dirty SDK. Do not reset an existing dirty SDK to
-work around these issues. See [handoff.md](../../handoff.md) for the checks
-performed.
+As of 2026-11-02, the complete SDK patch sequence applies cleanly to the
+pinned `7eb0faf` base. The full-path VFS patch was regenerated to apply after
+the longest-match patch. The resulting tree matches the previously validated
+SDK commit; see
+[SDK reproducibility](./NativeRenderingPlan.md#sdk-reproducibility).
+
+Rerunning the initializer on an already initialized SDK is still not
+idempotent. It checks each patch in isolation. The texture-override patch
+modifies lines that the graphics memory and readback patch introduced, so the
+graphics patch fails both forward and reverse checks against the final tree,
+and the rerun stops there. Every other SDK patch reverse-checks cleanly, so
+none would be applied twice. Do not reset an existing initialized SDK to work
+around this. See [handoff.md](../../handoff.md) for earlier checks.
 
 ## Supported disc
 

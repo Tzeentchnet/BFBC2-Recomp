@@ -1,62 +1,8 @@
 diff --git a/src/filesystem/virtual_file_system.cpp b/src/filesystem/virtual_file_system.cpp
-index b56664b..7c25102 100644
+index 7df5f52..7c25102 100644
 --- a/src/filesystem/virtual_file_system.cpp
 +++ b/src/filesystem/virtual_file_system.cpp
-@@ -16,6 +16,7 @@
- #include <mutex>
- #include <string>
- #include <string_view>
-+#include <unordered_map>
- 
- #include <rex/filesystem/vfs.h>
- #include <rex/logging.h>
-@@ -176,6 +177,23 @@ bool ConsumeTeamProfileBackgroundLogBudget() {
-   return true;
- }
- 
-+using SymbolicLinkMap = std::unordered_map<std::string, std::string>;
-+
-+SymbolicLinkMap::const_iterator FindLongestMatchingSymbolicLink(
-+    const SymbolicLinkMap& symlinks, std::string_view path) {
-+  auto match = symlinks.cend();
-+  for (auto it = symlinks.cbegin(); it != symlinks.cend(); ++it) {
-+    if (!rex::string::utf8_starts_with_case(path, it->first)) {
-+      continue;
-+    }
-+    if (match == symlinks.cend() || it->first.size() > match->first.size() ||
-+        (it->first.size() == match->first.size() && it->first < match->first)) {
-+      match = it;
-+    }
-+  }
-+  return match;
-+}
-+
- }  // namespace
- 
- VirtualFileSystem::VirtualFileSystem() {}
-@@ -229,9 +247,7 @@ bool VirtualFileSystem::UnregisterSymbolicLink(const std::string_view path) {
- }
- 
- bool VirtualFileSystem::FindSymbolicLink(const std::string_view path, std::string& target) {
--  auto it = std::find_if(symlinks_.cbegin(), symlinks_.cend(), [&](const auto& s) {
--    return rex::string::utf8_starts_with_case(path, s.first);
--  });
-+  auto it = FindLongestMatchingSymbolicLink(symlinks_, path);
-   if (it == symlinks_.cend()) {
-     return false;
-   }
-@@ -243,9 +259,7 @@ bool VirtualFileSystem::ResolveSymbolicLink(const std::string_view path, std::st
-   result = path;
-   bool was_resolved = false;
-   while (true) {
--    auto it = std::find_if(symlinks_.cbegin(), symlinks_.cend(), [&](const auto& s) {
--      return rex::string::utf8_starts_with_case(result, s.first);
--    });
-+    auto it = FindLongestMatchingSymbolicLink(symlinks_, result);
-     if (it == symlinks_.cend()) {
-       break;
-     }
-@@ -371,29 +385,27 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry, const std::string_view p
+@@ -385,8 +385,15 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry, const std::string_view p
    Entry* parent_entry = nullptr;
    Entry* entry = nullptr;
  
@@ -73,13 +19,7 @@ index b56664b..7c25102 100644
      parent_entry = !root_entry ? ResolvePath(base_path) : root_entry->ResolvePath(base_path);
      if (!parent_entry) {
        *out_action = FileAction::kDoesNotExist;
--      LogSkate3ChanCenterStreamFileOpen("missing-parent", path, {}, X_STATUS_NO_SUCH_FILE,
-+      LogSkate3ChanCenterStreamFileOpen("missing-parent", path, {}, X_STATUS_OBJECT_PATH_NOT_FOUND,
-                                         static_cast<uint32_t>(*out_action), desired_access,
-                                         static_cast<uint32_t>(creation_disposition));
--      return X_STATUS_NO_SUCH_FILE;
-+      return X_STATUS_OBJECT_PATH_NOT_FOUND;
-     }
+@@ -398,16 +405,7 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry, const std::string_view p
  
      auto file_name = rex::string::utf8_find_name_from_guest_path(path);
      entry = parent_entry->GetChild(file_name);
@@ -97,16 +37,3 @@ index b56664b..7c25102 100644
      entry = !root_entry ? ResolvePath(path) : root_entry->GetChild(path);
    }
  
-@@ -426,10 +438,10 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry, const std::string_view p
-       // Must exist.
-       if (!entry) {
-         *out_action = FileAction::kDoesNotExist;
--        LogSkate3ChanCenterStreamFileOpen("missing-entry", path, {}, X_STATUS_NO_SUCH_FILE,
-+        LogSkate3ChanCenterStreamFileOpen("missing-entry", path, {}, X_STATUS_OBJECT_NAME_NOT_FOUND,
-                                           static_cast<uint32_t>(*out_action), desired_access,
-                                           static_cast<uint32_t>(creation_disposition));
--        return X_STATUS_NO_SUCH_FILE;
-+        return X_STATUS_OBJECT_NAME_NOT_FOUND;
-       }
-       break;
-     case FileDisposition::kCreate:

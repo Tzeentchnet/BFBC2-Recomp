@@ -30,6 +30,7 @@ $SdkHandleTablePatch = Join-Path $RepoRoot "patches\rexglue-handle-table-and-io-
 $SdkVfsStatusCodesPatch = Join-Path $RepoRoot "patches\rexglue-vfs-status-codes.patch"
 $SdkVfsLongestSymbolicLinkPatch = Join-Path $RepoRoot "patches\rexglue-vfs-longest-symbolic-link.patch"
 $SdkVfsFullPathSymbolicLinkPatch = Join-Path $RepoRoot "patches\rexglue-vfs-full-path-symbolic-link.patch"
+$SdkNativeRenderObserversPatch = Join-Path $RepoRoot "patches\rexglue-native-render-observers.patch"
 
 function Invoke-Git {
     param([string[]]$Arguments)
@@ -163,6 +164,11 @@ Apply-GitPatch `
     -Repository $SdkPath `
     -PatchPath $SdkVfsFullPathSymbolicLinkPatch `
     -Description "ReXGlue full-path symbolic-link fallback"
+
+Apply-GitPatch `
+    -Repository $SdkPath `
+    -PatchPath $SdkNativeRenderObserversPatch `
+    -Description "ReXGlue native-render frame and draw observers"
 
 $moduleLines = & git -C $SdkPath config -f .gitmodules --get-regexp "^submodule\..*\.path$"
 if ($LASTEXITCODE -ne 0) {

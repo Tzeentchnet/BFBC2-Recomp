@@ -1,0 +1,173 @@
+diff --git a/include/rex/graphics/native_guest_renderer.h b/include/rex/graphics/native_guest_renderer.h
+index a2ce48c..26521a2 100644
+--- a/include/rex/graphics/native_guest_renderer.h
++++ b/include/rex/graphics/native_guest_renderer.h
+@@ -46,6 +46,32 @@ bool TryRenderNativeGuestOutput(const NativeGuestOutputRenderContext& context);
+ // setup entirely when none is (non-Skate titles / renderer disabled).
+ bool HasNativeGuestOutputRenderer();
+ 
++// Called on the guest thread after VdSwap has written the swap packet. This is
++// the authoritative guest frame boundary, independent of the host graphics
++// backend and earlier than presentation on the command-processor thread.
++using GuestFrameBoundaryObserver = void (*)(void* user_data);
++void SetGuestFrameBoundaryObserver(GuestFrameBoundaryObserver observer, void* user_data);
++void NotifyGuestFrameBoundary();
++
++// Called on the command-processor thread before each non-resolve guest draw.
++// The register view is callback-scoped and contains 512 float4 constants as
++// raw host-endian IEEE-754 words.
++struct GuestDrawObservation {
++  const uint32_t* shader_float_constants = nullptr;
++  uint32_t shader_float_constant_count = 0;
++  uint32_t primitive_type = 0;
++  uint32_t index_count = 0;
++  uint32_t surface_pitch = 0;
++  bool has_vertex_shader = false;
++  bool has_pixel_shader = false;
++};
++
++using GuestDrawObserver = void (*)(
++    const GuestDrawObservation& observation, void* user_data);
++void SetGuestDrawObserver(GuestDrawObserver observer, void* user_data);
++void NotifyGuestDraw(const GuestDrawObservation& observation);
++bool HasGuestDrawObserver();
++
+ // True while the registered renderer actually replaced the last presented
+ // frame (false when it yields to the emulated output).
+ bool IsNativeGuestOutputActive();
+diff --git a/include/rex/graphics/native_rhi.h b/include/rex/graphics/native_rhi.h
+index d2bdcd4..30bb6c2 100644
+--- a/include/rex/graphics/native_rhi.h
++++ b/include/rex/graphics/native_rhi.h
+@@ -32,6 +32,7 @@ namespace rex::graphics::nrhi {
+ 
+ inline constexpr uint32_t kRowPitchAlignment = 256;
+ inline constexpr uint32_t kBufferOffsetAlignment = 256;
++inline constexpr uint32_t kTexturePlacementAlignment = 512;
+ 
+ enum class Backend : uint32_t {
+   kD3D12,
+diff --git a/src/graphics/d3d12/command_processor.cpp b/src/graphics/d3d12/command_processor.cpp
+index d96b100..805466e 100644
+--- a/src/graphics/d3d12/command_processor.cpp
++++ b/src/graphics/d3d12/command_processor.cpp
+@@ -2492,6 +2492,20 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+   const RegisterFile& regs = *register_file_;
+ 
+   xenos::EdramMode edram_mode = regs.Get<reg::RB_MODECONTROL>().edram_mode;
++  if (edram_mode != xenos::EdramMode::kCopy &&
++      HasGuestDrawObserver()) {
++    GuestDrawObservation observation;
++    observation.shader_float_constants =
++        &register_file_->values[XE_GPU_REG_SHADER_CONSTANT_000_X];
++    observation.shader_float_constant_count = 512;
++    observation.primitive_type = uint32_t(primitive_type);
++    observation.index_count = index_count;
++    observation.surface_pitch =
++        regs.Get<reg::RB_SURFACE_INFO>().surface_pitch;
++    observation.has_vertex_shader = active_vertex_shader() != nullptr;
++    observation.has_pixel_shader = active_pixel_shader() != nullptr;
++    NotifyGuestDraw(observation);
++  }
+   if (edram_mode == xenos::EdramMode::kCopy) {
+     // Special copy handling.
+ #ifdef REXGLUE_ENABLE_PERF_COUNTERS
+diff --git a/src/graphics/native_guest_renderer.cpp b/src/graphics/native_guest_renderer.cpp
+index dd39116..7850e81 100644
+--- a/src/graphics/native_guest_renderer.cpp
++++ b/src/graphics/native_guest_renderer.cpp
+@@ -54,6 +54,10 @@ namespace {
+ 
+ std::atomic<NativeGuestOutputRenderer> g_renderer{nullptr};
+ std::atomic<void*> g_renderer_user_data{nullptr};
++std::atomic<GuestFrameBoundaryObserver> g_frame_boundary_observer{nullptr};
++std::atomic<void*> g_frame_boundary_user_data{nullptr};
++std::atomic<GuestDrawObserver> g_draw_observer{nullptr};
++std::atomic<void*> g_draw_observer_user_data{nullptr};
+ // True while the registered renderer actually replaced the last presented
+ // frame (false when it yields: menus, early-outs, no renderer).
+ std::atomic<bool> g_native_output_active{false};
+@@ -84,6 +88,37 @@ bool HasNativeGuestOutputRenderer() {
+   return g_renderer.load(std::memory_order_acquire) != nullptr;
+ }
+ 
++void SetGuestFrameBoundaryObserver(GuestFrameBoundaryObserver observer, void* user_data) {
++  g_frame_boundary_user_data.store(user_data, std::memory_order_release);
++  g_frame_boundary_observer.store(observer, std::memory_order_release);
++}
++
++void NotifyGuestFrameBoundary() {
++  GuestFrameBoundaryObserver observer =
++      g_frame_boundary_observer.load(std::memory_order_acquire);
++  if (observer != nullptr) {
++    observer(g_frame_boundary_user_data.load(std::memory_order_acquire));
++  }
++}
++
++void SetGuestDrawObserver(GuestDrawObserver observer, void* user_data) {
++  g_draw_observer_user_data.store(user_data, std::memory_order_release);
++  g_draw_observer.store(observer, std::memory_order_release);
++}
++
++void NotifyGuestDraw(const GuestDrawObservation& observation) {
++  GuestDrawObserver observer =
++      g_draw_observer.load(std::memory_order_acquire);
++  if (observer != nullptr) {
++    observer(observation,
++             g_draw_observer_user_data.load(std::memory_order_acquire));
++  }
++}
++
++bool HasGuestDrawObserver() {
++  return g_draw_observer.load(std::memory_order_acquire) != nullptr;
++}
++
+ void SetNativeGuestOutputPostProcessor(NativeGuestOutputPostProcessor post_processor,
+                                        void* user_data) {
+   g_post_processor_user_data.store(user_data, std::memory_order_release);
+diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
+index 91bdc6d..ba56e86 100644
+--- a/src/graphics/vulkan/command_processor.cpp
++++ b/src/graphics/vulkan/command_processor.cpp
+@@ -4062,6 +4062,20 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+   };
+ 
+   xenos::EdramMode edram_mode = regs.Get<reg::RB_MODECONTROL>().edram_mode;
++  if (edram_mode != xenos::EdramMode::kCopy &&
++      HasGuestDrawObserver()) {
++    GuestDrawObservation observation;
++    observation.shader_float_constants =
++        &register_file_->values[XE_GPU_REG_SHADER_CONSTANT_000_X];
++    observation.shader_float_constant_count = 512;
++    observation.primitive_type = uint32_t(prim_type);
++    observation.index_count = index_count;
++    observation.surface_pitch =
++        regs.Get<reg::RB_SURFACE_INFO>().surface_pitch;
++    observation.has_vertex_shader = active_vertex_shader() != nullptr;
++    observation.has_pixel_shader = active_pixel_shader() != nullptr;
++    NotifyGuestDraw(observation);
++  }
+   if (edram_mode == xenos::EdramMode::kCopy) {
+     // Special copy handling.
+     if (debug_log_frame) {
+diff --git a/src/kernel/xboxkrnl/xboxkrnl_video.cpp b/src/kernel/xboxkrnl/xboxkrnl_video.cpp
+index 73f5c99..a2083dd 100644
+--- a/src/kernel/xboxkrnl/xboxkrnl_video.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_video.cpp
+@@ -18,6 +18,7 @@
+ #include <rex/cvar.h>
+ #include <rex/graphics/flags.h>
+ #include <rex/graphics/graphics_system.h>
++#include <rex/graphics/native_guest_renderer.h>
+ #include <rex/graphics/pipeline/texture/info.h>
+ #include <rex/graphics/video_mode_util.h>
+ #include <rex/graphics/xenos.h>
+@@ -516,6 +517,8 @@ void VdSwap_entry(mapped_void buffer_ptr,      // ptr into primary ringbuffer
+   for (uint32_t i = offset; i < 64; i++) {
+     dwords[i] = xenos::MakePacketType2();
+   }
++
++  rex::graphics::NotifyGuestFrameBoundary();
+ }
+ 
+ void RegisterVideoExports(rex::runtime::ExportResolver* export_resolver,
