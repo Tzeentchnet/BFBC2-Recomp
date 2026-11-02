@@ -17,97 +17,124 @@ This is a parallel track to the gameplay objective above. Work is on branch
 results are in
 [NativeRenderingPlan.md](./docs/Implementation/NativeRenderingPlan.md); read
 its "Implementation status and audit" section first, then "Draw-coverage
-results". Recent commits: `58dd6bf` (camera from the main-scene pass),
-`51cfd6a` (overlay mode), and `4dcecfa` (draw-coverage oracle). The SDK
-patches were not changed this session.
+results", "Unplaced-match policy", and "Strict static mode results". Recent
+commits: `58dd6bf` (camera from the main-scene pass), `51cfd6a` (overlay
+mode), `4dcecfa` (draw-coverage oracle), and `d1f9777` (shared-signature
+policy and strict `static` mode). The SDK patches were not changed in the
+last two sessions.
 
 ### Current state
 
-- Modes: `bfbc2_native_render_mode=off|diagnostic|overlay`, default `off`,
-  D3D12 only. `diagnostic` replaces the guest output. `overlay` keeps the
-  emulated frame and blends the native static scene over it at 50%, as a
-  guest-output post-processor.
+- Modes: `bfbc2_native_render_mode=off|diagnostic|overlay|static`, default
+  `off`, D3D12 only. `diagnostic` replaces the guest output. `overlay` keeps
+  the emulated frame and blends the native static scene over it at 50%, as
+  a guest-output post-processor. `static` is the strict mode (option 4,
+  done): it replaces the output only for frames that pass every check and
+  yields the rest to emulation.
 - Frame boundary: the SDK observer patch adds a command-processor swap
   observer that runs before `IssueSwap`. One snapshot is published per
   command swap, so camera and presented frame are coherent. The renderer
   ignores any snapshot from another frame. `VdSwap` is recorded only as
   `guest_frame_token`.
-- Camera: `c188-c195` is zero in steady-state gameplay. The old decoder had
-  latched a camera from the first gameplay frames and reused it forever.
-  The camera now comes from BFBC2's per-object vertex constants: `c0-c3`
-  world, `c4-c7` world-view-projection, `c8-c11` view, `c12` eye. These are
-  read only from the main-scene pass, selected by
+- Camera: from BFBC2's per-object vertex constants (`c0-c3` world, `c4-c7`
+  world-view-projection, `c8-c11` view, `c12` eye), read only from the
+  main-scene pass selected by
   [bfbc2_pass_census.cpp](./src/bfbc2_pass_census.cpp). Only the view and
-  the x/y projection scales (1.3547, 2.4083) come from the guest; depth uses
-  a native infinite-far projection with near 0.1, because the guest varies
-  its depth mapping per pass and object. In SP_02 a camera exists from
-  command frame ~719, and from ~789 every frame selects the main pass.
-- Draw coverage (option 5, done): [bfbc2_draw_coverage.cpp](./src/bfbc2_draw_coverage.cpp).
-  Each LOD0-2 subset of a placed mesh has a signature: index count plus an
-  FNV-1a hash of its raw index bytes (99 for SP_02). Draws with a
-  signature's index count have their guest index bytes hashed in
-  `FrameCapture::ObserveCoverage`. A match maps to a placement by
-  translation and rotation, using either `c0-c2` world with `c4-c7` clip,
-  or `c4-c6` world with `c0-c3` clip. Every snapshot carries a
-  `StaticCoverage`. `--bfbc2_native_render_coverage_filter=true` (launcher
-  `-CoverageFilter`) draws only the main-pass placements.
-- Correction: the main pass *does* draw supported meshes in the opening
-  view. The previous session's "none" came from matching shadow-pass index
-  buffer addresses; the main pass uses another LOD. Those draws are in a
-  second main-target census group (group 14 in the logs). It has the same
-  render state as the `*` group but no decodable per-object camera, so main
-  coverage now spans every group with the main target's key apart from the
-  camera hash.
-- Steady state from frame 900: 47 of 67 main-pass matches placed, covering
-  27 placements, with `clip_agree=47/47` and a maximum relative error of
-  about 2.5e-6. Native placement times the native camera reproduces the
-  guest's own object-to-clip x/y/w rows. **Placement and camera alignment
-  is proven numerically.** Pixel alignment on a visible object is still
-  unproven: vertex decoding is unchecked, and the overlay has no emulated
-  depth, so placed objects still show over foreground snow and the weapon.
-- `resolved=false` in every frame: 20 main-pass matches map to no
-  placement. At least 9 are short index buffers (6, 33, or 75 indices) at
-  a Corner placement's origin but yawed 90 or 180 degrees from it. Short
-  index data is byte-identical across meshes, so signatures collide.
-- Shutdown (audit finding 7) is fixed on the BFBC2 side: the mode is set off
-  under the render mutex before state is released. It has not been exercised
-  by a window close; all runs ended by launcher timeout.
+  the x/y projection scales come from the guest; depth uses a native
+  infinite-far projection with near 0.1. `c188-c195` is zero in steady state.
+- Draw coverage: [bfbc2_draw_coverage.cpp](./src/bfbc2_draw_coverage.cpp).
+  Each LOD0-2 subset of a placed mesh has a signature (index count plus
+  FNV-1a of its raw index bytes; 99 in SP_02). Matching draws are hashed in
+  `FrameCapture::ObserveCoverage` and mapped to a placement by translation
+  and rotation from either constant layout. The main pass spans every census
+  group with the main target's key apart from the camera hash. Steady state
+  from frame 900: 67 main-pass matches, 47 placed on 27 placements,
+  `clip_agree=47/47`. **Placement and camera alignment is proven
+  numerically.**
+- Unplaced-match policy (step 1 of the last handoff, done): every unplaced
+  main-pass match is logged as `[Coverage] token=N unplaced ...` with index
+  count, translation, and nearest placement. All 20 in SP_02 are other meshes
+  whose index data equals a placed subset's. The evidence per class is in the
+  plan's "Unplaced-match policy" table, checked against the frame-1500 dump.
+  At startup,
+  [bfbc2_static_scene.cpp](./src/bfbc2_static_scene.cpp)
+  `MarkSharedSignatures` hashes all 657 MeshData resources in the level
+  archive (30 do not parse). It marks placed signatures that another mesh
+  shares (`StaticDrawSignature::shared`; 6 of 99, on 10 subsets). Unplaced
+  matches of shared signatures count as `main_ambiguous_draws` and do not
+  block `main_pass_resolved()`. SP_02 now logs `main_ambiguous=20
+  resolved=true`.
+- Strict mode (step 2, done): `ClassifyStaticFrame` in
+  [bfbc2_scene_snapshot.cpp](./src/bfbc2_scene_snapshot.cpp) returns one
+  `StaticFrameDecision` per frame. `RenderStatic` in
+  [bfbc2_native_renderer.cpp](./src/bfbc2_native_renderer.cpp) adds
+  `assets-not-ready` and `renderer-error`, draws only the main-pass
+  placements when native, and logs `[NativeStatic]` decision changes and a
+  summary every 300 frames. Two SP_02 runs were native for every frame from
+  command frame 793 to the timeout at frame 1800 (streaks of 1,008 and
+  1,010). Every yield was `incomplete` (before frame 723 and during the
+  771-792 transition). A screenshot showed the stone and BuildingBlocks on
+  the cleared background with the fallback checker material.
+- Level identity is inferred, not observed. A frame is native only if
+  placed main-pass draws agree with this level's DBX placements, so another
+  level yields as `no-placements`. A real observation was not possible in
+  project code: the guest opens other levels' `level-00.fbrb` through
+  symbolic links to the game device. Only the selected level's overlay goes
+  through the project's cache device.
+- Known gaps in `static`: substitute materials (about half the draws) do
+  not reject a frame. Only static placements are drawn, without terrain,
+  characters, or occlusion by geometry the native scene lacks. A placed
+  match of a shared signature still counts as covering the placement.
+- `diagnostic` and `overlay` were refactored onto shared
+  `BeginOutputPass`/`EndOutputPass` helpers. Overlay with `-CoverageFilter`
+  was re-run and still draws (31 placements at frame 729). `diagnostic`
+  was not re-run after the refactor.
+- Shutdown (audit finding 7) is fixed on the BFBC2 side, but no window
+  close has exercised it; all runs ended by launcher timeout.
 
 ### How to run and inspect
 
 ```powershell
 cmake --build out/build/win-amd64-debug --target bfbc2_recomp
-.\scripts\Start-NativeRenderingTest.ps1 -Mode overlay -PassCensusInterval 300 -TimeoutSeconds 140
+.\scripts\Start-NativeRenderingTest.ps1 -Mode static -PassCensusInterval 300 -TimeoutSeconds 140
 .\scripts\Start-NativeRenderingTest.ps1 -Mode overlay -CoverageFilter -PassCensusInterval 300 -TimeoutSeconds 130
 .\scripts\Start-NativeRenderingTest.ps1 -ConstantDumpFrame 1500 -TimeoutSeconds 130
 ```
 
 - A timeout exception is the normal end of these runs. Read the printed log.
 - `[PassCensus]` lines list per-frame passes; `*` marks the main pass.
-- `[Coverage]` lines precede each census: totals, `clip_agree`, then
-  `placed/matched by pass` per census group. The expected values are in
-  [Testing](./docs/Implementation/Testing.md#draw-coverage).
+- `[Coverage]` lines precede each census: totals (including
+  `main_ambiguous`), per-group counts, then one `unplaced` line per
+  unplaced main-pass match. A `shared=false` line is a required placement
+  that the native scene lacks.
+- `[NativeStatic]` lines appear only in `static` mode. The expected values
+  for all of these are in
+  [Testing](./docs/Implementation/Testing.md#strict-static-mode).
 - Constant dumps go to `out\runs\constants-<run>.bin` (~20 MB, game-derived,
   keep local). Analyze them with
   [scripts/research](./scripts/research): `analyze_camera_layout.py`,
   `match_static_placements.py`, `analyze_main_target_placements.py` (clip
   agreement on the main target), and `dump_constants.py`. Run them with
   `python -I`; they need numpy. `out\runs\constants-20261102-104357-622d5472.bin`
-  is a frame-1500 dump of the opening view.
-- Placement CSV: `bfbc2_static_scene_test.exe <overlay.fbrb> <instances.csv>`.
-  The merged SP_02 level is the ~176 MB `overlay-*.fbrb` in
+  is a frame-1500 dump of the opening view. To see which draws share a world
+  with a given translation, compare `c4-c6` (or `c0-c2`) column 3 across the
+  1280-pitch main-target records; subsets of one object share the world
+  matrix.
+- `bfbc2_static_scene_test.exe <overlay.fbrb> [instances.csv]` prints the
+  scene, the MeshData scan, and each placed subset whose signature is
+  shared. The merged SP_02 level is the ~176 MB `overlay-*.fbrb` in
   `C:\Users\KENP\Documents\bfbc2_recomp\cache\bfbc2_package_overlays_v1`.
   It was `overlay-20dd2aacbecfbcf2.fbrb` this session; the name is a cache
-  hash and can change.
+  hash and can change. The scan takes under 3 seconds.
 - Screenshots: no repository tool exists. Use `PrintWindow` (flags 3) on
-  the `bfbc2_recomp` window from a PowerShell script run alongside the
-  launcher, for example via `Start-Job`. The 1280x720 output appeared in the
+  the `bfbc2_recomp` window from a PowerShell script started with
+  `Start-Job` before the launcher. The 1280x720 output appears in the
   top-left of a 1920x1080 capture because of DPI scaling.
 - Unit tests: `bfbc2_draw_coverage_test`, `bfbc2_pass_census_test`,
-  `bfbc2_xenos_camera_test`, `bfbc2_scene_snapshot_test`,
-  `bfbc2_static_scene_test`, and `bfbc2_native_renderer_test`. Launcher:
-  `Invoke-Pester tests/Start-GameplayTest.Tests.ps1` (30 passed, 1 skipped
-  on Windows).
+  `bfbc2_xenos_camera_test`, `bfbc2_scene_snapshot_test` (includes the strict
+  classifier), `bfbc2_static_scene_test`, and `bfbc2_native_renderer_test`.
+  Launcher: `Invoke-Pester tests/Start-GameplayTest.Tests.ps1` (31 passed,
+  1 skipped on Windows). All passed at `d1f9777`.
 - The SDK's synthetic input supports buttons and triggers but not sticks.
   Scripting a new viewpoint needs an SDK patch to
   `rex/kernel/xam/input_injection.h`.
@@ -132,22 +159,26 @@ The SDK's `counter_` is not a swap ordinal: it advanced by 3 per frame.
 
 ### Next steps (in order)
 
-1. **Unplaced-match policy.** Before a strict mode can require
-   `main_pass_resolved()`, decide how to treat the 20 unplaced main-pass
-   matches. Options: ignore signatures below a minimum index count, or
-   extend the observer patch with vertex-fetch addresses and hash vertex
-   data too. Log the unplaced draws' index counts and translations first.
-2. **Strict mode (option 4).** Yield unless the camera was latched this
-   frame, the level identity matches, and main-pass coverage is resolved.
-   Draw only covered placements, as the filter does now.
-3. **Visible pixel alignment.** Placement and camera are proven; vertex
+1. **Material gate for `static`.** The runtime gate requires zero silent
+   substitutions, but about half of the strict-mode draws use the fallback
+   checker. Break the 7 fallback definitions down by
+   `StaticMaterialFallbackReason` (option 8). Fix the dominant resolver
+   gap, or make `static` yield (a new decision reason) while a covered
+   placement uses a fallback material.
+2. **Visible pixel alignment.** Placement and camera are proven; vertex
    decoding and visibility are not. Either compare native vertex positions
-   with guest vertex data (needs vertex-fetch addresses), or give the
-   overlay emulated depth so occluded placements disappear.
-4. Then options 6-8: Frostbite hooks, SPIR-V/Vulkan, and material coverage
-   (233 of 492 draws still use fallback color). Measure the hashing cost in
-   a release build. Debug runs advanced exactly 300 command frames per
-   20 seconds with and without the oracle, which looks like a cap.
+   with guest vertex data, or give the native frame emulated depth so
+   occluded placements disappear. Both need vertex-fetch or depth access
+   from an SDK observer change. Vertex-data hashing would also close the
+   shared-signature gaps in the coverage policy.
+3. **Observed level identity.** Inferred identity works for SP_02. A real
+   check needs an SDK file-open observer, or a hook on Frostbite level
+   load, recording the last `levels/*/level-00.fbrb` opened.
+4. Then options 6-7: Frostbite hooks and SPIR-V/Vulkan. Re-run
+   `diagnostic` once to confirm the output-pass refactor. Measure the
+   hashing cost in a release build. Debug runs advance exactly 300 command
+   frames per 20 seconds with and without the oracle, which looks like a
+   cap.
 
 ### Session gotchas
 
@@ -155,6 +186,10 @@ The SDK's `counter_` is not a swap ordinal: it advanced by 3 per frame.
   backticks. Write edit scripts to the scratchpad as files instead.
 - Source files are CRLF in the working tree and LF in the repository
   (autocrlf). Preserve the existing line endings when rewriting files.
+  Python's `write_text` on Windows writes CRLF; use `read_bytes` and
+  `write_bytes`.
+- The Bash tool rejected long heredocs that contain apostrophes. Write
+  scripts with the file tools instead.
 
 ## Current verified state
 
