@@ -13,6 +13,8 @@
 #include <string_view>
 #include <vector>
 
+#include <fmt/format.h>
+
 #include <rex/cvar.h>
 #include <rex/graphics/native_guest_renderer.h>
 #include <rex/graphics/native_rhi.h>
@@ -26,6 +28,11 @@
 REXCVAR_DEFINE_STRING(bfbc2_native_render_mode, "off", "BFBC2/Graphics",
                       "BFBC2 native renderer mode: off, diagnostic, or overlay")
     .allowed({"off", "diagnostic", "overlay"})
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(
+    bfbc2_native_render_coverage_filter, false, "BFBC2/Graphics",
+    "Draw only the static placements that the guest drew in its main-scene "
+    "pass this frame, as matched by index-data signatures")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 namespace bfbc2 {
@@ -275,6 +282,7 @@ struct NativeRenderSystem::Impl {
   bool first_static_frame_logged = false;
   bool first_overlay_frame_logged = false;
   bool projection_diagnostics_logged = false;
+  bool coverage_filter = false;
   size_t expected_static_meshes = 0;
 
   bool EnsureStaticPipeline();
@@ -1085,12 +1093,24 @@ void NativeRenderSystem::Impl::DrawStaticScene(
     projection_diagnostics_logged = true;
   }
 
+  // With the coverage filter, only placements the guest drew in its main
+  // pass this frame are drawn; a frame without coverage draws none.
+  static const std::vector<uint32_t> kNoInstances;
+  const std::vector<uint32_t> *filter = nullptr;
+  if (coverage_filter) {
+    filter = snapshot.coverage ? &snapshot.coverage->main_instances
+                               : &kNoInstances;
+  }
+  const size_t instance_count =
+      filter ? filter->size() : snapshot.static_instances->size();
   size_t draw_count = 0;
   size_t textured_draw_count = 0;
   size_t fallback_draw_count = 0;
   size_t depth_only_subset_count = 0;
-  for (const StaticSceneInstance &instance :
-       *snapshot.static_instances) {
+  for (size_t position = 0; position < instance_count; ++position) {
+    const StaticSceneInstance &instance =
+        (*snapshot.static_instances)[filter ? (*filter)[position]
+                                            : position];
     const GpuStaticMesh *mesh =
         FindGpuStaticMesh(instance.mesh);
     StaticDrawConstants constants;
@@ -1133,15 +1153,18 @@ void NativeRenderSystem::Impl::DrawStaticScene(
       }
     }
   }
-  if (!logged) {
+  if (!logged && (!filter || instance_count != 0)) {
     REXLOG_INFO(
         "BFBC2 {} rendered {} native static instances in {} draws "
         "({} textured, {} fallback, {} depth-only subsets skipped) "
-        "using {} GPU meshes at {}x{} for command frame {}",
-        mode_name, snapshot.static_instances->size(), draw_count,
+        "using {} GPU meshes at {}x{} for command frame {}{}",
+        mode_name, instance_count, draw_count,
         textured_draw_count, fallback_draw_count,
         depth_only_subset_count, gpu_static_meshes.size(), width, height,
-        snapshot.frame_token);
+        snapshot.frame_token,
+        filter ? fmt::format(" (coverage filter, {} placed)",
+                             snapshot.static_instances->size())
+               : std::string());
     logged = true;
   }
 }
@@ -1203,6 +1226,16 @@ bool NativeRenderSystem::Start(rex::Runtime &runtime,
     impl_->content_store.Shutdown();
     impl_->frame_capture.Shutdown();
     return false;
+  }
+  auto coverage_index =
+      std::make_shared<const StaticCoverageIndex>(static_instances);
+  REXLOG_INFO(
+      "BFBC2 draw coverage indexed {} subset signatures for {} placements",
+      coverage_index->signature_count(), coverage_index->instance_count());
+  impl_->frame_capture.SetCoverageIndex(std::move(coverage_index));
+  impl_->coverage_filter = REXCVAR_GET(bfbc2_native_render_coverage_filter);
+  if (impl_->coverage_filter) {
+    REXLOG_INFO("BFBC2 native renderer draws only guest-covered placements");
   }
   impl_->expected_static_meshes = static_stats.unique_mesh_count;
   for (const StaticSceneInstance &instance : static_instances) {

@@ -16,6 +16,7 @@
 #include <utility>
 
 #include "bfbc2_dbx.h"
+#include "bfbc2_draw_coverage.h"
 #include "bfbc2_fbrb.h"
 #include "bfbc2_mesh_data.h"
 #include "bfbc2_shader_database.h"
@@ -28,7 +29,32 @@ struct VisualMesh {
   std::string material_path;
   uint64_t payload_identity = 0;
   std::shared_ptr<const std::vector<StaticSubsetMaterial>> subset_materials;
+  std::shared_ptr<const std::vector<StaticDrawSignature>> draw_signatures;
 };
+
+// Signatures of every subset's raw index data, for matching guest draws.
+void AppendDrawSignatures(std::span<const uint8_t> mesh_bytes,
+                          const MeshDataDocument &document, uint8_t lod,
+                          std::vector<StaticDrawSignature> &signatures) {
+  for (const MeshDataSubset &subset : document.subsets) {
+    uint64_t index_count = 0;
+    if (subset.primitive_type == 3) {
+      index_count = uint64_t(subset.primitive_count) * 3;
+    } else if (subset.primitive_type == 5 && subset.primitive_count != 0) {
+      index_count = uint64_t(subset.primitive_count) + 2;
+    }
+    // ParseXenonMeshData validated the index range against the resource.
+    if (index_count == 0 || index_count > UINT32_MAX) {
+      continue;
+    }
+    StaticDrawSignature signature;
+    signature.index_count = uint32_t(index_count);
+    signature.index_hash = HashIndexData(mesh_bytes.subspan(
+        subset.index_data_offset, size_t(index_count) * 2));
+    signature.lod = lod;
+    signatures.push_back(signature);
+  }
+}
 
 std::string FoldPath(std::string_view value) {
   std::string result(value);
@@ -778,9 +804,11 @@ std::optional<VisualMesh> ResolveVisualMesh(
 
   constexpr std::array<std::string_view, 3> kLods{
       "_lod0_data.res", "_lod1_data.res", "_lod2_data.res"};
-  for (std::string_view lod_suffix : kLods) {
+  std::optional<VisualMesh> result;
+  auto signatures = std::make_shared<std::vector<StaticDrawSignature>>();
+  for (size_t lod = 0; lod < kLods.size(); ++lod) {
     const FbrbEntry *mesh_entry = FindEntry(
-        archive, entry_indices, mesh_partition + std::string(lod_suffix));
+        archive, entry_indices, mesh_partition + std::string(kLods[lod]));
     if (!mesh_entry || mesh_entry->resource_type != "MeshData") {
       continue;
     }
@@ -791,7 +819,9 @@ std::optional<VisualMesh> ResolveVisualMesh(
     std::string mesh_error;
     if (!ParseXenonMeshData(mesh_bytes, mesh_document, mesh_error, {},
                             &parse_status)) {
-      if (parse_status == MeshDataParseStatus::kUnsupported) {
+      // A LOD after the rendered one only adds signatures, so it must not
+      // fail a mesh that loaded before signatures existed.
+      if (parse_status == MeshDataParseStatus::kUnsupported || result) {
         continue;
       }
       error = "cannot parse static MeshData '" + mesh_entry->path +
@@ -801,19 +831,29 @@ std::optional<VisualMesh> ResolveVisualMesh(
     if (mesh_document.mesh_type != 0 || mesh_document.unknown != 0) {
       continue;
     }
+    AppendDrawSignatures(mesh_bytes, mesh_document, uint8_t(lod),
+                         *signatures);
+    if (result) {
+      continue;
+    }
 
-    VisualMesh result;
-    result.resource_path = mesh_entry->path;
-    result.material_path =
+    // The first supported LOD is rendered; later LODs only contribute
+    // signatures for draw coverage.
+    result.emplace();
+    result->resource_path = mesh_entry->path;
+    result->material_path =
         material_entry ? material_entry->path : mesh_partition + ".dbx";
-    result.payload_identity = HashBytes(mesh_bytes);
-    result.subset_materials = material_resolver.Resolve(
+    result->payload_identity = HashBytes(mesh_bytes);
+    result->subset_materials = material_resolver.Resolve(
         mesh_partition, material_entry, mesh_document);
-    return result;
   }
 
-  ++unsupported_mesh_count;
-  return std::nullopt;
+  if (!result) {
+    ++unsupported_mesh_count;
+    return std::nullopt;
+  }
+  result->draw_signatures = std::move(signatures);
+  return result;
 }
 
 bool AppendGroupInstances(
@@ -884,6 +924,7 @@ bool AppendGroupInstances(
     instance.material.resource_path = visual->second->material_path;
     instance.material.resource_type = "DbxMaterialGraph";
     instance.subset_materials = visual->second->subset_materials;
+    instance.draw_signatures = visual->second->draw_signatures;
     const size_t transform_offset = index * 16 * 4;
     for (size_t component = 0; component < 16; ++component) {
       const float value = LoadFloatBigEndian(

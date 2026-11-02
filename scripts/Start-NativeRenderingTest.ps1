@@ -27,7 +27,9 @@ param(
     [int]$PassCensusInterval = 0,
 
     [ValidateRange(0, 1000000)]
-    [int]$ConstantDumpFrame = 0
+    [int]$ConstantDumpFrame = 0,
+
+    [switch]$CoverageFilter
 )
 
 Set-StrictMode -Version Latest
@@ -61,6 +63,9 @@ if ($PassCensusInterval -gt 0) {
 }
 if ($ConstantDumpFrame -gt 0) {
     $arguments.NativeRenderConstantDumpFrame = $ConstantDumpFrame
+}
+if ($CoverageFilter) {
+    $arguments.NativeRenderCoverageFilter = $true
 }
 
 & $launcher @arguments

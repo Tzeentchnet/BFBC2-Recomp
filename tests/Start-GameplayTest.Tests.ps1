@@ -392,6 +392,23 @@ Describe "Start-GameplayTest" {
             "--bfbc2_native_render_mode=overlay") | Should Be $true
         ($global:bfbc2LauncherTest.LaunchArguments -contains `
             "--no-native_render_suppress_emulated_draws") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -match `
+            "^--bfbc2_native_render_coverage_filter").Count | Should Be 0
+    }
+
+    It "passes the coverage filter only with native rendering" {
+        & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+            -Level SP_02 -GpuBackend d3d12 -NativeRenderMode overlay `
+            -NativeRenderCoverageFilter
+
+        ($global:bfbc2LauncherTest.LaunchArguments -contains `
+            "--bfbc2_native_render_coverage_filter=true") | Should Be $true
+
+        $global:bfbc2LauncherTest.LaunchArguments = @()
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -NativeRenderCoverageFilter -ErrorAction Stop } |
+            Should Throw "-NativeRenderCoverageFilter requires -NativeRenderMode diagnostic or overlay."
+        $global:bfbc2LauncherTest.LaunchArguments.Count | Should Be 0
     }
 
     It "rejects unsupported native renderer modes before launching" {

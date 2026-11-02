@@ -153,15 +153,24 @@ bool TestRequiresDecodedCamera() {
 
 bool TestBoundsGroups() {
   PassCensus census(2);
+  std::array<std::optional<size_t>, 3> groups;
   for (uint64_t camera = 1; camera <= 3; ++camera) {
-    census.AddDraw(MakeDraw(MakeKey(kFrontbufferWidth, kColorWrite,
-                                    kDepthTestWrite, camera),
-                            10 * uint32_t(camera)),
-                   kCamera);
+    groups[camera - 1] = census.AddDraw(
+        MakeDraw(MakeKey(kFrontbufferWidth, kColorWrite, kDepthTestWrite,
+                         camera),
+                 10 * uint32_t(camera)),
+        kCamera);
   }
+  CHECK(groups[0] == 0u);
+  CHECK(groups[1] == 1u);
+  CHECK(!groups[2]);
+  CHECK(census.AddDraw(MakeDraw(MakeKey(kFrontbufferWidth, kColorWrite,
+                                        kDepthTestWrite, 1),
+                                5),
+                       kCamera) == 0u);
   const PassCensusFrame frame = census.EndFrame(kFrontbufferWidth);
   CHECK(frame.groups.size() == 2);
-  CHECK(frame.draw_count == 3);
+  CHECK(frame.draw_count == 4);
   CHECK(frame.overflow_draws == 1);
   CHECK(frame.main_pass == 1u);
   return true;

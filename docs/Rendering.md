@@ -71,6 +71,11 @@ checking alignment. `diagnostic` replaces the output. Both modes currently:
   gameplay frames and is a fallback.
 - Reconstructs 285 SP_02 rigid instances from three static groups using
   16 unique meshes.
+- Measures draw coverage. Guest draws are matched to placed meshes by a hash
+  of their index data, and to placements by world transform. Each snapshot
+  records which placements the guest drew in its main color pass.
+  `bfbc2_native_render_coverage_filter=true` draws only those. See
+  [draw-coverage results](./Implementation/NativeRenderingPlan.md#draw-coverage-results).
 - Draws the supported scene on D3D12 with indexed geometry, a D32 depth
   target, BC1/BC2/BC3 diffuse textures, and explicit diagnostic fallbacks.
 - Preserves the complete emulated draw stream. No emulated pass is suppressed.

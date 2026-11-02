@@ -26,6 +26,7 @@ add_library(bfbc2_formats STATIC
 target_include_directories(bfbc2_formats PUBLIC src)
 
 set(BFBC2_RECOMP_SOURCES
+    src/bfbc2_draw_coverage.cpp
     src/bfbc2_frame_capture.cpp
     src/bfbc2_gameplay_test.cpp
     src/bfbc2_native_content.cpp
@@ -80,6 +81,12 @@ add_executable(bfbc2_pass_census_test EXCLUDE_FROM_ALL
     src/bfbc2_pass_census.cpp
 )
 target_include_directories(bfbc2_pass_census_test PRIVATE src)
+
+add_executable(bfbc2_draw_coverage_test EXCLUDE_FROM_ALL
+    tests/bfbc2_draw_coverage_test.cpp
+    src/bfbc2_draw_coverage.cpp
+)
+target_include_directories(bfbc2_draw_coverage_test PRIVATE src)
 
 add_executable(bfbc2_native_content_test EXCLUDE_FROM_ALL
     tests/bfbc2_native_content_test.cpp

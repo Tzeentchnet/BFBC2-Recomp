@@ -195,6 +195,36 @@ correct run reports the main pass on the 1280-pitch `000C0000`/`000102D0`
 target, with projection scale `(1.3547, 2.4083)`. The log must contain no
 `stale snapshot` warning.
 
+### Draw coverage
+
+Draw coverage runs whenever native rendering is enabled. With
+`-PassCensusInterval`, every census also logs two `[Coverage]` lines: the
+totals, then placed/matched draws per census group. Add `-CoverageFilter` to
+draw only the placements that the guest drew in its main color pass that
+frame:
+
+```powershell
+.\scripts\Start-NativeRenderingTest.ps1 -Mode overlay -CoverageFilter `
+  -PassCensusInterval 300 -TimeoutSeconds 130
+```
+
+On the 2026-11-02 SP_02 runs, startup logged `indexed 99 subset signatures
+for 285 placements`. From command frame 900 the steady state was:
+
+- About 680 candidate draws hashed. 209 matched a placed mesh and 156 of
+  those were placed, covering 102 of 285 placements across all passes.
+- `main_matched=67 main_placed=47 main_placements=27`. These draws are in a
+  main-target group without a decodable per-object camera, not in the `*`
+  group.
+- `clip_agree=47/47`, with a maximum relative error near `2.5e-06`. Treat
+  any disagreement as a camera or placement regression.
+- `resolved=false`, because 20 main-pass matches map to no placement. See
+  [draw-coverage results](./NativeRenderingPlan.md#draw-coverage-results).
+
+With `-CoverageFilter`, the overlay log line ends with `(coverage filter,
+285 placed)` and reports only the drawn placements. Filtered placements still
+show through foreground terrain, because the overlay has no emulated depth.
+
 ## Floating-point behavior
 
 The default runtime mode preserves scalar PPC subnormals on initialized guest
@@ -242,7 +272,8 @@ cmake --build --preset win-amd64-debug --target `
   bfbc2_shader_database_test `
   bfbc2_static_scene_test `
   bfbc2_xenos_camera_test `
-  bfbc2_pass_census_test
+  bfbc2_pass_census_test `
+  bfbc2_draw_coverage_test
 .\out\build\win-amd64-debug\bfbc2_fbrb_test.exe
 .\out\build\win-amd64-debug\bfbc2_xenon_texture_test.exe
 .\out\build\win-amd64-debug\bfbc2_native_content_test.exe
@@ -250,6 +281,7 @@ cmake --build --preset win-amd64-debug --target `
 .\out\build\win-amd64-debug\bfbc2_shader_database_test.exe
 .\out\build\win-amd64-debug\bfbc2_xenos_camera_test.exe
 .\out\build\win-amd64-debug\bfbc2_pass_census_test.exe
+.\out\build\win-amd64-debug\bfbc2_draw_coverage_test.exe
 ```
 
 The camera test covers both decoders. For the per-object layout, it checks a
@@ -260,7 +292,10 @@ mismatched eye, a scaled view, off-axis projection, and left-handed
 projection. The census test covers grouping, bounds, and main-pass
 selection. Selection must reject depth-only shadow, half-resolution,
 first-person weapon, and post-processing passes, and must not select a pass
-without a camera.
+without a camera. The coverage test covers index signatures across LODs;
+placement selection by mesh, translation, and rotation; both constant
+layouts; clip agreement that ignores the depth row; and a main pass split
+across census groups.
 
 `bfbc2_shader_database_test.exe [Single.res]` optionally validates a
 user-extracted real shader database after its synthetic malformed-input and

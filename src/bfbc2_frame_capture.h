@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "bfbc2_draw_coverage.h"
 #include "bfbc2_pass_census.h"
 #include "bfbc2_scene_snapshot.h"
 #include "bfbc2_xenos_camera.h"
@@ -45,6 +46,9 @@ public:
   void Shutdown();
 
   SceneCollector &collector() { return collector_; }
+  // Enables per-draw coverage against these placements. The index must
+  // describe the instances given to the collector.
+  void SetCoverageIndex(std::shared_ptr<const StaticCoverageIndex> index);
   std::shared_ptr<const SceneSnapshot> latest() const {
     return collector_.latest();
   }
@@ -68,6 +72,9 @@ private:
   void OnCommandSwap(
       const rex::graphics::GuestCommandSwapObservation &observation);
   bool ShouldLogCensus(const PassCensusFrame &frame, uint64_t token);
+  void ObserveCoverage(
+      const rex::graphics::GuestDrawObservation &observation,
+      std::optional<size_t> pass_group);
   void WriteConstantDump(uint64_t token);
 
   rex::Runtime *runtime_ = nullptr;
@@ -91,6 +98,9 @@ private:
   uint64_t cached_camera_hash_ = 0;
   bool has_cached_camera_constants_ = false;
   PassCensus census_;
+  std::shared_ptr<const StaticCoverageIndex> coverage_index_;
+  DrawCoverageCollector coverage_;
+  bool first_main_coverage_logged_ = false;
   // Opt-in raw per-draw register dump for one command frame.
   uint64_t constant_dump_token_ = 0;
   std::string constant_dump_path_;

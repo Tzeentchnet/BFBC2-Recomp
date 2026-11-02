@@ -31,6 +31,13 @@ void SceneCollector::RecordCamera(const SceneCamera &camera) {
   pending_camera_ = camera;
 }
 
+void SceneCollector::RecordCoverage(StaticCoverage coverage) {
+  auto immutable =
+      std::make_shared<const StaticCoverage>(std::move(coverage));
+  std::lock_guard lock(pending_mutex_);
+  pending_coverage_ = std::move(immutable);
+}
+
 bool SceneCollector::RecordStaticInstance(
     const StaticSceneInstance &instance) {
   std::lock_guard lock(pending_mutex_);
@@ -51,6 +58,7 @@ SceneCollector::Publish(uint64_t frame_token, uint64_t guest_frame_token) {
     snapshot->guest_frame_token = guest_frame_token;
     snapshot->content_revision = content_revision_;
     snapshot->camera = std::move(pending_camera_);
+    snapshot->coverage = std::move(pending_coverage_);
     if (pending_instances_.empty()) {
       snapshot->static_instances = persistent_instances_;
     } else {
@@ -69,6 +77,7 @@ SceneCollector::Publish(uint64_t frame_token, uint64_t guest_frame_token) {
       snapshot->state = SceneSnapshotState::kComplete;
     }
     pending_camera_.reset();
+    pending_coverage_.reset();
     pending_instances_.clear();
     pending_overflow_ = false;
   }
@@ -87,6 +96,7 @@ void SceneCollector::Reset() {
     content_revision_ = 0;
     persistent_instances_.reset();
     pending_camera_.reset();
+    pending_coverage_.reset();
     pending_instances_.clear();
     pending_overflow_ = false;
   }

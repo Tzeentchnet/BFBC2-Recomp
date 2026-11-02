@@ -87,8 +87,10 @@ class PassCensus final {
 public:
   explicit PassCensus(size_t maximum_groups = 64);
 
-  void AddDraw(const PassDrawSample &sample,
-               const std::optional<XenosCameraCandidate> &camera);
+  // Returns the draw's group index in this frame, or nothing on overflow.
+  std::optional<size_t> AddDraw(
+      const PassDrawSample &sample,
+      const std::optional<XenosCameraCandidate> &camera);
   PassCensusFrame EndFrame(uint32_t frontbuffer_width);
   void Reset();
 

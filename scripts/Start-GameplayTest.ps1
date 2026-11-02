@@ -47,6 +47,8 @@ param(
     [ValidateRange(0, 1000000)]
     [int]$NativeRenderConstantDumpFrame = 0,
 
+    [switch]$NativeRenderCoverageFilter,
+
     [ValidateRange(1, 7)]
     [int]$ResolutionScale = 1,
 
@@ -85,6 +87,9 @@ if ($NativeRenderPassCensusInterval -gt 0 -and $NativeRenderMode -eq "off") {
 }
 if ($NativeRenderConstantDumpFrame -gt 0 -and $NativeRenderMode -eq "off") {
     throw "-NativeRenderConstantDumpFrame requires -NativeRenderMode diagnostic or overlay."
+}
+if ($NativeRenderCoverageFilter -and $NativeRenderMode -eq "off") {
+    throw "-NativeRenderCoverageFilter requires -NativeRenderMode diagnostic or overlay."
 }
 if ($DisableTextureOverrides -and -not [string]::IsNullOrWhiteSpace($TextureOverrideDirectory)) {
     throw "-DisableTextureOverrides cannot be combined with -TextureOverrideDirectory."
@@ -248,6 +253,9 @@ try {
             $arguments += "--bfbc2_native_render_constant_dump_frame=$NativeRenderConstantDumpFrame"
             $arguments += "--bfbc2_native_render_constant_dump_path=`"$constantDumpFile`""
         }
+        if ($NativeRenderCoverageFilter) {
+            $arguments += "--bfbc2_native_render_coverage_filter=true"
+        }
     }
     if ($DisableTiledSharedMemory) {
         $arguments += "--no-d3d12_tiled_shared_memory"
@@ -333,6 +341,9 @@ try {
         }
         if ($NativeRenderConstantDumpFrame -gt 0) {
             Write-Host "  Constants:  command frame $NativeRenderConstantDumpFrame to $constantDumpFile"
+        }
+        if ($NativeRenderCoverageFilter) {
+            Write-Host "  Coverage:   draw only placements the guest draws in its main pass"
         }
     }
     Write-Host "  Draw scale: ${ResolutionScale}x requested (check the log for the effective scale)"

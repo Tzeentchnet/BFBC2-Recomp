@@ -6,9 +6,11 @@
 #include <bit>
 #include <cmath>
 #include <fstream>
+#include <iterator>
 #include <mutex>
 #include <span>
 #include <string>
+#include <utility>
 
 #include <fmt/format.h>
 
@@ -17,6 +19,7 @@
 #include <rex/graphics/native_guest_renderer.h>
 #include <rex/logging.h>
 #include <rex/runtime.h>
+#include <rex/system/xmemory.h>
 
 REXCVAR_DEFINE_UINT32(
     bfbc2_native_render_pass_census_interval, 0, "BFBC2/Graphics",
@@ -52,6 +55,9 @@ constexpr uint32_t kDumpHeaderWords = 24;
 constexpr uint32_t kDumpConstantWords = 512 * 4;
 constexpr uint32_t kDumpRecordWords = kDumpHeaderWords + kDumpConstantWords;
 constexpr uint32_t kMaximumDumpDraws = 8192;
+// Guest physical memory is 512 MiB; index data must lie inside it.
+constexpr uint64_t kGuestPhysicalSize = 0x20000000;
+constexpr uint32_t kIndexFormatInt16 = 0;
 
 std::mutex g_frame_boundary_mutex;
 FrameCapture *g_active_capture = nullptr;
@@ -173,6 +179,9 @@ void FrameCapture::Shutdown() {
   }
   collector_.Reset();
   census_.Reset();
+  coverage_.Reset();
+  coverage_index_.reset();
+  first_main_coverage_logged_ = false;
   runtime_ = nullptr;
   guest_frame_token_.store(0, std::memory_order_release);
   command_frame_token_.store(0, std::memory_order_release);
@@ -197,6 +206,13 @@ void FrameCapture::Shutdown() {
   cached_camera_constants_.fill(0);
   cached_camera_hash_ = 0;
   has_cached_camera_constants_ = false;
+}
+
+void FrameCapture::SetCoverageIndex(
+    std::shared_ptr<const StaticCoverageIndex> index) {
+  std::lock_guard lock(g_frame_boundary_mutex);
+  coverage_index_ = std::move(index);
+  coverage_.Reset();
 }
 
 void FrameCapture::FrameBoundaryThunk(void *user_data) {
@@ -318,7 +334,7 @@ void FrameCapture::OnGuestDraw(
   sample.index_count = observation.index_count;
   sample.vertex_shader_hash = observation.vertex_shader_hash;
   sample.has_pixel_shader = observation.has_pixel_shader;
-  census_.AddDraw(sample, camera);
+  ObserveCoverage(observation, census_.AddDraw(sample, camera));
 
   if (constant_dump_token_ != 0 && !constant_dump_written_ &&
       command_frame_token_.load(std::memory_order_relaxed) + 1 ==
@@ -360,6 +376,66 @@ void FrameCapture::OnGuestDraw(
                               kDumpConstantWords);
     ++constant_dump_draws_;
   }
+}
+
+void FrameCapture::ObserveCoverage(
+    const rex::graphics::GuestDrawObservation &observation,
+    std::optional<size_t> pass_group) {
+  if (!coverage_index_ || observation.index_buffer_address == 0 ||
+      observation.index_format != kIndexFormatInt16 ||
+      !coverage_index_->IsCandidateIndexCount(observation.index_count) ||
+      !runtime_ || !runtime_->memory()) {
+    return;
+  }
+  const uint64_t address = observation.index_buffer_address & 0x1FFFFFFF;
+  const uint64_t size = uint64_t(observation.index_count) * 2;
+  if (size > kGuestPhysicalSize - address) {
+    coverage_.AddCandidate();
+    return;
+  }
+  // The observer runs immediately before IssueDraw, which reads the same
+  // range through the same physical view for this draw.
+  const uint8_t *indices =
+      runtime_->memory()->TranslatePhysical<const uint8_t *>(
+          uint32_t(address));
+  const uint64_t hash = HashIndexData(std::span(indices, size_t(size)));
+  if (!coverage_index_->HasSignature(observation.index_count, hash)) {
+    coverage_.AddCandidate();
+    return;
+  }
+  // The main pass's per-object layout uploads world rows in c0-c2 and
+  // object-to-clip in c4-c7. Other main-target and shadow draws swap them:
+  // object-to-clip in c0-c3 and world rows in c4-c6.
+  std::array<CoverageWorldCandidate, 2> candidates;
+  size_t candidate_count = 0;
+  if (observation.shader_float_constants &&
+      observation.shader_float_constant_count >= 8) {
+    const uint32_t *words = observation.shader_float_constants;
+    for (const auto [world_word, clip_word] :
+         {std::pair{0u, 16u}, std::pair{16u, 0u}}) {
+      CoverageWorldCandidate &candidate = candidates[candidate_count];
+      for (size_t i = 0; i < candidate.world.size(); ++i) {
+        candidate.world[i] = std::bit_cast<float>(words[world_word + i]);
+      }
+      for (size_t i = 0; i < candidate.clip.size(); ++i) {
+        candidate.clip[i] = std::bit_cast<float>(words[clip_word + i]);
+      }
+      if (std::all_of(candidate.world.begin(), candidate.world.end(),
+                      [](float value) { return std::isfinite(value); })) {
+        ++candidate_count;
+      }
+    }
+  }
+  const std::optional<CoverageInstanceMatch> match =
+      coverage_index_->FindInstance(
+          observation.index_count, hash,
+          std::span(candidates.data(), candidate_count));
+  if (!match) {
+    coverage_.AddMatch(pass_group, std::nullopt);
+    return;
+  }
+  coverage_.AddMatch(pass_group, match->instance,
+                     candidates[match->candidate].clip);
 }
 
 void FrameCapture::WriteConstantDump(uint64_t token) {
@@ -416,6 +492,24 @@ void FrameCapture::OnCommandSwap(
   if (frame.main_pass) {
     collector_.RecordCamera(frame.groups[*frame.main_pass].camera->camera);
   }
+  std::optional<StaticCoverage> coverage;
+  if (coverage_index_) {
+    std::vector<size_t> main_groups;
+    if (frame.main_pass) {
+      const PassKey main_target = TargetOf(frame.groups[*frame.main_pass].key);
+      for (size_t i = 0; i < frame.groups.size(); ++i) {
+        if (TargetOf(frame.groups[i].key) == main_target) {
+          main_groups.push_back(i);
+        }
+      }
+    }
+    coverage = coverage_.EndFrame(
+        main_groups, coverage_index_.get(),
+        frame.main_pass
+            ? &frame.groups[*frame.main_pass].camera->camera.view_projection
+            : nullptr);
+    collector_.RecordCoverage(*coverage);
+  }
   const auto snapshot = collector_.Publish(token, guest_token);
   command_frame_token_.store(token, std::memory_order_release);
   if (constant_dump_token_ == token && !constant_dump_written_) {
@@ -440,8 +534,42 @@ void FrameCapture::OnCommandSwap(
     first_complete_frame_logged_ = true;
   }
 
+  if (coverage && coverage->main_matched_draws != 0 &&
+      !first_main_coverage_logged_) {
+    REXLOG_INFO(
+        "BFBC2 draw coverage first matched a placed mesh in the main pass at "
+        "command frame {}: {} main draws, {} placed, {} placements; "
+        "clip agreement {}/{} (max relative error {:.2e})",
+        token, coverage->main_matched_draws, coverage->main_placed_draws,
+        coverage->main_instances.size(), coverage->clip_agreeing_draws,
+        coverage->clip_checked_draws, coverage->max_clip_error);
+    first_main_coverage_logged_ = true;
+  }
+
   if (!ShouldLogCensus(frame, token)) {
     return;
+  }
+  if (coverage) {
+    REXLOG_INFO(
+        "[Coverage] token={} candidates={} matched={} placed={} "
+        "placements={}/{} main_matched={} main_placed={} "
+        "main_placements={} resolved={} clip_agree={}/{} "
+        "max_clip_error={:.2e}",
+        token, coverage->candidate_draws, coverage->matched_draws,
+        coverage->placed_draws, coverage->all_instances.size(),
+        coverage_index_->instance_count(), coverage->main_matched_draws,
+        coverage->main_placed_draws, coverage->main_instances.size(),
+        coverage->main_pass_resolved(), coverage->clip_agreeing_draws,
+        coverage->clip_checked_draws, coverage->max_clip_error);
+    std::string passes;
+    for (const StaticPassCoverage &pass : coverage->passes) {
+      fmt::format_to(std::back_inserter(passes), " {}:{}/{}",
+                     pass.pass_group, pass.placed_draws, pass.matched_draws);
+    }
+    if (!passes.empty()) {
+      REXLOG_INFO("[Coverage] token={} placed/matched by pass:{}", token,
+                  passes);
+    }
   }
   REXLOG_INFO(
       "[PassCensus] token={} guest={} frontbuffer={}x{} draws={} "

@@ -14,7 +14,8 @@ Last updated: 2026-11-02
 Audited: 2026-11-02, against commits `3b2aa8d` (renderer) and `f08cdd3`
 (documentation). Updated the same day after the camera-pass census
 ([results](#camera-pass-census-results)), which resolved findings 1, 2,
-and 7 and part of finding 3.
+and 7 and part of finding 3. Updated again after the draw-coverage oracle
+([results](#draw-coverage-results)), which measures finding 5.
 
 The format, DBX, MeshData, texture, and content-store layers are bounded and
 covered by focused tests. The largest gaps are in frame capture and frame
@@ -34,10 +35,10 @@ the source of most of the risks below.
 | 7 | Runtime format core | Done | FbRB, DBX, and gzip layers in flat `src/bfbc2_*` files rather than `src/formats/`. |
 | 8 | Static asset subset | Partial | Rigid MeshData and BC1/BC2/BC3 textures. BC5 and some mesh declarations are reported as unsupported. |
 | 9 | Fence-gated content store | Mostly done | Bounded workers, versioned derived cache, and decoded/archive eviction. GPU resources are never evicted. See finding 6. |
-| 10 | D3D12 static slice | Partial | 285 instances render, but omitted placements and substitute materials do not reject the frame. |
-| 11 | Fallback, diagnostics, A/B | Started | An `overlay` mode blends the native scene over the emulated output. There are still no counters, live toggle, or paired captures. |
+| 10 | D3D12 static slice | Partial | 285 instances render, but omitted placements and substitute materials do not reject the frame. An opt-in coverage filter draws only the placements the guest drew in its main pass. |
+| 11 | Fallback, diagnostics, A/B | Started | An `overlay` mode blends the native scene over the emulated output. Per-frame draw coverage and clip agreement are logged. There is still no live toggle or paired capture. |
 | 12 | Vulkan parity | Not started | HLSL is embedded as strings; no SPIR-V generation. |
-| 13 | Validation and documentation | Partial | Format and store unit tests exist. Camera decoding and main-pass selection have unit tests. Renderer tests cover only mode parsing, and nothing tests the observer-to-snapshot path except smoke runs. |
+| 13 | Validation and documentation | Partial | Format and store unit tests exist. Camera decoding, main-pass selection, and draw coverage have unit tests. Renderer tests cover only mode parsing, and nothing tests the observer-to-snapshot path except smoke runs. |
 | 14 | Measurement and optimization | Not started | Correctly deferred. |
 
 [Rendering](../Rendering.md#implementation-phases) uses a separate Phase 0-8
@@ -111,6 +112,11 @@ beyond this vertical slice.
    emulated output is not visible underneath it.
 5. **Omissions are only counted.** Unresolved placements and unsupported meshes
    are counted at startup, but a frame missing them still returns `true`.
+   *Status:* each snapshot now carries the frame's draw coverage. Main-pass
+   draws of placed meshes that map to no placement are counted, and
+   `StaticCoverage::main_pass_resolved()` reports whether there were none.
+   Draws of meshes with no native placement remain invisible to the oracle.
+   Nothing rejects a frame yet; that is option 4.
 6. **Transient failures become terminal.** `kQueueFull` and `kStopped` in
    `CommitStaticMeshes` and the per-frame mesh census set
    `static_render_failed` permanently. The plan treats queue pressure as
@@ -170,10 +176,12 @@ In recommended order:
    frame, the main-scene pass is absent, the level identity does not match, or
    coverage (option 5) is below 100%. Level identity could come from a VFS-open
    observation of `levels/*/level-00.fbrb`.
-5. **Draw-stream coverage oracle.** Extend `GuestDrawObservation` with
-   vertex-fetch and index-buffer addresses, then match guest draws to native
-   subsets to report required versus drawn instances per frame. This makes
-   the 100%-instance gate measurable without Frostbite hooks.
+5. **Done: draw-stream coverage oracle.** Match guest draws to native
+   subsets by index data, and map them to placements by world transform, to
+   report required versus drawn instances per frame. This makes the
+   100%-instance gate measurable without Frostbite hooks. See
+   [draw-coverage results](#draw-coverage-results). Vertex-fetch addresses
+   were not needed.
 6. **Frostbite hooks.** Trace the guest code that writes the camera constants
    back to view setup, and trace static-model-group creation and visibility.
    Only these make todo 6 achievable as planned, including destruction state.
@@ -183,10 +191,9 @@ In recommended order:
    fallback draws by `StaticMaterialFallbackReason` to find the dominant
    resolver gap.
 
-Options 6-8 can proceed in parallel after option 4. With options 2 and 3
-done, option 5 is next. The overlay showed that the renderer needs the
-guest's per-frame visible set: it should draw only what the guest draws, not
-everything that has been placed.
+Options 6-8 can proceed in parallel after option 4. With options 2, 3, and
+5 done, option 4 is next. The coverage filter now draws only what the guest
+draws. It cannot yet hide what the guest's depth test rejects.
 
 ### Camera-pass census results
 
@@ -265,16 +272,78 @@ difference, not a camera or placement error:
   native draws in the capture. The nearest visible stone is about 18 units
   away; sandbags, razor wire, and building blocks are 100-140 units away in
   the valley.
-- For every matched mesh, the index buffer appears only in shadow-pass draws
-  in that frame, with no main-pass draws. The game culls or occludes them
-  from the main view, while the native renderer draws every placement with no
-  emulated depth.
+- For every matched mesh, the shadow-pass index buffer appears in no
+  main-pass draw in that frame. *Correction:* this does not mean that the
+  main pass skips these meshes. The main pass draws them from another LOD
+  and therefore another index buffer, in a main-target group that the census
+  keys separately; see [draw-coverage results](#draw-coverage-results).
 
-Pixel alignment against a visible emulated object is still unproven, because
-none of the 16 supported meshes is drawn in the main pass from the opening
-viewpoint. Closing this needs either a viewpoint where they are visible or
-the coverage oracle (option 5). The oracle would let a frame require only the
-placements the guest actually draws.
+Pixel alignment against a visible emulated object is still unproven. The
+coverage oracle has since shown numerically that the native placement and
+camera reproduce the guest's object-to-clip transform for every placed
+main-pass draw.
+
+### Draw-coverage results
+
+Collected on 2026-11-02 from three windowed SP_02 D3D12 overlay runs with
+the oracle, plus an offline check of the earlier frame-1500 constant dump.
+
+How it works:
+
+- At load, every subset of LOD0-2 of each placed mesh gets a signature: its
+  index count and an FNV-1a hash of its raw big-endian index bytes. The 285
+  SP_02 placements yield 99 distinct signatures.
+- For each 16-bit indexed draw whose index count matches a signature, the
+  frame capture hashes the index bytes at `index_buffer_address` in guest
+  physical memory. Equal hashes confirmed that BFBC2 uploads MeshData index
+  data unchanged.
+- A matched draw maps to a placement of a mesh with that signature when one
+  of two constant layouts gives that placement's translation (within 0.05)
+  and rotation (within 0.01). In the main per-object layout, `c0-c2` are
+  world rows and `c4-c7` object-to-clip. In the shadow pass and the second
+  main-target group, `c4-c6` are world rows and `c0-c3` object-to-clip.
+- The main pass is every census group whose key equals the selected main
+  pass apart from the camera hash. For each placed main-pass draw, the
+  guest's object-to-clip x, y, and w rows are compared with the DBX placement
+  times the snapshot's native view-projection.
+
+Results from the opening view, steady state from command frame 900:
+
+| Measure | Value |
+| --- | --- |
+| Hashed candidate draws | about 680 |
+| Matched a placed mesh / placed (all passes) | 209 / 156 |
+| Placements drawn in any pass | 102 of 285 |
+| Main-pass matched / placed | 67 / 47 |
+| Main-pass placements | 27 |
+| Clip agreement (placed main-pass draws) | 47 of 47, max relative error 2.6e-6 |
+
+- All main-pass matches were in a 472-draw group on the main 1280-pitch
+  target. That group has the same render state as the selected main pass
+  (`*`), and its draws interleave with it, but it has no decodable
+  per-object camera. It is group 14 in the run logs; its placed draws are
+  BuildingBlocks, RazorWire_stand, and Stones meshes.
+- Native placement and camera therefore land placed geometry on the guest's
+  clip coordinates to within float precision. Remaining pixel differences
+  can come only from vertex decoding or visibility.
+- Matching on translation alone placed 56 main-pass draws; adding the
+  rotation check placed 47. The offline dump explains the 9 rejected
+  draws: they sit at a BuildingBlocks Corner placement's origin but are
+  yawed 90 or 180 degrees from it, with only 6, 33, or 75 indices. Short
+  index buffers, such as a 6-index quad, are byte-identical across many
+  meshes, so a signature alone cannot distinguish them.
+- 20 main-pass matches are unplaced, so `main_pass_resolved()` is false in
+  every steady-state frame. They are signature collisions or objects that
+  are not static placements. A strict mode needs a policy for them: for
+  example, a minimum index count, or a vertex-data hash once vertex-fetch
+  addresses are observed.
+- The filtered overlay draws 27-35 placements instead of 285. Those it
+  draws still appear over foreground snow and the weapon, because the
+  guest's depth test hides them and the overlay has no emulated depth.
+- Hashing runs on every frame while native rendering is enabled. The census
+  interval was exactly 20.0 seconds per 300 command frames both before and
+  after the oracle. That looks like a frame cap, so it does not bound the
+  hashing cost, which has not been measured.
 
 ### SDK reproducibility
 

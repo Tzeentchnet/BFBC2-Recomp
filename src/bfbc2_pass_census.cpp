@@ -79,8 +79,9 @@ PassCensus::PassCensus(size_t maximum_groups)
   groups_.reserve(maximum_groups_);
 }
 
-void PassCensus::AddDraw(const PassDrawSample &sample,
-                         const std::optional<XenosCameraCandidate> &camera) {
+std::optional<size_t> PassCensus::AddDraw(
+    const PassDrawSample &sample,
+    const std::optional<XenosCameraCandidate> &camera) {
   const uint32_t draw_index = draw_count_++;
   // Draws usually arrive in long runs of the same pass, so check the most
   // recent group first.
@@ -99,7 +100,7 @@ void PassCensus::AddDraw(const PassDrawSample &sample,
     stats->camera = camera;
   } else {
     ++overflow_draws_;
-    return;
+    return std::nullopt;
   }
   if (stats->draw_count != 0 &&
       sample.vertex_shader_hash != stats->first_vertex_shader_hash) {
@@ -111,6 +112,7 @@ void PassCensus::AddDraw(const PassDrawSample &sample,
   if (sample.has_pixel_shader) {
     ++stats->pixel_shader_draws;
   }
+  return size_t(stats - groups_.data());
 }
 
 PassCensusFrame PassCensus::EndFrame(uint32_t frontbuffer_width) {
