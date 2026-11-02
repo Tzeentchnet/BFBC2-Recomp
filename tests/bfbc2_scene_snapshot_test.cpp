@@ -1,5 +1,7 @@
 #include <array>
 #include <cstdio>
+#include <memory>
+#include <string_view>
 
 #include "bfbc2_scene_snapshot.h"
 
@@ -73,6 +75,54 @@ bool Run() {
   return true;
 }
 
+bool ClassifiesStaticFrames() {
+  using bfbc2::ClassifyStaticFrame;
+  using bfbc2::StaticFrameDecision;
+
+  CHECK(ClassifyStaticFrame(nullptr, 5) == StaticFrameDecision::kNoSnapshot);
+  bfbc2::SceneSnapshot snapshot;
+  snapshot.frame_token = 5;
+  snapshot.state = bfbc2::SceneSnapshotState::kComplete;
+  CHECK(ClassifyStaticFrame(&snapshot, 6) == StaticFrameDecision::kNoSnapshot);
+  CHECK(ClassifyStaticFrame(&snapshot, 5) == StaticFrameDecision::kNoCoverage);
+  snapshot.state = bfbc2::SceneSnapshotState::kMissingCamera;
+  CHECK(ClassifyStaticFrame(&snapshot, 5) == StaticFrameDecision::kIncomplete);
+  snapshot.state = bfbc2::SceneSnapshotState::kComplete;
+
+  bfbc2::StaticCoverage coverage;
+  const auto classify = [&](const bfbc2::StaticCoverage &value) {
+    snapshot.coverage = std::make_shared<const bfbc2::StaticCoverage>(value);
+    return ClassifyStaticFrame(&snapshot, 5);
+  };
+  // No main pass.
+  CHECK(classify(coverage) == StaticFrameDecision::kUnresolvedCoverage);
+  coverage.has_main_pass = true;
+  CHECK(classify(coverage) == StaticFrameDecision::kNoPlacements);
+  coverage.main_matched_draws = 4;
+  coverage.main_placed_draws = 2;
+  coverage.main_ambiguous_draws = 1;
+  coverage.main_instances = {3};
+  coverage.clip_checked_draws = 2;
+  coverage.clip_agreeing_draws = 2;
+  CHECK(classify(coverage) == StaticFrameDecision::kUnresolvedCoverage);
+  // Ambiguous matches do not block a frame.
+  coverage.main_ambiguous_draws = 2;
+  CHECK(classify(coverage) == StaticFrameDecision::kNative);
+  coverage.clip_agreeing_draws = 1;
+  CHECK(classify(coverage) == StaticFrameDecision::kClipDisagreement);
+  coverage.clip_agreeing_draws = 2;
+  // Every placed draw must have been checked.
+  coverage.main_placed_draws = 3;
+  coverage.main_ambiguous_draws = 1;
+  CHECK(classify(coverage) == StaticFrameDecision::kClipDisagreement);
+
+  CHECK(std::string_view(bfbc2::StaticFrameDecisionName(
+            StaticFrameDecision::kNoPlacements)) == "no-placements");
+  CHECK(std::string_view(bfbc2::StaticFrameDecisionName(
+            StaticFrameDecision::kRendererError)) == "renderer-error");
+  return true;
+}
+
 } // namespace
 
-int main() { return Run() ? 0 : 1; }
+int main() { return Run() && ClassifiesStaticFrames() ? 0 : 1; }

@@ -15,7 +15,9 @@ Audited: 2026-11-02, against commits `3b2aa8d` (renderer) and `f08cdd3`
 (documentation). Updated the same day after the camera-pass census
 ([results](#camera-pass-census-results)), which resolved findings 1, 2,
 and 7 and part of finding 3. Updated again after the draw-coverage oracle
-([results](#draw-coverage-results)), which measures finding 5.
+([results](#draw-coverage-results)), which measures finding 5, and after
+the strict static mode ([results](#strict-static-mode-results)), which
+addresses option 4.
 
 The format, DBX, MeshData, texture, and content-store layers are bounded and
 covered by focused tests. The largest gaps are in frame capture and frame
@@ -26,7 +28,7 @@ the source of most of the risks below.
 
 | # | Todo | Status | Notes |
 | --- | --- | --- | --- |
-| 1 | Contracts and capture criteria | Partial | `Game.xex` SHA-256 check exists. Modes are `off` and `diagnostic` only. There is no frame classifier or per-frame fallback-reason taxonomy; the material fallback taxonomy exists. |
+| 1 | Contracts and capture criteria | Mostly done | `Game.xex` SHA-256 check exists. Modes are `off`, `diagnostic`, `overlay`, and `static`. `static` classifies every frame and yields with one of eight stable reasons. Level identity is inferred from coverage, not observed. |
 | 2 | External provenance | Partial | Code derives from `mathewsbinny/bfbc2-tool-suite` (MIT, recorded in `THIRD_PARTY_NOTICES.txt`), which this plan did not anticipate. The upstream origin of its Xenon untile algorithm is unverified. |
 | 3 | Emulated SP_02 baseline | Mostly done | The draw observer reports render-target, viewport, shader, and index-buffer identity. An opt-in per-pass census and a one-frame constant dump identify the main-scene, shadow, half-resolution, and post passes and the camera layout. Resolve and texture-fetch identity are not captured. |
 | 4 | Diagnostic launch mode | Done | `Start-NativeRenderingTest.ps1`, with launcher tests for explicit opt-in and invalid modes. |
@@ -35,10 +37,10 @@ the source of most of the risks below.
 | 7 | Runtime format core | Done | FbRB, DBX, and gzip layers in flat `src/bfbc2_*` files rather than `src/formats/`. |
 | 8 | Static asset subset | Partial | Rigid MeshData and BC1/BC2/BC3 textures. BC5 and some mesh declarations are reported as unsupported. |
 | 9 | Fence-gated content store | Mostly done | Bounded workers, versioned derived cache, and decoded/archive eviction. GPU resources are never evicted. See finding 6. |
-| 10 | D3D12 static slice | Partial | 285 instances render, but omitted placements and substitute materials do not reject the frame. An opt-in coverage filter draws only the placements the guest drew in its main pass. |
-| 11 | Fallback, diagnostics, A/B | Started | An `overlay` mode blends the native scene over the emulated output. Per-frame draw coverage and clip agreement are logged. There is still no live toggle or paired capture. |
+| 10 | D3D12 static slice | Partial | `static` draws only the placements the guest drew in its main pass, and yields any frame with an unresolved required placement. Substitute materials do not yet reject a frame. |
+| 11 | Fallback, diagnostics, A/B | Started | An `overlay` mode blends the native scene over the emulated output. Per-frame draw coverage and clip agreement are logged. `static` counts yields per reason and the longest native streak. There is still no live toggle or paired capture. |
 | 12 | Vulkan parity | Not started | HLSL is embedded as strings; no SPIR-V generation. |
-| 13 | Validation and documentation | Partial | Format and store unit tests exist. Camera decoding, main-pass selection, and draw coverage have unit tests. Renderer tests cover only mode parsing, and nothing tests the observer-to-snapshot path except smoke runs. |
+| 13 | Validation and documentation | Partial | Format and store unit tests exist. Camera decoding, main-pass selection, draw coverage, and the strict frame classifier have unit tests. Renderer tests cover only mode parsing, and nothing tests the observer-to-snapshot path except smoke runs. |
 | 14 | Measurement and optimization | Not started | Correctly deferred. |
 
 [Rendering](../Rendering.md#implementation-phases) uses a separate Phase 0-8
@@ -56,8 +58,10 @@ beyond this vertical slice.
   draw, not from a Frostbite view hook. Only the view and x/y projection
   scales come from the guest; depth uses a native projection. See
   [camera-pass census results](#camera-pass-census-results).
-- **Modes.** The planned `sp02_static` mode, which yields unless the frame is
-  complete, does not exist. `diagnostic` returns `true` on every D3D12 frame.
+- **Modes.** The planned `sp02_static` mode exists as `static`. It yields
+  unless the frame is complete and its coverage is resolved; see
+  [strict static mode results](#strict-static-mode-results). `diagnostic`
+  still returns `true` on every D3D12 frame.
 - **Fallback policy.** The vertical slice substitutes a diagnostic color for
   unclassified materials (233 of 492 color draws in the smoke run) and does not
   reject frames with unresolved placements. The runtime gate below requires
@@ -105,8 +109,11 @@ beyond this vertical slice.
    *Status:* the camera is now per frame. A frame without a main-scene pass
    with a camera publishes `kMissingCamera`, as SP_02 transition frame 767 did.
    Menus and cutscenes that render a perspective scene with this layout
-   would still be `kComplete`. The static list and the missing level-identity
-   check are unchanged; option 4 remains open.
+   would still be `kComplete`. `static` mode also requires resolved
+   main-pass coverage with at least one placement whose clip rows agree.
+   A menu, cutscene, or other level that draws none of this level's
+   placements therefore yields as `no-placements`. Level identity is still
+   inferred this way rather than observed.
 4. **The diagnostic marker replaces the output.** Before a scene is ready,
    the renderer draws an opaque full-screen triangle and returns `true`, so
    emulated output is not visible underneath it.
@@ -114,9 +121,10 @@ beyond this vertical slice.
    are counted at startup, but a frame missing them still returns `true`.
    *Status:* each snapshot now carries the frame's draw coverage. Main-pass
    draws of placed meshes that map to no placement are counted, and
-   `StaticCoverage::main_pass_resolved()` reports whether there were none.
-   Draws of meshes with no native placement remain invisible to the oracle.
-   Nothing rejects a frame yet; that is option 4.
+   `StaticCoverage::main_pass_resolved()` reports whether there were none,
+   ignoring signatures that other level meshes share. Draws of meshes with
+   no native placement remain invisible to the oracle. `static` mode
+   rejects unresolved frames.
 6. **Transient failures become terminal.** `kQueueFull` and `kStopped` in
    `CommitStaticMeshes` and the per-frame mesh census set
    `static_render_failed` permanently. The plan treats queue pressure as
@@ -171,11 +179,14 @@ In recommended order:
    emulated output instead of replacing it. Camera, axis, transform, and
    winding errors become visible immediately without readback. See
    [overlay results](#overlay-and-placement-results).
-4. **Minimal classifier and strict mode.** Add a strict `static` mode beside
+4. **Done: minimal classifier and strict mode.** Add a strict `static` mode beside
    `diagnostic` that returns `false` when the camera was not latched this
    frame, the main-scene pass is absent, the level identity does not match, or
    coverage (option 5) is below 100%. Level identity could come from a VFS-open
-   observation of `levels/*/level-00.fbrb`.
+   observation of `levels/*/level-00.fbrb`. See
+   [strict static mode results](#strict-static-mode-results). Level identity
+   is inferred from coverage, because the guest opens other levels' archives
+   through symbolic links to the game device, outside project code.
 5. **Done: draw-stream coverage oracle.** Match guest draws to native
    subsets by index data, and map them to placements by world transform, to
    report required versus drawn instances per frame. This makes the
@@ -191,9 +202,9 @@ In recommended order:
    fallback draws by `StaticMaterialFallbackReason` to find the dominant
    resolver gap.
 
-Options 6-8 can proceed in parallel after option 4. With options 2, 3, and
-5 done, option 4 is next. The coverage filter now draws only what the guest
-draws. It cannot yet hide what the guest's depth test rejects.
+Options 6-8 can proceed in parallel now that option 4 is done. The
+coverage filter and `static` mode draw only what the guest draws. They
+cannot yet hide what the guest's depth test rejects.
 
 ### Camera-pass census results
 
@@ -332,11 +343,9 @@ Results from the opening view, steady state from command frame 900:
   yawed 90 or 180 degrees from it, with only 6, 33, or 75 indices. Short
   index buffers, such as a 6-index quad, are byte-identical across many
   meshes, so a signature alone cannot distinguish them.
-- 20 main-pass matches are unplaced, so `main_pass_resolved()` is false in
-  every steady-state frame. They are signature collisions or objects that
-  are not static placements. A strict mode needs a policy for them: for
-  example, a minimum index count, or a vertex-data hash once vertex-fetch
-  addresses are observed.
+- 20 main-pass matches are unplaced. All 20 are draws of other meshes
+  whose index data equals a placed subset's; see
+  [unplaced-match policy](#unplaced-match-policy).
 - The filtered overlay draws 27-35 placements instead of 285. Those it
   draws still appear over foreground snow and the weapon, because the
   guest's depth test hides them and the overlay has no emulated depth.
@@ -344,6 +353,76 @@ Results from the opening view, steady state from command frame 900:
   interval was exactly 20.0 seconds per 300 command frames both before and
   after the oracle. That looks like a frame cap, so it does not bound the
   hashing cost, which has not been measured.
+
+### Unplaced-match policy
+
+Each unplaced main-pass match is now logged with its index count, world
+translation, and the nearest placement of a mesh with its signature. In the
+SP_02 steady state, the 20 unplaced draws were:
+
+| Draws | Indices | Nearest placement | Evidence in the frame-1500 dump |
+| --- | --- | --- | --- |
+| 9 | 6 | Straight or Corner origin, yawed 90 or 180 degrees | The placed object's 12- and 30-index subsets are drawn there with the placement's own yaw; the quad is a separate draw with another yaw |
+| 4 | 6 | Exactly 10.0 or 12.5 units from a Straight placement, same rotation | A lone draw: no other main-target draw uses that world |
+| 4 | 6 | 5-11 units away, rotated about 100 degrees | Drawn with 24- and 102-index subsets at the same world, which match no placed signature |
+| 2 | 24 | 78 units from the only Block_Walls placement | Real worlds (clip error about 1e-7), drawn with a 33-index subset that matches no placed signature |
+| 1 | 30 | 590 units from the only TelephonePole placement | `c0-c2` has scale (1.14, 2.36, 1.34) and does not reproduce the clip rows, so it is not a world transform |
+
+None looks like an omitted placement of a placed mesh: subsets of one object
+share one world transform, and no draw here shares a world with the rest of
+a placed mesh. The startup scan below confirms that every one of these
+signatures also occurs in another level mesh. The four lone quads are the
+weakest case; they could be single-subset meshes or a LOD that draws only
+one quad.
+
+Policy: at startup, every MeshData resource in the level archive (657 in
+SP_02, 30 of which do not parse) is hashed per subset. A placed signature
+that occurs in another mesh, placed or not, is marked
+`StaticDrawSignature::shared` (6 of 99 in SP_02, on 10 subsets). An unplaced
+main-pass match with a shared signature counts as
+`StaticCoverage::main_ambiguous_draws` and does not block
+`main_pass_resolved()`. An unplaced match with an unshared signature still
+does. All 20 unplaced SP_02 draws are shared, so steady-state frames are
+resolved.
+
+Limits: a placed match of a shared signature still counts as covering that
+placement, even if the draw came from another mesh at the same transform.
+The 30 unparsed resources and meshes outside the level archive are not
+checked for sharing. Hashing vertex data would remove both limits but needs
+vertex-fetch addresses from an SDK observer change.
+
+### Strict static mode results
+
+`bfbc2_native_render_mode=static` registers the output renderer, like
+`diagnostic`. For each presented frame, `ClassifyStaticFrame` returns one
+decision. The frame is native only if all of the following hold:
+
+1. The snapshot was published for this command frame.
+2. The snapshot has a main-pass camera.
+3. Coverage was collected.
+4. Main-pass coverage is resolved, as above.
+5. At least one placement was drawn in the main pass.
+6. Every placed main-pass draw was clip-checked and agreed.
+7. All static assets are resident.
+
+The native frame draws only the main-pass placements, with depth, over a
+cleared background. Any other frame returns `false` and is shown emulated.
+
+Two windowed SP_02 D3D12 runs on 2026-11-02 gave the same result:
+
+- Frames 1-722 yielded as `incomplete`. Frames 723-770 were native. The
+  transition at 771-792 yielded as `incomplete`. From 793, every frame was
+  native until the 1800-frame timeout: a streak of 1,008 and 1,010 frames,
+  well over the 300-frame runtime gate.
+- No frame yielded for coverage, clip agreement, or assets.
+- A capture at 120 seconds showed the near stone and the BuildingBlocks
+  stack on the cleared background, drawn with the fallback checker
+  material.
+
+This does not meet the full runtime gate. Substitute materials (about half
+the draws) do not reject a frame. Only static placements are drawn, so
+terrain, characters, and effects are absent. The scene is not occluded by
+geometry that the guest draws but the native scene lacks.
 
 ### SDK reproducibility
 

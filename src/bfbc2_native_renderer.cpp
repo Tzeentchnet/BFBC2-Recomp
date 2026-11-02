@@ -7,8 +7,10 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -26,8 +28,9 @@
 #include "bfbc2_static_scene.h"
 
 REXCVAR_DEFINE_STRING(bfbc2_native_render_mode, "off", "BFBC2/Graphics",
-                      "BFBC2 native renderer mode: off, diagnostic, or overlay")
-    .allowed({"off", "diagnostic", "overlay"})
+                      "BFBC2 native renderer mode: off, diagnostic, overlay, "
+                      "or static")
+    .allowed({"off", "diagnostic", "overlay", "static"})
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(
     bfbc2_native_render_coverage_filter, false, "BFBC2/Graphics",
@@ -174,6 +177,11 @@ struct StaticMaterialConstants {
 };
 
 constexpr float kOverlayAlpha = 0.5f;
+constexpr float kNativeClearColor[4] = {0.015f, 0.025f, 0.04f, 1.0f};
+// Strict static mode logs each change of decision up to this many times,
+// and a summary of all decisions every kStaticSummaryInterval frames.
+constexpr uint32_t kMaximumStaticDecisionLogs = 64;
+constexpr uint64_t kStaticSummaryInterval = 300;
 
 struct TextureUploadFootprint {
   const DecodedTextureSubresource *subresource = nullptr;
@@ -284,6 +292,14 @@ struct NativeRenderSystem::Impl {
   bool projection_diagnostics_logged = false;
   bool coverage_filter = false;
   size_t expected_static_meshes = 0;
+  // Strict static mode decisions, one per presented frame.
+  std::array<uint64_t, size_t(StaticFrameDecision::kCount)>
+      static_decisions{};
+  uint64_t static_frames = 0;
+  uint64_t native_streak = 0;
+  uint64_t longest_native_streak = 0;
+  std::optional<StaticFrameDecision> last_static_decision;
+  uint32_t static_decision_logs = 0;
 
   bool EnsureStaticPipeline();
   bool EnsureDepthTarget(uint32_t width, uint32_t height);
@@ -306,11 +322,80 @@ struct NativeRenderSystem::Impl {
       const rex::graphics::NativeGuestOutputRenderContext &context,
       std::shared_ptr<const SceneSnapshot> &snapshot);
   // Records the static scene with the bound pipeline and render targets.
+  // With covered_only, only the placements the guest drew in its main pass
+  // this frame are drawn.
   void DrawStaticScene(rex::graphics::nrhi::Cmd *cmd,
                        const SceneSnapshot &snapshot, float output_alpha,
-                       bool &logged, std::string_view mode_name,
-                       uint32_t width, uint32_t height);
+                       bool covered_only, bool &logged,
+                       std::string_view mode_name, uint32_t width,
+                       uint32_t height);
+  // Moves the guest output to a full-output render target and back.
+  static void BeginOutputPass(
+      const rex::graphics::NativeGuestOutputRenderContext &context);
+  static void EndOutputPass(
+      const rex::graphics::NativeGuestOutputRenderContext &context);
+  void RecordStaticDecision(StaticFrameDecision decision, uint64_t token);
 };
+
+void NativeRenderSystem::Impl::BeginOutputPass(
+    const rex::graphics::NativeGuestOutputRenderContext &context) {
+  using rex::graphics::nrhi::ResourceState;
+  context.cmd->ProfileRegion(rex::graphics::nrhi::ProfileStage::kMain);
+  context.cmd->Barrier(context.guest_output, ResourceState::kGuestOutput,
+                       ResourceState::kRenderTarget);
+  context.cmd->FlushBarriers();
+  context.cmd->SetViewport({0.0f, 0.0f, static_cast<float>(context.guest_output_width),
+                            static_cast<float>(context.guest_output_height), 0.0f, 1.0f});
+  context.cmd->SetScissor(
+      {0, 0, static_cast<int32_t>(context.guest_output_width),
+       static_cast<int32_t>(context.guest_output_height)});
+  context.cmd->SetPrimitiveTopology(
+      rex::graphics::nrhi::PrimitiveTopology::kTriangleList);
+}
+
+void NativeRenderSystem::Impl::EndOutputPass(
+    const rex::graphics::NativeGuestOutputRenderContext &context) {
+  using rex::graphics::nrhi::ResourceState;
+  context.cmd->ProfileRegion(rex::graphics::nrhi::ProfileStage::kTail);
+  context.cmd->Barrier(context.guest_output, ResourceState::kRenderTarget,
+                       ResourceState::kGuestOutput);
+  context.cmd->FlushBarriers();
+}
+
+void NativeRenderSystem::Impl::RecordStaticDecision(
+    StaticFrameDecision decision, uint64_t token) {
+  ++static_frames;
+  ++static_decisions[size_t(decision)];
+  if (decision == StaticFrameDecision::kNative) {
+    longest_native_streak = std::max(longest_native_streak, ++native_streak);
+  } else {
+    native_streak = 0;
+  }
+  if (decision != last_static_decision &&
+      static_decision_logs < kMaximumStaticDecisionLogs) {
+    ++static_decision_logs;
+    REXLOG_INFO("[NativeStatic] command frame {}: {}", token,
+                StaticFrameDecisionName(decision));
+  }
+  last_static_decision = decision;
+  if (static_frames % kStaticSummaryInterval != 0) {
+    return;
+  }
+  std::string yields;
+  for (size_t reason = 1; reason < static_decisions.size(); ++reason) {
+    if (static_decisions[reason] != 0) {
+      fmt::format_to(std::back_inserter(yields), " {}={}",
+                     StaticFrameDecisionName(StaticFrameDecision(reason)),
+                     static_decisions[reason]);
+    }
+  }
+  REXLOG_INFO(
+      "[NativeStatic] command frame {}: frames={} native={} streak={} "
+      "longest_streak={} yields:{}",
+      token, static_frames,
+      static_decisions[size_t(StaticFrameDecision::kNative)], native_streak,
+      longest_native_streak, yields.empty() ? " none" : yields);
+}
 
 bool NativeRenderSystem::Impl::EnsureStaticPipeline() {
   if (static_pipeline) {
@@ -1055,8 +1140,8 @@ std::optional<bool> NativeRenderSystem::Impl::PrepareStaticScene(
 
 void NativeRenderSystem::Impl::DrawStaticScene(
     rex::graphics::nrhi::Cmd *cmd, const SceneSnapshot &snapshot,
-    float output_alpha, bool &logged, std::string_view mode_name,
-    uint32_t width, uint32_t height) {
+    float output_alpha, bool covered_only, bool &logged,
+    std::string_view mode_name, uint32_t width, uint32_t height) {
   if (!projection_diagnostics_logged) {
     size_t positive_w_count = 0;
     size_t visible_center_count = 0;
@@ -1093,11 +1178,10 @@ void NativeRenderSystem::Impl::DrawStaticScene(
     projection_diagnostics_logged = true;
   }
 
-  // With the coverage filter, only placements the guest drew in its main
-  // pass this frame are drawn; a frame without coverage draws none.
+  // A frame without coverage draws none.
   static const std::vector<uint32_t> kNoInstances;
   const std::vector<uint32_t> *filter = nullptr;
-  if (coverage_filter) {
+  if (covered_only) {
     filter = snapshot.coverage ? &snapshot.coverage->main_instances
                                : &kNoInstances;
   }
@@ -1230,8 +1314,11 @@ bool NativeRenderSystem::Start(rex::Runtime &runtime,
   auto coverage_index =
       std::make_shared<const StaticCoverageIndex>(static_instances);
   REXLOG_INFO(
-      "BFBC2 draw coverage indexed {} subset signatures for {} placements",
-      coverage_index->signature_count(), coverage_index->instance_count());
+      "BFBC2 draw coverage indexed {} subset signatures for {} placements; "
+      "{} are shared with other meshes among {} scanned ({} unparsed)",
+      coverage_index->signature_count(), coverage_index->instance_count(),
+      static_stats.shared_signature_count, static_stats.scanned_mesh_count,
+      static_stats.unparsed_mesh_count);
   impl_->frame_capture.SetCoverageIndex(std::move(coverage_index));
   impl_->coverage_filter = REXCVAR_GET(bfbc2_native_render_coverage_filter);
   if (impl_->coverage_filter) {
@@ -1435,6 +1522,9 @@ bool NativeRenderSystem::Render(
     const rex::graphics::NativeGuestOutputRenderContext &context) {
   std::lock_guard<std::mutex> lock(impl_->render_mutex);
 
+  if (mode_ == NativeRenderMode::kStatic) {
+    return RenderStatic(context);
+  }
   if (mode_ != NativeRenderMode::kDiagnostic) {
     return false;
   }
@@ -1491,30 +1581,16 @@ bool NativeRenderSystem::Render(
     return false;
   }
 
-  using rex::graphics::nrhi::PrimitiveTopology;
-  using rex::graphics::nrhi::ProfileStage;
-  using rex::graphics::nrhi::ResourceState;
-
-  context.cmd->ProfileRegion(ProfileStage::kMain);
-  context.cmd->Barrier(context.guest_output, ResourceState::kGuestOutput,
-                       ResourceState::kRenderTarget);
-  context.cmd->FlushBarriers();
-  context.cmd->SetViewport({0.0f, 0.0f, static_cast<float>(context.guest_output_width),
-                            static_cast<float>(context.guest_output_height), 0.0f, 1.0f});
-  context.cmd->SetScissor(
-      {0, 0, static_cast<int32_t>(context.guest_output_width),
-       static_cast<int32_t>(context.guest_output_height)});
-  context.cmd->SetPrimitiveTopology(PrimitiveTopology::kTriangleList);
+  Impl::BeginOutputPass(context);
   if (render_static_scene) {
-    constexpr float kClearColor[4] = {
-        0.015f, 0.025f, 0.04f, 1.0f};
     context.cmd->SetBindingLayout(impl_->static_layout);
     context.cmd->SetPipeline(impl_->static_pipeline);
     context.cmd->SetRenderTargets(context.guest_output,
                                   impl_->depth_target);
-    context.cmd->ClearRenderTarget(context.guest_output, kClearColor);
+    context.cmd->ClearRenderTarget(context.guest_output, kNativeClearColor);
     context.cmd->ClearDepth(impl_->depth_target, 1.0f);
     impl_->DrawStaticScene(context.cmd, *snapshot, 1.0f,
+                           impl_->coverage_filter,
                            impl_->first_static_frame_logged,
                            NativeRenderModeName(mode_),
                            context.guest_output_width,
@@ -1525,15 +1601,47 @@ bool NativeRenderSystem::Render(
     context.cmd->SetRenderTargets(context.guest_output, nullptr);
     context.cmd->Draw(3, 0);
   }
-  context.cmd->ProfileRegion(ProfileStage::kTail);
-  context.cmd->Barrier(context.guest_output, ResourceState::kRenderTarget,
-                       ResourceState::kGuestOutput);
-  context.cmd->FlushBarriers();
+  Impl::EndOutputPass(context);
   if (!impl_->first_frame_logged) {
     REXLOG_INFO("BFBC2 native diagnostic frame rendered at {}x{} on D3D12",
                 context.guest_output_width, context.guest_output_height);
     impl_->first_frame_logged = true;
   }
+  return true;
+}
+
+bool NativeRenderSystem::RenderStatic(
+    const rex::graphics::NativeGuestOutputRenderContext &context) {
+  // Prepare every frame, so that assets keep committing while frames yield.
+  auto snapshot = impl_->frame_capture.latest();
+  const std::optional<bool> prepared =
+      impl_->PrepareStaticScene(context, snapshot);
+  const uint64_t token = impl_->frame_capture.command_frame_token();
+  StaticFrameDecision decision =
+      prepared ? ClassifyStaticFrame(snapshot.get(), token)
+               : StaticFrameDecision::kRendererError;
+  if (decision == StaticFrameDecision::kNative && !*prepared) {
+    decision = impl_->static_render_failed
+                   ? StaticFrameDecision::kRendererError
+                   : StaticFrameDecision::kAssetsNotReady;
+  }
+  impl_->RecordStaticDecision(decision, token);
+  if (decision != StaticFrameDecision::kNative) {
+    return false;
+  }
+
+  Impl::BeginOutputPass(context);
+  context.cmd->SetBindingLayout(impl_->static_layout);
+  context.cmd->SetPipeline(impl_->static_pipeline);
+  context.cmd->SetRenderTargets(context.guest_output, impl_->depth_target);
+  context.cmd->ClearRenderTarget(context.guest_output, kNativeClearColor);
+  context.cmd->ClearDepth(impl_->depth_target, 1.0f);
+  impl_->DrawStaticScene(context.cmd, *snapshot, 1.0f, true,
+                         impl_->first_static_frame_logged,
+                         NativeRenderModeName(mode_),
+                         context.guest_output_width,
+                         context.guest_output_height);
+  Impl::EndOutputPass(context);
   return true;
 }
 
@@ -1563,33 +1671,18 @@ void NativeRenderSystem::Overlay(
     return;
   }
 
-  using rex::graphics::nrhi::PrimitiveTopology;
-  using rex::graphics::nrhi::ProfileStage;
-  using rex::graphics::nrhi::ResourceState;
-
-  context.cmd->ProfileRegion(ProfileStage::kMain);
-  context.cmd->Barrier(context.guest_output, ResourceState::kGuestOutput,
-                       ResourceState::kRenderTarget);
-  context.cmd->FlushBarriers();
-  context.cmd->SetViewport({0.0f, 0.0f, static_cast<float>(context.guest_output_width),
-                            static_cast<float>(context.guest_output_height), 0.0f, 1.0f});
-  context.cmd->SetScissor(
-      {0, 0, static_cast<int32_t>(context.guest_output_width),
-       static_cast<int32_t>(context.guest_output_height)});
-  context.cmd->SetPrimitiveTopology(PrimitiveTopology::kTriangleList);
+  Impl::BeginOutputPass(context);
   context.cmd->SetBindingLayout(impl_->static_layout);
   context.cmd->SetPipeline(impl_->overlay_pipeline);
   context.cmd->SetRenderTargets(context.guest_output, impl_->depth_target);
   context.cmd->ClearDepth(impl_->depth_target, 1.0f);
   impl_->DrawStaticScene(context.cmd, *snapshot, kOverlayAlpha,
+                         impl_->coverage_filter,
                          impl_->first_overlay_frame_logged,
                          NativeRenderModeName(mode_),
                          context.guest_output_width,
                          context.guest_output_height);
-  context.cmd->ProfileRegion(ProfileStage::kTail);
-  context.cmd->Barrier(context.guest_output, ResourceState::kRenderTarget,
-                       ResourceState::kGuestOutput);
-  context.cmd->FlushBarriers();
+  Impl::EndOutputPass(context);
 }
 
 } // namespace bfbc2

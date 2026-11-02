@@ -56,6 +56,26 @@ int main(int argc, char **argv) {
                stats.unresolved_blueprint_count,
                stats.unsupported_mesh_count, stats.textured_material_count,
                stats.material_binding_count);
+  std::fprintf(stdout,
+               "scanned %zu MeshData resources (%zu unparsed); %zu draw "
+               "signatures are shared with another mesh\n",
+               stats.scanned_mesh_count, stats.unparsed_mesh_count,
+               stats.shared_signature_count);
+  std::unordered_set<std::string> reported_meshes;
+  for (const bfbc2::StaticSceneInstance &instance : instances) {
+    if (!instance.draw_signatures ||
+        !reported_meshes.insert(instance.mesh.resource_path).second) {
+      continue;
+    }
+    for (const bfbc2::StaticDrawSignature &signature :
+         *instance.draw_signatures) {
+      if (signature.shared) {
+        std::fprintf(stdout, "  shared: %s lod %u, %u indices\n",
+                     instance.mesh.resource_path.c_str(),
+                     unsigned(signature.lod), signature.index_count);
+      }
+    }
+  }
   for (size_t reason = 1;
        reason < static_cast<size_t>(
                     bfbc2::StaticMaterialFallbackReason::kCount);

@@ -20,7 +20,7 @@ param(
     [ValidateRange(0, 120)]
     [int]$TraceGpuFrameAfterIntroSeconds = 0,
 
-    [ValidateSet("diagnostic", "overlay")]
+    [ValidateSet("diagnostic", "overlay", "static")]
     [string]$Mode = "diagnostic",
 
     [ValidateRange(0, 100000)]

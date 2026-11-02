@@ -38,7 +38,7 @@ param(
     [ValidateSet("auto", "d3d12", "vulkan")]
     [string]$GpuBackend = "auto",
 
-    [ValidateSet("off", "diagnostic", "overlay")]
+    [ValidateSet("off", "diagnostic", "overlay", "static")]
     [string]$NativeRenderMode = "off",
 
     [ValidateRange(0, 100000)]
@@ -83,13 +83,13 @@ if (($DisableTiledSharedMemory -or $DisableBindlessResources -or $UseFuzzyAlphaE
     throw "D3D12-specific comparison switches require -GpuBackend d3d12."
 }
 if ($NativeRenderPassCensusInterval -gt 0 -and $NativeRenderMode -eq "off") {
-    throw "-NativeRenderPassCensusInterval requires -NativeRenderMode diagnostic or overlay."
+    throw "-NativeRenderPassCensusInterval requires a -NativeRenderMode other than off."
 }
 if ($NativeRenderConstantDumpFrame -gt 0 -and $NativeRenderMode -eq "off") {
-    throw "-NativeRenderConstantDumpFrame requires -NativeRenderMode diagnostic or overlay."
+    throw "-NativeRenderConstantDumpFrame requires a -NativeRenderMode other than off."
 }
 if ($NativeRenderCoverageFilter -and $NativeRenderMode -eq "off") {
-    throw "-NativeRenderCoverageFilter requires -NativeRenderMode diagnostic or overlay."
+    throw "-NativeRenderCoverageFilter requires a -NativeRenderMode other than off."
 }
 if ($DisableTextureOverrides -and -not [string]::IsNullOrWhiteSpace($TextureOverrideDirectory)) {
     throw "-DisableTextureOverrides cannot be combined with -TextureOverrideDirectory."

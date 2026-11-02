@@ -1,4 +1,5 @@
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
@@ -30,6 +31,7 @@ using bfbc2::StaticCoverage;
 using bfbc2::StaticCoverageIndex;
 using bfbc2::StaticDrawSignature;
 using bfbc2::StaticSceneInstance;
+using bfbc2::StaticUnplacedDraw;
 using Matrix = std::array<float, 16>;
 using Translation = std::array<float, 3>;
 
@@ -280,6 +282,95 @@ bool TestChecksMainPassClipAgreement() {
   return true;
 }
 
+bool TestDescribesUnplacedMatches() {
+  const std::vector<StaticSceneInstance> scene = MakeScene();
+  const StaticCoverageIndex index(scene);
+  // The block's first LOD has one placement. A draw at its origin, yawed
+  // 90 degrees, has the translation but not the rotation.
+  const CoverageWorldCandidate yawed_block =
+      GuestWorld(MakeTransform({10.0f, 0.0f, 5.0f}, true));
+  CHECK(!Find(index, 3, Hash(kBlockIndices), {yawed_block}));
+  StaticUnplacedDraw unplaced =
+      index.DescribeUnplaced(3, Hash(kBlockIndices), {&yawed_block, 1});
+  CHECK(unplaced.index_count == 3);
+  CHECK(unplaced.signature_meshes == 1);
+  CHECK(unplaced.nearest_instance == 2u);
+  CHECK(unplaced.nearest_distance < 1.0e-6f);
+  CHECK(std::abs(unplaced.nearest_rotation_degrees - 90.0f) < 0.01f);
+  CHECK(unplaced.translation[0] == 10.0f && unplaced.translation[2] == 5.0f);
+
+  const CoverageWorldCandidate far =
+      GuestWorld(MakeTransform({-19.0f, 1.0f, 3.0f}));
+  unplaced = index.DescribeUnplaced(3, Hash(kStoneIndices), {&far, 1});
+  CHECK(unplaced.nearest_instance == 1u);
+  CHECK(std::abs(unplaced.nearest_distance - 1.0f) < 1.0e-5f);
+  CHECK(unplaced.nearest_rotation_degrees < 0.1f);
+  // Without a usable world, only the signature is described.
+  unplaced = index.DescribeUnplaced(3, Hash(kStoneIndices), {});
+  CHECK(!unplaced.nearest_instance);
+  CHECK(unplaced.signature_meshes == 1);
+  CHECK(index.DescribeUnplaced(9, 0, {&far, 1}).signature_meshes == 0);
+
+  // Only main-pass unplaced matches are listed, tagged with their group.
+  DrawCoverageCollector collector;
+  StaticUnplacedDraw detail;
+  detail.index_count = 3;
+  collector.AddUnplacedMatch(0, detail);
+  collector.AddUnplacedMatch(1, detail);
+  collector.AddMatch(1, 0u);
+  const std::array<size_t, 1> main_group = {1};
+  const StaticCoverage coverage = collector.EndFrame(main_group);
+  CHECK(coverage.candidate_draws == 3);
+  CHECK(coverage.main_matched_draws == 2);
+  CHECK(coverage.main_placed_draws == 1);
+  CHECK(coverage.main_unplaced.size() == 1);
+  CHECK(coverage.main_unplaced[0].pass_group == 1);
+  CHECK(coverage.main_unplaced[0].index_count == 3);
+  return true;
+}
+
+bool TestSharedSignaturesAreAmbiguous() {
+  // The stone's index data also occurs in another level mesh; the block's
+  // does not.
+  const auto shared_stone =
+      std::make_shared<const std::vector<StaticDrawSignature>>(
+          std::vector<StaticDrawSignature>{
+              {3, Hash(kStoneIndices), 0, true}});
+  const auto block =
+      MakeSignatures({{kBlockIndices.begin(), kBlockIndices.end()}});
+  const StaticCoverageIndex index(
+      std::vector<StaticSceneInstance>{
+          MakeInstance(shared_stone, {0.0f, 0.0f, 0.0f}),
+          MakeInstance(block, {5.0f, 0.0f, 0.0f})});
+  const CoverageWorldCandidate elsewhere =
+      GuestWorld(MakeTransform({50.0f, 0.0f, 0.0f}));
+  const StaticUnplacedDraw stone =
+      index.DescribeUnplaced(3, Hash(kStoneIndices), {&elsewhere, 1});
+  const StaticUnplacedDraw unique_block =
+      index.DescribeUnplaced(3, Hash(kBlockIndices), {&elsewhere, 1});
+  CHECK(stone.shared_signature);
+  CHECK(!unique_block.shared_signature);
+
+  DrawCoverageCollector collector;
+  const std::array<size_t, 1> main_group = {1};
+  collector.AddMatch(1, 0u);
+  collector.AddUnplacedMatch(1, stone);
+  // Outside the main pass, ambiguity is not counted.
+  collector.AddUnplacedMatch(0, stone);
+  StaticCoverage coverage = collector.EndFrame(main_group);
+  CHECK(coverage.main_matched_draws == 2);
+  CHECK(coverage.main_ambiguous_draws == 1);
+  CHECK(coverage.main_pass_resolved());
+
+  collector.AddUnplacedMatch(1, stone);
+  collector.AddUnplacedMatch(1, unique_block);
+  coverage = collector.EndFrame(main_group);
+  CHECK(coverage.main_ambiguous_draws == 1);
+  CHECK(coverage.main_unplaced.size() == 2);
+  CHECK(!coverage.main_pass_resolved());
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -287,7 +378,8 @@ int main() {
       TestHashesBytesInOrder() && TestIndexesSignatures() &&
       TestFindsPlacementByMeshAndWorld() && TestClipError() &&
       TestCollectsMainAndAllPasses() && TestMainPassSpansGroups() &&
-      TestChecksMainPassClipAgreement();
+      TestChecksMainPassClipAgreement() && TestDescribesUnplacedMatches() &&
+      TestSharedSignaturesAreAmbiguous();
   if (!passed) {
     return 1;
   }

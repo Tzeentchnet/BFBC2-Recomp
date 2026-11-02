@@ -19,6 +19,11 @@ struct StaticSceneLoadStats {
   size_t unresolved_blueprint_count = 0;
   size_t unsupported_mesh_count = 0;
   size_t unique_mesh_count = 0;
+  // MeshData resources in the level archive scanned for index data that
+  // placed meshes share with other meshes, and the shared signatures found.
+  size_t scanned_mesh_count = 0;
+  size_t unparsed_mesh_count = 0;
+  size_t shared_signature_count = 0;
   size_t material_binding_count = 0;
   size_t textured_material_count = 0;
   std::array<size_t, static_cast<size_t>(

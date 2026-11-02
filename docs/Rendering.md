@@ -46,10 +46,12 @@ The title screen, menus, loading, and unsupported gameplay content continue to
 depend on this path. It remains the visual and guest-state oracle.
 
 Project-owned code also registers an optional diagnostic renderer controlled
-by `bfbc2_native_render_mode=off|diagnostic|overlay`. The default is `off`.
-`overlay` keeps the emulated output and blends the native static scene over
-it at 50% opacity once the frame's scene is ready. It is the mode for
-checking alignment. `diagnostic` replaces the output. Both modes currently:
+by `bfbc2_native_render_mode=off|diagnostic|overlay|static`. The default is
+`off`. `overlay` keeps the emulated output and blends the native static
+scene over it at 50% opacity once the frame's scene is ready. It is the
+mode for checking alignment. `diagnostic` replaces the output. `static` is
+the strict mode: it replaces the output only for frames that pass every
+check, and yields the rest to emulation. All three modes currently:
 
 - Accepts only the verified `Game.xex` SHA-256
   `d42a913aeb1ae6ff1251d7b4913c8bba046426912a8a9c058f43bd0ec8d27b31`.
@@ -74,7 +76,9 @@ checking alignment. `diagnostic` replaces the output. Both modes currently:
 - Measures draw coverage. Guest draws are matched to placed meshes by a hash
   of their index data, and to placements by world transform. Each snapshot
   records which placements the guest drew in its main color pass.
-  `bfbc2_native_render_coverage_filter=true` draws only those. See
+  `bfbc2_native_render_coverage_filter=true` draws only those. Signatures
+  whose index data other level meshes share are marked at startup, and
+  unplaced draws of them are ambiguous rather than unresolved. See
   [draw-coverage results](./Implementation/NativeRenderingPlan.md#draw-coverage-results).
 - Draws the supported scene on D3D12 with indexed geometry, a D32 depth
   target, BC1/BC2/BC3 diffuse textures, and explicit diagnostic fallbacks.
@@ -86,6 +90,16 @@ resident, the diagnostic renderer clears and replaces the guest output with
 its native static scene. A snapshot from another frame is ignored.
 Before that point it draws only its diagnostic marker over the emulated
 output. It is a bring-up tool, not a complete gameplay renderer.
+
+`static` replaces the output only when the frame has this command frame's
+snapshot and a main-pass camera, its main-pass coverage is resolved, at
+least one placement was drawn, every placed draw agrees with the native
+clip transform, and the assets are resident. It then draws only the
+main-pass placements. Every other frame yields to emulation and is counted
+under one reason in `[NativeStatic]` log lines. In SP_02, every frame from
+command frame 793 was native. See
+[strict static mode results](./Implementation/NativeRenderingPlan.md#strict-static-mode-results).
+Substitute materials do not yet reject a frame.
 
 The validated SP_02 material census is 23 textured, 15 depth-only, and 7
 explicit fallback subset definitions. Nine unique diffuse textures back the

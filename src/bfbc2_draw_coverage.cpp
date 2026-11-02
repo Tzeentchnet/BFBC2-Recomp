@@ -26,13 +26,18 @@ StaticCoverageIndex::StaticCoverageIndex(
   for (size_t index = 0; index < instances.size(); ++index) {
     const StaticSceneInstance &instance = instances[index];
     transforms_.push_back(instance.transform);
+    meshes_.push_back(instance.draw_signatures.get());
     if (!instance.draw_signatures) {
       continue;
     }
     for (const StaticDrawSignature &signature : *instance.draw_signatures) {
       index_counts_.insert(signature.index_count);
-      std::vector<uint32_t> &placements =
-          signatures_[Key(signature.index_count, signature.index_hash)];
+      if (signature.shared) {
+        shared_signatures_.insert(
+            SignatureKey(signature.index_count, signature.index_hash));
+      }
+      std::vector<uint32_t> &placements = signatures_[SignatureKey(
+          signature.index_count, signature.index_hash)];
       // Several subsets or LODs of one mesh can share index data.
       if (placements.empty() || placements.back() != index) {
         placements.push_back(static_cast<uint32_t>(index));
@@ -41,19 +46,16 @@ StaticCoverageIndex::StaticCoverageIndex(
   }
 }
 
-uint64_t StaticCoverageIndex::Key(uint32_t index_count, uint64_t index_hash) {
-  return index_hash ^ (uint64_t(index_count) * 0x9E3779B97F4A7C15ull);
-}
-
 bool StaticCoverageIndex::HasSignature(uint32_t index_count,
                                        uint64_t index_hash) const {
-  return signatures_.contains(Key(index_count, index_hash));
+  return signatures_.contains(SignatureKey(index_count, index_hash));
 }
 
 std::optional<CoverageInstanceMatch> StaticCoverageIndex::FindInstance(
     uint32_t index_count, uint64_t index_hash,
     std::span<const CoverageWorldCandidate> candidates) const {
-  const auto placements = signatures_.find(Key(index_count, index_hash));
+  const auto placements =
+      signatures_.find(SignatureKey(index_count, index_hash));
   if (placements == signatures_.end()) {
     return std::nullopt;
   }
@@ -86,6 +88,53 @@ std::optional<CoverageInstanceMatch> StaticCoverageIndex::FindInstance(
   return best;
 }
 
+StaticUnplacedDraw StaticCoverageIndex::DescribeUnplaced(
+    uint32_t index_count, uint64_t index_hash,
+    std::span<const CoverageWorldCandidate> candidates) const {
+  StaticUnplacedDraw unplaced;
+  unplaced.index_count = index_count;
+  const uint64_t key = SignatureKey(index_count, index_hash);
+  unplaced.shared_signature = shared_signatures_.contains(key);
+  const auto placements = signatures_.find(key);
+  if (placements == signatures_.end()) {
+    return unplaced;
+  }
+  std::vector<const void *> meshes;
+  float best_distance_squared = std::numeric_limits<float>::infinity();
+  for (const uint32_t placement : placements->second) {
+    if (std::find(meshes.begin(), meshes.end(), meshes_[placement]) ==
+        meshes.end()) {
+      meshes.push_back(meshes_[placement]);
+    }
+    const std::array<float, 16> &transform = transforms_[placement];
+    for (const CoverageWorldCandidate &candidate : candidates) {
+      const GuestWorldRows &world = candidate.world;
+      float distance_squared = 0.0f;
+      // trace(world rotation * placement rotation^T), for the angle.
+      float trace = 0.0f;
+      for (size_t row = 0; row < 3; ++row) {
+        const float delta = world[row * 4 + 3] - transform[12 + row];
+        distance_squared += delta * delta;
+        for (size_t column = 0; column < 3; ++column) {
+          trace += world[row * 4 + column] * transform[column * 4 + row];
+        }
+      }
+      if (distance_squared >= best_distance_squared) {
+        continue;
+      }
+      best_distance_squared = distance_squared;
+      unplaced.nearest_instance = placement;
+      unplaced.translation = {world[3], world[7], world[11]};
+      unplaced.nearest_distance = std::sqrt(distance_squared);
+      unplaced.nearest_rotation_degrees =
+          std::acos(std::clamp((trace - 1.0f) * 0.5f, -1.0f, 1.0f)) *
+          57.29578f;
+    }
+  }
+  unplaced.signature_meshes = uint32_t(meshes.size());
+  return unplaced;
+}
+
 float StaticCoverageIndex::ClipError(
     uint32_t instance, const std::array<float, 16> &view_projection,
     const GuestClipRows &guest) const {
@@ -112,7 +161,13 @@ void DrawCoverageCollector::AddMatch(std::optional<size_t> pass_group,
                                      std::optional<uint32_t> instance,
                                      std::optional<GuestClipRows> clip) {
   ++candidate_draws_;
-  matches_.push_back({pass_group, instance, clip});
+  matches_.push_back({pass_group, instance, clip, std::nullopt});
+}
+
+void DrawCoverageCollector::AddUnplacedMatch(
+    std::optional<size_t> pass_group, const StaticUnplacedDraw &unplaced) {
+  ++candidate_draws_;
+  matches_.push_back({pass_group, std::nullopt, std::nullopt, unplaced});
 }
 
 StaticCoverage DrawCoverageCollector::EndFrame(
@@ -144,6 +199,14 @@ StaticCoverage DrawCoverageCollector::EndFrame(
       ++coverage.main_matched_draws;
     }
     if (!match.instance) {
+      if (main && match.unplaced) {
+        StaticUnplacedDraw &unplaced =
+            coverage.main_unplaced.emplace_back(*match.unplaced);
+        unplaced.pass_group = uint32_t(*match.pass_group);
+        if (unplaced.shared_signature) {
+          ++coverage.main_ambiguous_draws;
+        }
+      }
       continue;
     }
     if (pass) {

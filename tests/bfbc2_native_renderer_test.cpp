@@ -25,6 +25,8 @@ bool Run() {
         NativeRenderMode::kDiagnostic);
   CHECK(bfbc2::ParseNativeRenderMode("overlay") ==
         NativeRenderMode::kOverlay);
+  CHECK(bfbc2::ParseNativeRenderMode("static") ==
+        NativeRenderMode::kStatic);
   CHECK(!bfbc2::ParseNativeRenderMode(""));
   CHECK(!bfbc2::ParseNativeRenderMode("native"));
   CHECK(!bfbc2::ParseNativeRenderMode("DIAGNOSTIC"));
@@ -33,6 +35,8 @@ bool Run() {
         "diagnostic");
   CHECK(bfbc2::NativeRenderModeName(NativeRenderMode::kOverlay) ==
         "overlay");
+  CHECK(bfbc2::NativeRenderModeName(NativeRenderMode::kStatic) ==
+        "static");
   return true;
 }
 

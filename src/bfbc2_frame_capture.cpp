@@ -10,6 +10,7 @@
 #include <mutex>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include <fmt/format.h>
@@ -431,7 +432,10 @@ void FrameCapture::ObserveCoverage(
           observation.index_count, hash,
           std::span(candidates.data(), candidate_count));
   if (!match) {
-    coverage_.AddMatch(pass_group, std::nullopt);
+    coverage_.AddUnplacedMatch(
+        pass_group, coverage_index_->DescribeUnplaced(
+                        observation.index_count, hash,
+                        std::span(candidates.data(), candidate_count)));
     return;
   }
   coverage_.AddMatch(pass_group, match->instance,
@@ -553,12 +557,13 @@ void FrameCapture::OnCommandSwap(
     REXLOG_INFO(
         "[Coverage] token={} candidates={} matched={} placed={} "
         "placements={}/{} main_matched={} main_placed={} "
-        "main_placements={} resolved={} clip_agree={}/{} "
+        "main_ambiguous={} main_placements={} resolved={} clip_agree={}/{} "
         "max_clip_error={:.2e}",
         token, coverage->candidate_draws, coverage->matched_draws,
         coverage->placed_draws, coverage->all_instances.size(),
         coverage_index_->instance_count(), coverage->main_matched_draws,
-        coverage->main_placed_draws, coverage->main_instances.size(),
+        coverage->main_placed_draws, coverage->main_ambiguous_draws,
+        coverage->main_instances.size(),
         coverage->main_pass_resolved(), coverage->clip_agreeing_draws,
         coverage->clip_checked_draws, coverage->max_clip_error);
     std::string passes;
@@ -569,6 +574,27 @@ void FrameCapture::OnCommandSwap(
     if (!passes.empty()) {
       REXLOG_INFO("[Coverage] token={} placed/matched by pass:{}", token,
                   passes);
+    }
+    for (const StaticUnplacedDraw &unplaced : coverage->main_unplaced) {
+      std::string_view nearest_mesh = "-";
+      if (unplaced.nearest_instance && snapshot->static_instances &&
+          *unplaced.nearest_instance < snapshot->static_instances->size()) {
+        nearest_mesh = (*snapshot->static_instances)[*unplaced.nearest_instance]
+                           .mesh.resource_path;
+      }
+      REXLOG_INFO(
+          "[Coverage] token={} unplaced group={} indices={} shared={} "
+          "signature_meshes={} at=({:.2f}, {:.2f}, {:.2f}) nearest={} "
+          "distance={:.3f} rotation={:.1f} mesh={}",
+          token, unplaced.pass_group, unplaced.index_count,
+          unplaced.shared_signature, unplaced.signature_meshes,
+          unplaced.translation[0],
+          unplaced.translation[1], unplaced.translation[2],
+          unplaced.nearest_instance
+              ? static_cast<int64_t>(*unplaced.nearest_instance)
+              : -1,
+          unplaced.nearest_distance, unplaced.nearest_rotation_degrees,
+          nearest_mesh);
     }
   }
   REXLOG_INFO(

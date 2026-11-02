@@ -64,6 +64,9 @@ struct StaticDrawSignature {
   uint32_t index_count = 0;
   uint64_t index_hash = 0;
   uint8_t lod = 0;
+  // Another mesh in the level, placed or not, has a subset with the same
+  // index data. A guest draw with this signature cannot name the mesh.
+  bool shared = false;
 };
 
 struct StaticSceneInstance {
@@ -83,6 +86,26 @@ struct StaticPassCoverage {
   uint32_t placed_draws = 0;
 };
 
+// A main-pass draw whose index data matched a placed mesh but whose world
+// transform matched none of that mesh's placements.
+struct StaticUnplacedDraw {
+  uint32_t pass_group = 0;
+  uint32_t index_count = 0;
+  // Distinct placed meshes sharing the draw's signature; above one, the
+  // index data alone cannot name the mesh.
+  uint32_t signature_meshes = 0;
+  // Some mesh in the level, placed or not, shares the signature, so the draw
+  // may be of a mesh without a static placement.
+  bool shared_signature = false;
+  // Nearest placement of a mesh with this signature, by translation, when
+  // the draw had a usable world transform.
+  std::optional<uint32_t> nearest_instance;
+  std::array<float, 3> translation{};
+  float nearest_distance = 0.0f;
+  // Angle of the rotation between the draw's world and that placement.
+  float nearest_rotation_degrees = 0.0f;
+};
+
 // Which placements the guest drew in one command frame, from index-data
 // signatures. Draws of meshes without a native placement are not visible
 // here.
@@ -95,6 +118,9 @@ struct StaticCoverage {
   uint32_t placed_draws = 0;
   uint32_t main_matched_draws = 0;
   uint32_t main_placed_draws = 0;
+  // Unplaced main-pass matches of shared signatures. They cannot name a
+  // mesh, so they do not count against resolution.
+  uint32_t main_ambiguous_draws = 0;
   // Placed main-pass draws whose guest object-to-clip rows were compared
   // with the native placement and camera, and how many agreed.
   uint32_t clip_checked_draws = 0;
@@ -107,10 +133,14 @@ struct StaticCoverage {
   // Per census group, in group order; draws past the census group limit are
   // counted only in the totals.
   std::vector<StaticPassCoverage> passes;
+  // Main-pass matches that mapped to no placement, in draw order.
+  std::vector<StaticUnplacedDraw> main_unplaced;
 
-  // Every main-pass draw of a placed mesh mapped to a placement.
+  // Every main-pass draw of a placed mesh mapped to a placement, apart
+  // from ambiguous ones.
   bool main_pass_resolved() const {
-    return has_main_pass && main_matched_draws == main_placed_draws;
+    return has_main_pass &&
+           main_matched_draws == main_placed_draws + main_ambiguous_draws;
   }
 };
 
@@ -138,6 +168,40 @@ struct SceneSnapshot {
 
   bool complete() const { return state == SceneSnapshotState::kComplete; }
 };
+
+// The strict static mode's decision for one presented frame: render the
+// native scene, or yield the whole frame to emulation for one stable reason.
+enum class StaticFrameDecision : uint8_t {
+  kNative,
+  // No snapshot was published for the command frame being presented.
+  kNoSnapshot,
+  // The snapshot has no main-pass camera or no static instances.
+  kIncomplete,
+  // Draw coverage was not collected for this frame.
+  kNoCoverage,
+  // A main-pass draw of a placed mesh with an unshared signature mapped to
+  // no placement, so a required instance would be omitted.
+  kUnresolvedCoverage,
+  // The main pass drew no static placement. Placed draws whose guest clip
+  // rows agree with the level data are the only evidence that the guest is
+  // showing this level, so such a frame is not the supported scene.
+  kNoPlacements,
+  // A placed main-pass draw disagreed with the native placement and camera.
+  kClipDisagreement,
+  // Decided by the renderer: static assets are not resident yet.
+  kAssetsNotReady,
+  // Decided by the renderer: invalid context, unsupported backend, or a
+  // failed pipeline or asset.
+  kRendererError,
+  kCount,
+};
+
+const char *StaticFrameDecisionName(StaticFrameDecision decision);
+
+// Classifies the snapshot for the command frame being presented. Only the
+// snapshot and its coverage are checked; asset residency is the caller's.
+StaticFrameDecision ClassifyStaticFrame(const SceneSnapshot *snapshot,
+                                        uint64_t command_frame_token);
 
 class SceneCollector final {
 public:

@@ -374,13 +374,13 @@ Describe "Start-GameplayTest" {
         $global:bfbc2LauncherTest.LaunchArguments = @()
         { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
               -NativeRenderConstantDumpFrame 1500 -ErrorAction Stop } |
-            Should Throw "-NativeRenderConstantDumpFrame requires -NativeRenderMode diagnostic or overlay."
+            Should Throw "-NativeRenderConstantDumpFrame requires a -NativeRenderMode other than off."
         $global:bfbc2LauncherTest.LaunchArguments.Count | Should Be 0
 
         $global:bfbc2LauncherTest.LaunchArguments = @()
         { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
               -NativeRenderPassCensusInterval 300 -ErrorAction Stop } |
-            Should Throw "-NativeRenderPassCensusInterval requires -NativeRenderMode diagnostic or overlay."
+            Should Throw "-NativeRenderPassCensusInterval requires a -NativeRenderMode other than off."
         $global:bfbc2LauncherTest.LaunchArguments.Count | Should Be 0
     }
 
@@ -396,6 +396,16 @@ Describe "Start-GameplayTest" {
             "^--bfbc2_native_render_coverage_filter").Count | Should Be 0
     }
 
+    It "passes the strict static mode" {
+        & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+            -Level SP_02 -GpuBackend d3d12 -NativeRenderMode static
+
+        ($global:bfbc2LauncherTest.LaunchArguments -contains `
+            "--bfbc2_native_render_mode=static") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -contains `
+            "--no-native_render_suppress_emulated_draws") | Should Be $true
+    }
+
     It "passes the coverage filter only with native rendering" {
         & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
             -Level SP_02 -GpuBackend d3d12 -NativeRenderMode overlay `
@@ -407,7 +417,7 @@ Describe "Start-GameplayTest" {
         $global:bfbc2LauncherTest.LaunchArguments = @()
         { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
               -NativeRenderCoverageFilter -ErrorAction Stop } |
-            Should Throw "-NativeRenderCoverageFilter requires -NativeRenderMode diagnostic or overlay."
+            Should Throw "-NativeRenderCoverageFilter requires a -NativeRenderMode other than off."
         $global:bfbc2LauncherTest.LaunchArguments.Count | Should Be 0
     }
 

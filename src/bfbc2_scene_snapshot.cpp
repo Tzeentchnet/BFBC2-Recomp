@@ -6,6 +6,57 @@
 
 namespace bfbc2 {
 
+const char *StaticFrameDecisionName(StaticFrameDecision decision) {
+  switch (decision) {
+  case StaticFrameDecision::kNative:
+    return "native";
+  case StaticFrameDecision::kNoSnapshot:
+    return "no-snapshot";
+  case StaticFrameDecision::kIncomplete:
+    return "incomplete";
+  case StaticFrameDecision::kNoCoverage:
+    return "no-coverage";
+  case StaticFrameDecision::kUnresolvedCoverage:
+    return "unresolved-coverage";
+  case StaticFrameDecision::kNoPlacements:
+    return "no-placements";
+  case StaticFrameDecision::kClipDisagreement:
+    return "clip-disagreement";
+  case StaticFrameDecision::kAssetsNotReady:
+    return "assets-not-ready";
+  case StaticFrameDecision::kRendererError:
+    return "renderer-error";
+  case StaticFrameDecision::kCount:
+    break;
+  }
+  return "unknown";
+}
+
+StaticFrameDecision ClassifyStaticFrame(const SceneSnapshot *snapshot,
+                                        uint64_t command_frame_token) {
+  if (!snapshot || snapshot->frame_token != command_frame_token) {
+    return StaticFrameDecision::kNoSnapshot;
+  }
+  if (!snapshot->complete()) {
+    return StaticFrameDecision::kIncomplete;
+  }
+  const StaticCoverage *coverage = snapshot->coverage.get();
+  if (!coverage) {
+    return StaticFrameDecision::kNoCoverage;
+  }
+  if (!coverage->main_pass_resolved()) {
+    return StaticFrameDecision::kUnresolvedCoverage;
+  }
+  if (coverage->main_instances.empty()) {
+    return StaticFrameDecision::kNoPlacements;
+  }
+  if (coverage->clip_checked_draws != coverage->main_placed_draws ||
+      coverage->clip_agreeing_draws != coverage->clip_checked_draws) {
+    return StaticFrameDecision::kClipDisagreement;
+  }
+  return StaticFrameDecision::kNative;
+}
+
 SceneCollector::SceneCollector(size_t maximum_static_instances)
     : maximum_static_instances_(maximum_static_instances), latest_(nullptr) {}
 

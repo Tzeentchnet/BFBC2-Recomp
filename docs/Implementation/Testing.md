@@ -209,7 +209,8 @@ frame:
 ```
 
 On the 2026-11-02 SP_02 runs, startup logged `indexed 99 subset signatures
-for 285 placements`. From command frame 900 the steady state was:
+for 285 placements; 6 are shared with other meshes among 657 scanned (30
+unparsed)`. From command frame 900 the steady state was:
 
 - About 680 candidate draws hashed. 209 matched a placed mesh and 156 of
   those were placed, covering 102 of 285 placements across all passes.
@@ -218,12 +219,43 @@ for 285 placements`. From command frame 900 the steady state was:
   group.
 - `clip_agree=47/47`, with a maximum relative error near `2.5e-06`. Treat
   any disagreement as a camera or placement regression.
-- `resolved=false`, because 20 main-pass matches map to no placement. See
+- `main_ambiguous=20 resolved=true`. The 20 main-pass matches that map to
+  no placement all have signatures that other level meshes share. Each
+  census logs them as `[Coverage] token=N unplaced ... shared=true`, with
+  the nearest placement of a mesh with that signature. Any `shared=false`
+  line is a required placement that the native scene lacks. See
   [draw-coverage results](./NativeRenderingPlan.md#draw-coverage-results).
 
 With `-CoverageFilter`, the overlay log line ends with `(coverage filter,
 285 placed)` and reports only the drawn placements. Filtered placements still
 show through foreground terrain, because the overlay has no emulated depth.
+
+### Strict static mode
+
+`-Mode static` replaces the guest output with the placements the guest drew
+in its main pass, cleared to a dark background, and only for frames that
+pass every check. Otherwise the whole frame yields to emulation:
+
+```powershell
+.\scripts\Start-NativeRenderingTest.ps1 -Mode static -PassCensusInterval 300 `
+  -TimeoutSeconds 140
+```
+
+`[NativeStatic]` lines log each change of decision (up to 64) and a summary
+every 300 frames: `frames`, `native`, the current and longest consecutive
+native streak, and yields per reason. The reasons are `no-snapshot`,
+`incomplete` (no main-pass camera), `no-coverage`, `unresolved-coverage`,
+`no-placements`, `clip-disagreement`, `assets-not-ready`, and
+`renderer-error`.
+
+On the two 2026-11-02 SP_02 runs, every frame before command frame 723
+yielded as `incomplete`. Frames 723-770 were native, and the level
+transition at 771-792 yielded as `incomplete`. From 793 every frame was
+native: at timeout (frame 1800), `native=1056 streak=1008` and
+`native=1060 streak=1010`, with `incomplete` the only yield reason. The
+first native log line reports `32 native static instances in 70 draws` for
+command frame 723. The steady state draws 27 placements. About half of the
+draws use the diagnostic fallback material.
 
 ## Floating-point behavior
 
@@ -294,8 +326,14 @@ selection. Selection must reject depth-only shadow, half-resolution,
 first-person weapon, and post-processing passes, and must not select a pass
 without a camera. The coverage test covers index signatures across LODs;
 placement selection by mesh, translation, and rotation; both constant
-layouts; clip agreement that ignores the depth row; and a main pass split
-across census groups.
+layouts; clip agreement that ignores the depth row; a main pass split
+across census groups; descriptions of unplaced matches; and shared
+signatures counting as ambiguous rather than unresolved. The snapshot test
+covers every strict static-frame decision.
+
+`bfbc2_static_scene_test.exe` also prints how many MeshData resources it
+scanned and lists each placed subset whose index data another mesh shares.
+SP_02 lists 10 subsets with 6 distinct signatures.
 
 `bfbc2_shader_database_test.exe [Single.res]` optionally validates a
 user-extracted real shader database after its synthetic malformed-input and

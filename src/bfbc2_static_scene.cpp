@@ -856,6 +856,93 @@ std::optional<VisualMesh> ResolveVisualMesh(
   return result;
 }
 
+// The mesh a MeshData resource belongs to: its folded path without the
+// _lod<N>_data.res suffix, so the LODs of one mesh are one identity.
+std::string MeshIdentity(std::string_view path) {
+  std::string folded = FoldPath(path);
+  constexpr std::string_view kSuffix = "_data.res";
+  const size_t lod = folded.rfind("_lod");
+  if (EndsWith(folded, kSuffix) && lod != std::string::npos &&
+      lod + 4 + kSuffix.size() < folded.size()) {
+    folded.resize(lod);
+  }
+  return folded;
+}
+
+// Marks placed-mesh signatures whose index data also occurs in another
+// MeshData resource of the level archive, placed or not. Short index
+// buffers, such as one quad, are byte-identical across many meshes, and
+// the guest draws meshes that have no static placement.
+void MarkSharedSignatures(const FbrbArchive &archive,
+                          std::span<const uint8_t> payload,
+                          std::vector<StaticSceneInstance> &instances,
+                          StaticSceneLoadStats &stats) {
+  const auto key = [](const StaticDrawSignature &signature) {
+    return SignatureKey(signature.index_count, signature.index_hash);
+  };
+  // Signature key to the meshes containing it, for placed keys only.
+  std::unordered_map<uint64_t, std::vector<std::string>> owners;
+  for (const StaticSceneInstance &instance : instances) {
+    if (instance.draw_signatures) {
+      for (const StaticDrawSignature &signature : *instance.draw_signatures) {
+        owners.try_emplace(key(signature));
+      }
+    }
+  }
+  std::vector<StaticDrawSignature> signatures;
+  for (const FbrbEntry &entry : archive.entries) {
+    if (entry.active != kFbrbActiveEntry ||
+        entry.resource_type != "MeshData") {
+      continue;
+    }
+    ++stats.scanned_mesh_count;
+    const std::span<const uint8_t> bytes = EntryBytes(payload, entry);
+    MeshDataDocument document;
+    std::string error;
+    if (!ParseXenonMeshData(bytes, document, error)) {
+      ++stats.unparsed_mesh_count;
+      continue;
+    }
+    signatures.clear();
+    AppendDrawSignatures(bytes, document, 0, signatures);
+    const std::string identity = MeshIdentity(entry.path);
+    for (const StaticDrawSignature &signature : signatures) {
+      const auto found = owners.find(key(signature));
+      if (found != owners.end() &&
+          std::find(found->second.begin(), found->second.end(),
+                    identity) == found->second.end()) {
+        found->second.push_back(identity);
+      }
+    }
+  }
+  // Signature lists are shared by every placement of a mesh; replace each
+  // once so that equal pointers still mean the same mesh.
+  std::unordered_map<const std::vector<StaticDrawSignature> *,
+                     std::shared_ptr<const std::vector<StaticDrawSignature>>>
+      marked;
+  std::unordered_set<uint64_t> shared_keys;
+  for (StaticSceneInstance &instance : instances) {
+    if (!instance.draw_signatures) {
+      continue;
+    }
+    auto [replacement, inserted] =
+        marked.try_emplace(instance.draw_signatures.get());
+    if (inserted) {
+      auto copy = std::make_shared<std::vector<StaticDrawSignature>>(
+          *instance.draw_signatures);
+      for (StaticDrawSignature &signature : *copy) {
+        signature.shared = owners[key(signature)].size() > 1;
+        if (signature.shared) {
+          shared_keys.insert(key(signature));
+        }
+      }
+      replacement->second = std::move(copy);
+    }
+    instance.draw_signatures = replacement->second;
+  }
+  stats.shared_signature_count = shared_keys.size();
+}
+
 bool AppendGroupInstances(
     const DbxDocument &group, const EffectivePackageSource &source,
     const FbrbArchive &archive, std::span<const uint8_t> payload,
@@ -1070,6 +1157,7 @@ bool LoadStaticScene(const EffectivePackageView &package_view,
     error = "selected level static groups contain no supported rigid meshes";
     return false;
   }
+  MarkSharedSignatures(archive, payload, instances, stats);
   stats.loaded_instance_count = instances.size();
   stats.unique_mesh_count = unique_meshes.size();
   stats.package_path = source->logical_path;

@@ -27,6 +27,11 @@ inline uint64_t HashIndexData(std::span<const uint8_t> bytes) {
   return hash;
 }
 
+// One key per (index count, index hash) signature.
+inline uint64_t SignatureKey(uint32_t index_count, uint64_t index_hash) {
+  return index_hash ^ (uint64_t(index_count) * 0x9E3779B97F4A7C15ull);
+}
+
 // Three rows of a column-vector object-to-world matrix, as the guest uploads
 // them in consecutive float4 constants.
 using GuestWorldRows = std::array<float, 12>;
@@ -54,7 +59,9 @@ constexpr float kClipAgreementTolerance = 1.0e-3f;
 // its index count and index-data hash equal one of the mesh's subset
 // signatures (any LOD). It maps to a placement when one of the draw's
 // candidate worlds has that placement's translation and rotation. Rotation
-// separates different pieces placed at one origin.
+// separates different pieces placed at one origin. Signatures marked
+// StaticDrawSignature::shared also occur in other level meshes; unplaced
+// draws of them are reported as ambiguous.
 class StaticCoverageIndex final {
 public:
   explicit StaticCoverageIndex(
@@ -76,6 +83,12 @@ public:
   std::optional<CoverageInstanceMatch> FindInstance(
       uint32_t index_count, uint64_t index_hash,
       std::span<const CoverageWorldCandidate> candidates) const;
+  // Explains a signature match that FindInstance could not place: how many
+  // meshes share the signature and the nearest of their placements,
+  // ignoring the tolerances. pass_group is left for the caller.
+  StaticUnplacedDraw DescribeUnplaced(
+      uint32_t index_count, uint64_t index_hash,
+      std::span<const CoverageWorldCandidate> candidates) const;
   // Largest difference between the guest's object-to-clip x, y, and w rows
   // and the native placement times a row-vector view-projection, relative
   // to the largest native element. Depth is excluded because the native
@@ -85,15 +98,17 @@ public:
                   const GuestClipRows &guest) const;
 
 private:
-  static uint64_t Key(uint32_t index_count, uint64_t index_hash);
-
   float translation_tolerance_squared_;
   float rotation_tolerance_;
   std::unordered_set<uint32_t> index_counts_;
+  std::unordered_set<uint64_t> shared_signatures_;
   // Signature key to every placement of a mesh with that signature.
   std::unordered_map<uint64_t, std::vector<uint32_t>> signatures_;
   // Row-vector DBX transforms, translation in the last row.
   std::vector<std::array<float, 16>> transforms_;
+  // Per placement, the mesh's shared signature list; equal pointers mean
+  // the same mesh.
+  std::vector<const void *> meshes_;
 };
 
 // Accumulates one command frame of signature matches, tagged with the pass
@@ -103,6 +118,10 @@ public:
   void AddMatch(std::optional<size_t> pass_group,
                 std::optional<uint32_t> instance,
                 std::optional<GuestClipRows> clip = std::nullopt);
+  // A matched draw that mapped to no placement, with its description. It is
+  // reported in StaticCoverage::main_unplaced when it is in the main pass.
+  void AddUnplacedMatch(std::optional<size_t> pass_group,
+                        const StaticUnplacedDraw &unplaced);
   void AddCandidate() { ++candidate_draws_; }
   // main_groups lists every census group that draws into the main scene's
   // color target. The main pass is split across groups because draws without
@@ -120,6 +139,7 @@ private:
     std::optional<size_t> pass_group;
     std::optional<uint32_t> instance;
     std::optional<GuestClipRows> clip;
+    std::optional<StaticUnplacedDraw> unplaced;
   };
 
   uint32_t candidate_draws_ = 0;

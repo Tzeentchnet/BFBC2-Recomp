@@ -25,6 +25,10 @@ enum class NativeRenderMode {
   // Leaves the emulated output in place and blends the native scene over it
   // at half opacity, so camera and placement errors are visible directly.
   kOverlay,
+  // Replaces the guest output with the placements the guest drew in its main
+  // pass, only when the frame passes every strict check; otherwise the whole
+  // frame yields to emulation with a logged reason.
+  kStatic,
 };
 
 constexpr std::optional<NativeRenderMode> ParseNativeRenderMode(std::string_view value) {
@@ -37,6 +41,9 @@ constexpr std::optional<NativeRenderMode> ParseNativeRenderMode(std::string_view
   if (value == "overlay") {
     return NativeRenderMode::kOverlay;
   }
+  if (value == "static") {
+    return NativeRenderMode::kStatic;
+  }
   return std::nullopt;
 }
 
@@ -46,6 +53,8 @@ constexpr std::string_view NativeRenderModeName(NativeRenderMode mode) {
     return "diagnostic";
   case NativeRenderMode::kOverlay:
     return "overlay";
+  case NativeRenderMode::kStatic:
+    return "static";
   case NativeRenderMode::kOff:
   default:
     return "off";
@@ -71,6 +80,8 @@ private:
   static bool RenderThunk(const rex::graphics::NativeGuestOutputRenderContext &context,
                           void *user_data);
   bool Render(const rex::graphics::NativeGuestOutputRenderContext &context);
+  bool RenderStatic(
+      const rex::graphics::NativeGuestOutputRenderContext &context);
   static void OverlayThunk(
       const rex::graphics::NativeGuestOutputRenderContext &context,
       void *user_data);
