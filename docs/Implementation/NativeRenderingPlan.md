@@ -35,7 +35,7 @@ the source of most of the risks below.
 | 8 | Static asset subset | Partial | Rigid MeshData and BC1/BC2/BC3 textures. BC5 and some mesh declarations are reported as unsupported. |
 | 9 | Fence-gated content store | Mostly done | Bounded workers, versioned derived cache, and decoded/archive eviction. GPU resources are never evicted. See finding 6. |
 | 10 | D3D12 static slice | Partial | 285 instances render, but omitted placements and substitute materials do not reject the frame. |
-| 11 | Fallback, diagnostics, A/B | Not started | Only first-occurrence logs; no counters, live toggle, or paired captures. |
+| 11 | Fallback, diagnostics, A/B | Started | An `overlay` mode blends the native scene over the emulated output. There are still no counters, live toggle, or paired captures. |
 | 12 | Vulkan parity | Not started | HLSL is embedded as strings; no SPIR-V generation. |
 | 13 | Validation and documentation | Partial | Format and store unit tests exist. Camera decoding and main-pass selection have unit tests. Renderer tests cover only mode parsing, and nothing tests the observer-to-snapshot path except smoke runs. |
 | 14 | Measurement and optimization | Not started | Correctly deferred. |
@@ -161,9 +161,10 @@ In recommended order:
    command-processor-side swap observer that is ordered with draws, use it as
    the camera and presentation boundary, and keep `VdSwap` as the guest-state
    token. Do this before other visual work; every comparison depends on it.
-3. **Overlay mode.** Blend native depth edges or a 50% tint over emulated
-   output instead of replacing it. Camera, axis, transform, and winding errors
-   become visible immediately without readback.
+3. **Done: overlay mode.** Blend native depth edges or a 50% tint over
+   emulated output instead of replacing it. Camera, axis, transform, and
+   winding errors become visible immediately without readback. See
+   [overlay results](#overlay-and-placement-results).
 4. **Minimal classifier and strict mode.** Add a strict `static` mode beside
    `diagnostic` that returns `false` when the camera was not latched this
    frame, the main-scene pass is absent, the level identity does not match, or
@@ -182,9 +183,10 @@ In recommended order:
    fallback draws by `StaticMaterialFallbackReason` to find the dominant
    resolver gap.
 
-Options 6-8 can proceed in parallel after option 4. With option 2 done,
-option 3 is next: the census establishes which camera is selected, but not
-yet that the native image lines up with the emulated one.
+Options 6-8 can proceed in parallel after option 4. With options 2 and 3
+done, option 5 is next. The overlay showed that the renderer needs the
+guest's per-frame visible set: it should draw only what the guest draws, not
+everything that has been placed.
 
 ### Camera-pass census results
 
@@ -238,6 +240,41 @@ Camera findings:
 Open questions: the census does not prove that this view is the one used for
 the visible main image. That is the purpose of option 3. It also does not
 cover menus, cutscenes, vehicles, or scoped views.
+
+### Overlay and placement results
+
+`bfbc2_native_render_mode=overlay` registers a guest-output post-processor
+instead of the output renderer, so the emulated frame is always written.
+When the current command frame's snapshot has a camera and the static meshes
+are resident, it blends the native static scene over that frame at 50%
+opacity with its own depth buffer. Otherwise it draws nothing.
+
+A windowed SP_02 overlay run on 2026-11-02 first drew the scene at command
+frame 727. The emulated image stayed visible underneath. Some native objects
+appeared over terrain where the emulated image shows none. Offline checks
+against the frame-1500 constant dump showed that this is a visibility
+difference, not a camera or placement error:
+
+- 114 of the 285 DBX placements match world transforms that the game
+  uploads in its shadow pass (`c4-c6` rows), within 0.05 units. Their
+  rotations equal the DBX matrices transposed, which is the expected
+  convention difference. These include 58 of 67 BuildingBlocks and 40 of 119
+  Stones. Level-data placements and the decoded camera therefore share one
+  world space.
+- Projecting the placement origins with the decoded camera lands them on the
+  native draws in the capture. The nearest visible stone is about 18 units
+  away; sandbags, razor wire, and building blocks are 100-140 units away in
+  the valley.
+- For every matched mesh, the index buffer appears only in shadow-pass draws
+  in that frame, with no main-pass draws. The game culls or occludes them
+  from the main view, while the native renderer draws every placement with no
+  emulated depth.
+
+Pixel alignment against a visible emulated object is still unproven, because
+none of the 16 supported meshes is drawn in the main pass from the opening
+viewpoint. Closing this needs either a viewpoint where they are visible or
+the coverage oracle (option 5). The oracle would let a frame require only the
+placements the guest actually draws.
 
 ### SDK reproducibility
 

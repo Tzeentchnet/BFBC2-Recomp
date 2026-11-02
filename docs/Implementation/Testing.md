@@ -161,6 +161,12 @@ measure an isolated native path.
 The renderer supports only D3D12 at this stage. A Vulkan diagnostic request
 must yield to emulation and does not establish Vulkan native parity.
 
+Add `-Mode overlay` to keep the emulated output and blend the native scene
+over it. The log reports `BFBC2 overlay rendered ... for command frame N`
+once. The overlay has no emulated depth and no visibility culling, so
+placements the game culls or occludes still show through terrain. Judge
+alignment only on objects that the emulated frame actually shows.
+
 ### Pass census and constant dump
 
 Two opt-in diagnostics support camera and pass identification. Both require
@@ -260,7 +266,9 @@ without a camera.
 user-extracted real shader database after its synthetic malformed-input and
 cross-reference tests. `bfbc2_static_scene_test.exe
 <merged-level-00.fbrb>` validates the effective SP_02 cache overlay printed by
-the launcher and emits the per-subset material census. Game-derived inputs and
+the launcher and emits the per-subset material census. An optional second
+argument writes every loaded instance's mesh path and 16 transform values to
+a CSV file, for comparison with constant dumps. Game-derived inputs and
 captures must remain local.
 
 The floating-point tests cover the graph-radius bit pattern, scalar and VMX

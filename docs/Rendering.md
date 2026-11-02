@@ -46,8 +46,10 @@ The title screen, menus, loading, and unsupported gameplay content continue to
 depend on this path. It remains the visual and guest-state oracle.
 
 Project-owned code also registers an optional diagnostic renderer controlled
-by `bfbc2_native_render_mode=off|diagnostic`. The default is `off`.
-`diagnostic` currently:
+by `bfbc2_native_render_mode=off|diagnostic|overlay`. The default is `off`.
+`overlay` keeps the emulated output and blends the native static scene over
+it at 50% opacity once the frame's scene is ready. It is the mode for
+checking alignment. `diagnostic` replaces the output. Both modes currently:
 
 - Accepts only the verified `Game.xex` SHA-256
   `d42a913aeb1ae6ff1251d7b4913c8bba046426912a8a9c058f43bd0ec8d27b31`.
