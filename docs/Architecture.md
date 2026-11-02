@@ -9,6 +9,7 @@ for asset tooling, networking, and native rendering.
 Related documents:
 
 - [File formats and Blender importer roadmap](./FileFormats.md)
+- [Gameplay and regression testing](./Implementation/Testing.md)
 - [Networking](./Networking.md)
 - [Rendering](./Rendering.md)
 - [Xbox 360 recompilation project survey](./RecompProjects.md)
@@ -208,10 +209,10 @@ guest-thread callback queue is distinct from Xbox user APCs: it executes host
 work at a guest kernel boundary without changing the alertable-wait rules for
 normal guest APC delivery.
 
-`scripts/Start-GameplayTest.ps1` owns the matching test environment. It creates
-the three-line menu/movie/cutscene override atomically, refuses to overwrite an
-existing file, waits for the launched process, and removes the override only if
-its bytes remain unchanged.
+`scripts/Start-GameplayTest.ps1` owns the matching test environment. It copies
+any existing game settings into an isolated per-run snapshot, adjusts its menu
+and level settings, waits for the launched process, and removes the snapshot
+only if its bytes remain unchanged. The original settings remain untouched.
 
 ## Host subsystems
 
@@ -234,10 +235,17 @@ See [Rendering](./Rendering.md) for the native-render transition plan.
 ### Assets
 
 The guest currently reads the original Xbox 360 archives through the virtual
-filesystem. No project-owned asset conversion pipeline is in the runtime yet.
+filesystem. An optional offline exporter uses the separately provided BC2
+Blender plugin to prepare selected PC texture replacements. At runtime, the
+experimental D3D12 path may bind a matching replacement as a separate host
+texture without changing guest texture memory or the original archives.
+Vulkan uses the original textures. This is not a general runtime asset
+conversion pipeline or a BFBC2-native renderer.
 
 The archive and resource research intended for future runtime decoding and a
-Blender importer is documented in [FileFormats](./FileFormats.md).
+Blender importer is documented in [FileFormats](./FileFormats.md). See
+[Local PC texture overrides](./Implementation/TextureOverrides.md) for the
+pilot's requirements and limitations.
 
 ## Threads
 
@@ -271,6 +279,8 @@ changes are evaluated for possible upstreaming.
 
 ## Current status
 
+Status updated: 2026-11-01.
+
 Verified:
 
 - Default launches Splash.
@@ -285,13 +295,15 @@ Verified:
   guest thread.
 - Frostbite creates `ServerLoad`, read-ahead I/O, and read-ahead decompression
   workers, proving that real campaign loading begins.
+- SP_01 and the SP_02 opening reach rendered, controllable gameplay through
+  the emulated renderer.
 
 Not yet complete:
 
-- Campaign loading currently reaches an unregistered indirect target at
-  `0x831887F8`.
-- No rendered, controllable gameplay frame has been verified.
-- Actual gameplay cadence at 30 FPS has not been measured.
+- Indirect-call coverage and gameplay behavior across further campaign
+  sequences need validation.
+- Actual gameplay cadence at 30 FPS has not been validated over 60 active
+  seconds.
 - No BFBC2 native scene renderer is registered.
 - Network service, matchmaking, and online identity behavior are not
   implemented.

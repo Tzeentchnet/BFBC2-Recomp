@@ -1,6 +1,6 @@
 # Rendering
 
-Last verified: 2026-10-31
+Last verified: 2026-11-01
 
 This document describes the current emulated rendering path and the planned
 transition to a BFBC2-specific native renderer using ReXGlue's
@@ -10,7 +10,11 @@ Related documents:
 
 - [Architecture](./Architecture.md)
 - [File formats](./FileFormats.md)
+- [Known issues and investigations](./Implementation/KnownIssues.md)
+- [Graphics settings and resolution scaling](./Implementation/GraphicsSettings.md)
+- [Local PC texture overrides](./Implementation/TextureOverrides.md)
 - [Networking](./Networking.md)
+- [Upstream SDK graphics notes](./UpstreamNotes.md)
 - [Xbox 360 recompilation project survey](./RecompProjects.md)
 
 ## Current path
@@ -42,13 +46,110 @@ The title screen is verified through this path. No call to
 `SetNativeGuestOutputRenderer` exists in project-owned `src/` code, so a
 BFBC2-native scene renderer is not yet registered.
 
-The deterministic campaign test now starts Frostbite's stock single-player
-loading path, but no rendered gameplay frame has been reached. Title videos,
-loading activity, and a responsive process are not gameplay performance
-evidence.
+The deterministic campaign test reaches rendered, controllable gameplay in
+SP_01 and the SP_02 opening. The latter runs in a window and automatically
+skips the recognized opening without disabling later cutscenes. These
+observations do not establish stable rendering or 60-second gameplay cadence.
 
 The `gpu_backend` setting accepts `auto`, `d3d12`, or `vulkan`. On Windows,
 `auto` prefers D3D12 and falls back to another compiled backend if setup fails.
+
+### Optional texture overrides
+
+The emulated D3D12 path can experimentally match selected guest BC1 textures
+to a locally generated pack and bind larger PC textures as separate host
+resources. The guest texture memory and original installations are unchanged.
+Unsupported matches use the original textures; Vulkan also uses originals and
+reports unsupported overrides when a pack is requested. This pilot is not
+the planned native renderer and is not known to fix the existing visual
+defects. See
+[Local PC texture overrides](./Implementation/TextureOverrides.md) for
+matching restrictions, tests, and setup.
+
+## Mission-2 rendering investigation
+
+The user reports transparency problems, a missing first-person weapon, a
+pixelated XM8 collectible, black regions of the viewport, and poor overall
+image quality. Windowed D3D12 captures at native scale confirmed that the
+symptoms are intermittent: one run showed a corrupted collectible with the
+weapon present, while another showed a correct collectible and a missing
+weapon body. Some black-viewport captures retained the scope, HUD, and a
+vertical strip of scenery. These observations do not prove a common cause or
+a link to the earlier friendly-AI failure.
+
+The local SDK graphics patch addresses separate correctness defects:
+
+- Shared-memory validity refresh could keep stale CPU-uploaded pages across
+  cache clears or bitmap swaps. Validity checks and updates now use the global
+  critical region. Refreshing also notifies texture watches for discarded
+  CPU-backed pages while retaining GPU-written pages.
+- A physical page could be cached before one of its guest aliases was
+  allocated or made writable. Its watch was previously skipped, so a later
+  write through that alias could leave the cached data stale. Watches are now
+  deferred until the alias becomes writable; creating the alias alone does
+  not discard GPU-written data. A host failure to change watch protection is
+  fatal rather than silently continuing with an unwatched writable page.
+- A delayed resolve readback could use a previous buffer before its submission
+  completed, or evict an in-flight buffer. Fast readback now waits for an
+  appropriate slot when necessary, and both backends retain in-flight buffers.
+  Vulkan also checks mapped-memory invalidation; D3D12 handles queue-fence
+  signaling results correctly.
+- Both backends could reuse vertex-buffer residency solely from unchanged
+  fetch constants, missing later guest writes. Each draw now requests the
+  relevant ranges through shared-memory validity tracking.
+- Guest writes could arrive between taking a texture snapshot and registering
+  its invalidation watch. Batched and standalone texture loads now register
+  watches before requesting the shared-memory snapshot. Failed loads return
+  their components to an outdated state and schedule a retry on the next draw.
+  Only the base and mip components actually prepared are marked up to date; a
+  different component invalidated after preparation remains pending.
+
+Focused regressions exercise these behaviors. The texture regression
+reproduced both lost-invalidation cases before their fixes and covers base,
+mips, batch fallback, and retry. The physical-alias regression reproduced a
+missed write before its fix and now covers 4 KiB, 64 KiB, and 16 MiB guest
+pages, allocation and protection transitions, adjacent GPU-written pages,
+and debug heap scribbling. A separate Windows child-process test checks the
+fatal protection-failure path. The fence regression uses a real D3D12 WARP
+queue; the tests do not reproduce the full GPU drawing path.
+
+The XM8 popup appeared as noise with an earlier texture-watch implementation.
+In an untraced run, live guest-memory samples of its candidate texture changed
+to the known-good image while screenshots continued to show noise resembling
+earlier samples. This suggests stale displayed data, but the samples are not
+atomic and do not identify the missed invalidation. An instrumented run later
+uploaded good source bytes and showed the correct popup while the viewport was
+largely black and the weapon body was missing.
+
+After the physical-alias fix, two untraced default D3D12 opening runs showed a
+correct popup and visible weapon without a black viewport in the sampled
+frames. The opening skips were confirmed, but both closes triggered the
+shutdown watchdog and indirect-ringbuffer errors. These limited observations
+do not prove that any particular defect is visually resolved, or that the
+alias regression caused the XM8 corruption. The reported visual defects
+remain open.
+
+Single D3D12 comparisons using `fast` versus `full` resolve readback and tiled
+versus untiled shared memory did not establish a cause. The launcher exposes
+these options for controlled comparisons without changing the saved game
+settings. Its D3D12-only fuzzy-alpha option changes alpha-test comparisons
+within an epsilon of `0.001`; it is not a general alpha-blending fix.
+`-RefreshSharedMemoryEachFrame` is another opt-in comparison. One earlier
+refresh run showed a correct popup and weapon, while a subsequent default run
+showed a correct popup but missing weapon body. These single observations do
+not establish that refreshing fixes either symptom.
+
+The opt-in post-intro GPU trace is saved locally under `out/runs`. Its
+initialization snapshots and invalidates shared-memory state, so it may alter
+the image or timing. In one run a black viewport was visible just before the
+capture and the image was normal afterward; this does not establish which
+frame the trace captured or why the image changed. A 512x128 DXT5 texture
+read in that trace decodes to the correct XM8 image. That establishes the
+identity of a candidate source texture, not the contents of the source during
+a corrupted run. A fuzzy-alpha comparison timed out before reaching gameplay,
+so it yielded no visual result. PIX replay and event-list export on this
+machine require Windows Developer Mode and have not been used. Traces and
+captures contain game-derived data and should remain local.
 
 ## Why emulation remains the oracle
 

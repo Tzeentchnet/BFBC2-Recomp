@@ -1,0 +1,191 @@
+# Gameplay and regression testing
+
+Run the following PowerShell commands from the repository root after
+[setup](../../README.md#setup). For the current issues and investigation
+results, see [Known issues](./KnownIssues.md).
+
+## Direct Game startup
+
+For Game bring-up testing, bypass the title screen and make `Default.xex` load
+`Game.xex` immediately:
+
+```powershell
+.\out\build\win-amd64-debug\bfbc2_recomp.exe `
+  --game_data_root="$PWD\game" `
+  --skip_splash
+```
+
+`--skip_splash` is a test option for the supported XEX revision. It retains the
+original launcher and changes only its initial module path from Splash to Game.
+See [Architecture](../Architecture.md#test-only-direct-game-path) for the
+startup sequence.
+
+## Repeatable mission-2 test
+
+```powershell
+.\scripts\Start-GameplayTest.ps1 -Level SP_02
+```
+
+The launcher:
+
+- Copies any existing `game\XenonGameSettings.cfg` into an isolated test
+  snapshot, adjusts its level and menu settings, and leaves the original intact.
+- Starts in a window and skips the recognized mission-2 opening once using
+  Xbox Back/View. Later cutscenes and movies are not disabled by the test.
+- Enables `--skip_splash` and `--auto_start_campaign`.
+- Preserves scalar floating-point subnormals, independently of saved runtime
+  configuration.
+- Requests a shared native draw scale with 30 FPS pacing and presenter
+  cadence logging; saved per-axis or environment settings can override the
+  scale unless `-ResolutionScale` is explicitly supplied.
+- Waits for the game process and removes only its own unchanged snapshot.
+
+The automatic skip is verified only for `SP_02`. Other levels, including the
+default `SP_01`, retain their intros and produce a warning. Use `-KeepIntro` to
+preserve the mission-2 intro, or `-TraceIntro` to log cutscene/input events. The
+launcher preserves any movie or cutscene disabling already present in the
+original settings and warns about it. A busy synthetic-input queue or an
+unconfirmed skip is reported in the run log rather than retried indefinitely.
+
+Close the game normally to let the launcher complete; its default timeout is
+300 seconds.
+
+## Friendly-squad diagnostics
+
+To omit the mouse-and-keyboard driver and trace the local profile and squad
+movement:
+
+```powershell
+.\scripts\Start-GameplayTest.ps1 `
+  -Level SP_02 `
+  -DisableMnkMode `
+  -TraceUserProfile `
+  -TraceFriendlyOrders
+```
+
+`-DisableMnkMode` explicitly passes CLI11's negated boolean form,
+`--no-mnk_mode`, so configuration cannot silently re-enable it. A connected
+controller is needed for manual gameplay input; the automatic opening skip was
+also verified with mouse-and-keyboard mode disabled. The trace switches are
+opt-in and leave normal runs unchanged. The formation position sampler reads
+guest memory periodically from another thread, so individual samples may be
+torn. Some additional navigation probes invoke guest functions on copied
+contexts and may still write guest memory.
+
+To sample squad movement without the additional navigation probes, use
+`-TraceFriendlyPositions` instead of `-TraceFriendlyOrders`.
+
+## Renderer comparisons
+
+For controlled 1x, 2x, and nominal 4K 3x draw-scale examples, and for the
+distinctions between internal resolution, guest video mode, and window size,
+see [Graphics settings](./GraphicsSettings.md). On Windows,
+`-HighDpiAware` optionally requests a process-only high-DPI compatibility
+layer; leave it consistent across comparisons.
+
+`-GpuBackend d3d12|vulkan` and `-ReadbackResolve none|fast|some|full|auto`
+select the backend and readback policy; the launcher defaults to `fast`.
+`-DisableTiledSharedMemory`, `-DisableBindlessResources`, and
+`-UseFuzzyAlphaEpsilon` require an explicit D3D12 backend. The latter changes
+alpha-test comparisons, not general transparency.
+
+For local PC texture packs and the `-DisableTextureOverrides` and
+`-TextureOverrideDirectory` comparison switches, see
+[Local PC texture overrides](./TextureOverrides.md).
+With a default pack present, compare a normal D3D12 mission-2 run against
+`-DisableTextureOverrides`. Check the run logs for loaded and bound
+replacements; the disabled run should not load the pack. A zero launcher exit
+alone does not establish a clean shutdown; see [Known issues](./KnownIssues.md#test-window-shutdown).
+
+`-RefreshSharedMemoryEachFrame` is an opt-in comparison that discards
+CPU-backed GPU-memory cache entries each frame; it may change rendering or
+timing and is not an established fix. `-TraceGpuFrameAfterIntroSeconds 12`
+captures one local GPU trace after the confirmed SP_02 skip. The trace contains
+game-derived data and snapshots and invalidates shared-memory state, so it can
+change the behavior being observed.
+
+For an isolated game-settings comparison and physical-memory tracing:
+
+```powershell
+.\scripts\Start-GameplayTest.ps1 -Level SP_02 -GpuBackend d3d12 `
+  -ResolutionScale 1 -GameSettingsPath "$env:TEMP\bfbc2-graphics-test.cfg" `
+  -TraceGuestMemory
+```
+
+Create the settings file first as described in
+[Xbox game settings](./GraphicsSettings.md#xbox-game-settings-lod-and-shadows).
+The alternate file replaces, rather than merges with, the original settings
+source. `-TraceGuestMemory` logs sampled guest physical reservations every
+10 seconds and warns below 32 MiB free; it cannot prevent allocation failure
+or detect fragmentation. `REX_GUEST_PHYSICAL_MEMORY_TRACE` is applied after
+command-line settings, so the launcher rejects values that would disable an
+explicit tracing request. If the switch is omitted, the environment can
+still enable tracing. For direct executable launches, use
+`--guest_physical_memory_trace=true`.
+
+## Floating-point behavior
+
+The default runtime mode preserves scalar PPC subnormals on initialized guest
+threads; VMX flushing on those threads is unchanged. For comparative testing
+only, `-FlushScalarDenormals` restores the SDK's faster scalar flush-to-zero
+mode and warns because it reproduces the mission-2 navigation radius
+corruption. A normal executable launch can select the same legacy mode with
+`--ppc_scalar_flush_denormals=true`. Preserving subnormals may affect audio or
+CPU performance; that tradeoff has not yet been measured for BFBC2.
+
+The SDK patch also initializes FPSCR before startup APCs and prepares guest
+contexts for callbacks on `XHostThread` workers, including audio and graphics
+workers. It restores the native host control state before the host function
+starts; it does not add save/restore around every guest callback. The graphics
+defects still reproduced after this change, and their cause remains unknown.
+
+## Focused regression tests
+
+```powershell
+cmake --build out\build\win-amd64-debug --target bfbc2_ppc_fpscr_test bfbc2_thread_fpscr_test bfbc2_shared_memory_test bfbc2_texture_invalidation_test bfbc2_readback_policy_test bfbc2_d3d12_fence_test bfbc2_texture_override_test bfbc2_d3d12_texture_override_test bfbc2_guest_memory_test
+.\out\build\win-amd64-debug\bfbc2_ppc_fpscr_test.exe
+.\out\build\win-amd64-debug\bfbc2_thread_fpscr_test.exe --no-ppc_scalar_flush_denormals
+.\out\build\win-amd64-debug\bfbc2_thread_fpscr_test.exe --ppc_scalar_flush_denormals=true
+.\out\build\win-amd64-debug\bfbc2_shared_memory_test.exe
+.\out\build\win-amd64-debug\bfbc2_shared_memory_test.exe --exercise-fixed-heap-bounds
+.\out\build\win-amd64-debug\bfbc2_texture_invalidation_test.exe
+.\out\build\win-amd64-debug\bfbc2_readback_policy_test.exe
+.\out\build\win-amd64-debug\bfbc2_d3d12_fence_test.exe
+.\out\build\win-amd64-debug\bfbc2_texture_override_test.exe
+.\out\build\win-amd64-debug\bfbc2_d3d12_texture_override_test.exe
+.\out\build\win-amd64-debug\bfbc2_guest_memory_test.exe
+python -B -m unittest discover -s tests -p test_pc_texture_export.py
+Invoke-Pester .\tests\Start-GameplayTest.Tests.ps1
+Invoke-Pester .\tests\PhysicalMemoryWatch.Tests.ps1
+```
+
+The floating-point tests cover the graph-radius bit pattern, scalar and VMX
+policies, startup APCs, guest-thread startup, ordinary and interrupt callbacks,
+native host control-state preservation, and the restart-only scalar setting.
+Run the thread test in both modes as separate processes.
+The graphics tests cover deferred physical-alias watches, preservation of
+GPU-written pages, shared-memory invalidation and vertex-fetch residency,
+batched and standalone texture invalidation, readback policy, and D3D12 fence
+signaling using a real WARP queue. On Windows, the physical-watch Pester test
+intentionally triggers a fatal host-protection error in a child process. These
+are focused regressions, not complete GPU-draw or visual integration tests.
+The shared-memory test also checks valid fixed allocations at the heap boundary
+and rejects ranges beyond it. Its focused heap-bounds selector intentionally
+logs errors for invalid requests.
+The override tests cover pack validation, source identity, shader eligibility,
+CPU-backed snapshots, and D3D12 WARP upload and sampling; they do not
+instantiate the complete production texture cache. The guest-memory test
+covers snapshot arithmetic, invalid page counts, and the warning boundary.
+
+## Bring-up order
+
+1. Resolve the remaining Game indirect-call targets in the stock
+   single-player loading path.
+2. Expand rendered, controllable campaign coverage with the emulated Xenos
+   renderer and verify gameplay cadence at 30 FPS over 60 active seconds.
+3. Capture Frostbite render submission and asset state against the emulated
+   reference.
+4. Implement native scene, material, texture, and post-processing paths through
+   ReXGlue's D3D12/Vulkan native RHI.
+5. Retain live fallback to the emulated renderer until native parity is
+   demonstrated across gameplay, menus, cinematics, and multiplayer UI.

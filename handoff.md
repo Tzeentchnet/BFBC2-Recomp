@@ -30,6 +30,131 @@ do not satisfy the gameplay milestone.
 Rendered, controllable SP_01 gameplay has been confirmed by the user. No valid
 60-second gameplay cadence measurement exists.
 
+## Current targeted rendering investigation
+
+- The user reports intermittent black viewport regions, a missing first-person
+  weapon body, noisy XM8 collectible graphics, alpha/transparency defects, and
+  poor image quality. Windowed SP_02 captures confirmed a noisy collectible
+  with an intact weapon and, in a separate run, a correct collectible with a
+  missing weapon. Some black captures retained the scope, HUD, and a narrow
+  vertical strip of scenery. These symptoms and their possible relation to the
+  prior AI bug remain unproven.
+- The SDK's shared-memory validity refresh could retain or republish stale
+  CPU-uploaded pages across cache clears and bitmap swaps. The fix copies the
+  complete GPU-written validity bitmap and synchronizes validity paths using
+  the global critical region. Refreshing now also notifies watches for
+  discarded CPU-backed pages without discarding GPU-written pages. The
+  optional `clear_memory_page_state` mode is false by default; these defects
+  have not been tied to the popup.
+- A physical cache watch could be requested before a guest alias was committed
+  or writable; writes after the alias was allocated then escaped invalidation.
+  A regression reproduced this before the fix. The SDK now retains pending
+  watches and rearms them on allocation, recommit, or writable protection.
+  Allocation alone preserves GPU-written data, including adjacent pages.
+  Allocation, protection, release, and decommit updates hold the global lock
+  across watch and page-table transitions. A failed host page-protection
+  change terminates with a fatal error instead of leaving a writable page
+  falsely marked as watched.
+- Delayed `fast` resolve readback could use a previous mapped slot without
+  checking that its GPU submission had completed. The policy now waits for
+  the current slot when a previous one is unavailable, undersized, unmapped,
+  or pending; `some` can skip rather than read a pending previous slot.
+  In-flight buffers are not evicted. Vulkan invalidation failures are checked,
+  and D3D12 queue-fence signaling uses the correct HRESULT semantics.
+- Both backends cached vertex-buffer residency using unchanged fetch address
+  and size, missing subsequent CPU writes. Per-draw requests now go through
+  shared-memory validity checks even when the fetch constants are unchanged.
+- Two texture-cache races were independently reproduced before fixing them.
+  A CPU invalidation after shared-memory upload but before watch registration
+  could leave a stale texture indefinitely. A separate invalidation between
+  preparation and commit could cause an unloaded base or mip component to be
+  marked up to date. Batched and standalone loads now register their watches
+  before requesting a shared-memory snapshot, mark only prepared components
+  current, and restore outdated state after a failure. A further regression
+  showed that failures could otherwise leave a binding in sync until the next
+  frame; they now also schedule a retry on the next draw. The focused
+  regression covers both directions, multiple textures, batch fallback, and
+  retry after upload or backend failures.
+- `bfbc2_shared_memory_test`, `bfbc2_texture_invalidation_test`,
+  `bfbc2_readback_policy_test`, `bfbc2_d3d12_fence_test`, and
+  `PhysicalMemoryWatch.Tests.ps1` exercise these changes. Alias tests cover
+  fixed, range, and automatic allocations; reserve, recommit, read-only and
+  write-combined transitions; 4 KiB, 64 KiB, and 16 MiB guest pages;
+  GPU-written neighbors; and heap scribbling. The Windows Pester test
+  deliberately triggers a fatal protection error in a child process. The
+  WARP fence test uses a real blocked queue and validates all 256 readback
+  bytes; it tests shared helpers rather than the complete command processor.
+  The other tests use controlled memory or policy test doubles. These are not
+  end-to-end rendering tests.
+- With the earlier locking-based texture-watch implementation, windowed D3D12
+  [run-20261101-171654-c9e4f9d3.log](./out/runs/run-20261101-171654-c9e4f9d3.log)
+  reached the auto-skipped SP_02 opening and reproduced the noisy popup while
+  the weapon and scenery were visible. The same run showed squad movement.
+  The launcher returned 0, but the log reported a `BaseHeap::Release` error
+  during shutdown; this is not evidence of a clean shutdown.
+- With the subsequent early-watch implementation, untraced
+  [run-20261101-172908-6e5a81e1.log](./out/runs/run-20261101-172908-6e5a81e1.log)
+  reached the auto-skipped opening and showed squad movement. The XM8 popup
+  was intact while the player's weapon body was missing; the scope remained
+  visible. The launcher returned 0, but stderr reported that the window-close
+  watchdog terminated the process after a shutdown timeout, and the log
+  recorded an indirect-ringbuffer failure.
+- Before the texture fixes, separate single `fast`, `full`, and untiled D3D12
+  runs showed a missing weapon. Other runs showed either the black viewport or
+  a noisy popup. These intermittent observations cannot attribute the defects
+  to a setting. Coarse 600-swap cadence logs around 67 ms include loading or
+  intro activity and are not the required 60 seconds of active gameplay.
+- `-GpuBackend` and `-ReadbackResolve` select comparison policies;
+  `-DisableTiledSharedMemory` and `-UseFuzzyAlphaEpsilon` require explicit
+  D3D12. Fuzzy alpha changes only alpha-test comparisons. The opt-in
+  `-TraceGpuFrameAfterIntroSeconds` captures one game-derived local GPU frame
+  after a confirmed SP_02 skip. Trace initialization snapshots and invalidates
+  shared-memory pages and can perturb timing or rendering: one pre-fix run
+  showed a black viewport just before capture and a normal image afterward,
+  but the captured frame cannot be correlated precisely with those samples.
+  In that trace, a 512x128 tiled DXT5 texture used by a draw with a full-window
+  scissor was decoded locally from the trace's 64 KiB memory read and matched
+  the XM8 collectible image. This identifies a candidate, not the source
+  contents in a corrupted run. A separate fuzzy-alpha run timed out before
+  reaching the opening, so no visual comparison was obtained.
+  PIX event export and debug replay require Windows Developer Mode, which was
+  not enabled.
+- In untraced
+  [run-20261101-173618-5911bdaa.log](./out/runs/run-20261101-173618-5911bdaa.log),
+  one-second samples of the candidate XM8 source became known-good while the
+  popup continued to show noise. A simple composited comparison correlated the
+  screenshot with earlier noisy bytes at `0.6317`, versus `0.0456` for the
+  good image. Samples were not atomic, and this does not identify which
+  invalidation was missed.
+- In the instrumented
+  [run-20261101-174323-b49b8f69.log](./out/runs/run-20261101-174323-b49b8f69.log),
+  the source became good before texture creation and upload; the popup was
+  correct, but the viewport was largely black and the weapon body was missing.
+  This run did not capture the missed invalidation from the noisy run.
+- A non-traced `-RefreshSharedMemoryEachFrame` comparison showed a correct
+  popup, visible weapon, and no black viewport in sampled frames. A subsequent
+  default-mode control showed a correct popup and scenery but a missing weapon
+  body. These are single observations of intermittent behavior; refresh is
+  opt-in and not an established fix.
+- After the physical-alias changes, untraced default-mode
+  [run-20261101-180918-868e5e38.log](./out/runs/run-20261101-180918-868e5e38.log)
+  and
+  [run-20261101-181449-41e7f6fc.log](./out/runs/run-20261101-181449-41e7f6fc.log)
+  confirmed the opening skips and showed an intact popup, visible weapon, and
+  no black viewport in the sampled frames. Both closes required the watchdog
+  and logged indirect-ringbuffer failures. These two opening runs neither
+  prove a visual fix nor connect the alias defect to the XM8 corruption.
+- The reproducible SDK patch is
+  [rexglue-graphics-memory-and-readback.patch](./patches/rexglue-graphics-memory-and-readback.patch).
+  An independently reconstructed isolated index verifies that it and the
+  subsequent texture-override patch apply after the existing patches through
+  the scalar patch and together match all 22 affected working SDK files. The
+  graphics patch alone no longer reverse-checks against the working SDK after
+  the texture patch modifies overlapping files. Full-initializer blockers
+  described below remain; do not reset the dirty SDK to bypass them.
+  The original `game/XenonGameSettings.cfg` hash remained
+  `59195AD4AFADC26354391148FF5DF3ADF9E409AF45E319AB06E2419B22397701`.
+
 ## Latest mission-2 test and investigation status
 
 - `scripts/Start-GameplayTest.ps1 -Level SP_02` starts a responsive native
@@ -350,11 +475,10 @@ Raising it requires higher-res source data that does not exist on the disc.
 
 ### Experiment results (cutscenes enabled, user playtest)
 
-- **Darkness was `--readback_resolve` left at default.** With the 3-line test
-  config or the 1-line config, the game is only correctly lit with
-  `--readback_resolve=fast`. Keep it in every launch. The default mode is a real
-  renderer bug (resolve readback gives a too-dark image) worth fixing in the SDK
-  later; it may also explain the earlier "white flashes" (different resolve path).
+- Earlier playtests appeared darker with the default resolve-readback mode and
+  better lit with `--readback_resolve=fast`; the launcher uses `fast`. These
+  observations do not establish the underlying cause or prove that either
+  policy fixes the later intermittent viewport and popup defects.
 - **Enabling cutscenes/movies (config reduced to `Client.LoadMenu false`) did
   not fix the cliff vignette**, and the user reports no NPC appears on top of the
   cliff. So `Server.DisableCutscenes` is not the cause. The "more broken" look
