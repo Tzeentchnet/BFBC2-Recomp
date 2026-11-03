@@ -43,7 +43,7 @@ run, for example:
   (`NativeRenderSystem::SetOverlayAlpha`). **F8** captures: logs
   `[Survey] capture=N token= eye= camera_z=`, dumps the next frame's
   constants (`FrameCapture::RequestConstantDump`) to
-  `outuns\survey-<run>\constants-capture-N.bin`, then shows each view in
+  `outout\runs\survey-<run>\constants-capture-N.bin`, then shows each view in
   turn with the panel hidden and logs `[Survey] shot capture=N view=V`.
   [Watch-SurveyCaptures.ps1](./scripts/Watch-SurveyCaptures.ps1) (started
   by the session script) saves `capture-N-overlay|guest|native.png`
