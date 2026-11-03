@@ -20,6 +20,67 @@ original launcher and changes only its initial module path from Splash to Game.
 See [Architecture](../Architecture.md#test-only-direct-game-path) for the
 startup sequence.
 
+## Persistent normal campaign flow
+
+Use the normal launcher when testing profiles, menus, checkpoints, or Continue.
+Unlike the direct Game test, this keeps the stock
+`Default.xex -> Splash.xex -> Game.xex` startup and drives the real frontend.
+
+Create a persistent profile, start New Campaign on Normal, safely skip the
+verified skippable SP_01 scene, and stop after the first persisted checkpoint:
+
+```powershell
+$profile = Join-Path $env:TEMP "bfbc2-normal-player"
+.\scripts\Start-NormalCampaign.ps1 `
+  -ProfileRoot $profile `
+  -Flow new_game `
+  -DriveToFirstCheckpoint `
+  -TimeoutSeconds 900 `
+  -TraceUserProfile `
+  -TraceSaveUi
+```
+
+The launcher ignores the earlier profile-creation save. It accepts the
+checkpoint only after observing the verified `CS_03` in-mission milestone and
+the associated save cycle returning to idle. It then publishes
+`checkpoint_saved` and stops only the exact process it launched.
+
+Restart through the normal frontend and select Resume Campaign with the same
+profile:
+
+```powershell
+.\scripts\Start-NormalCampaign.ps1 `
+  -ProfileRoot $profile `
+  -Flow continue `
+  -TimeoutSeconds 600 `
+  -TraceUserProfile `
+  -TraceSaveUi
+```
+
+The Continue launcher remains attached while the game is running. Close the
+game normally after testing; reaching the timeout is reported as a failure and
+the launcher stops only its own process.
+
+The profile descriptor is stored under `-ProfileRoot`. When that switch is
+explicit and `-UserDataRoot` is omitted, XContent data is stored under
+`<ProfileRoot>\user-data`. Without an explicit profile root, the launcher uses
+`Documents\bfbc2_recomp\profiles\<ProfileId>` and the normal shared
+`Documents\bfbc2_recomp` user-data root. An existing descriptor must match any
+explicit `-ProfileName` or `-ProfileXuid`; malformed or conflicting profiles
+fail closed.
+
+The validated BFBC2 checkpoint is persisted inside the `PROF_SAVE` XContent
+container. A separate `SAVEDATA_CPOINT` directory is not expected for this
+path. Resume visibility alone is not the acceptance test: confirm that Resume
+enters live gameplay, then press Start and verify the in-mission pause menu
+offers `RESTART MISSION FROM LAST CHECKPOINT`.
+
+By default, the launcher skips Splash and sends Xbox Back only while the SP_01
+`CS_03` guest object reports that it is skippable, unblocked, and playing. It
+does not skip the unskippable `ZodiacDriver` scene. Use
+`-KeepSkippableVideos` to preserve both Splash and `CS_03`.
+`-DriveToFirstCheckpoint` is valid only with `-Flow new_game`.
+
 ## Repeatable mission-2 test
 
 ```powershell

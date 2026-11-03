@@ -2,13 +2,57 @@
 
 ## Objective
 
-Reach real, rendered, controllable campaign gameplay without Splash or menus,
-and automate a recognized opening intro without disabling later cutscenes.
-Once gameplay is stable, verify both guest output and successful D3D12
-presentation at an average of 29-31 FPS over 60 active seconds.
+Keep the stock `Default.xex -> Splash.xex -> Game.xex` startup authoritative,
+use a persistent local profile, enter SP_01 through the real frontend, persist
+the first campaign checkpoint, and restore it through Resume Campaign. Preserve
+guest behavior and use bounded synthetic input only for verified menu actions
+and guest-reported skippable scenes.
 
-Menu rendering, video playback, loading screens, and the SP_01 title sequence
-do not satisfy the gameplay milestone.
+## Persistent normal campaign flow (validated 2026-11-03)
+
+The end-to-end profile and checkpoint path now works:
+
+- `scripts/Start-NormalCampaign.ps1` creates or reuses a stable local profile,
+  keeps the normal three-XEX startup, and supports `manual`, `new_game`, and
+  `continue` flows.
+- Fresh and loaded profiles use the frontend's own UIMemCard setup. Fresh
+  profiles become ready in state 3; loaded profiles settle in state 0 after a
+  transient dialog. The automation requires three seconds of valid,
+  dialog-free samples before sending menu input.
+- New Campaign selects Normal difficulty with bounded, owned synthetic input.
+  The startup Splash is skipped separately. In SP_01, Xbox Back is sent only
+  for the verified `CS_03` scene while the guest reports it as skippable,
+  unblocked, and actively playing. The unskippable `ZodiacDriver` scene is
+  preserved.
+- `-DriveToFirstCheckpoint` does not accept profile creation or an arbitrary
+  save cycle. It first observes the verified `CS_03` in-mission milestone, then
+  requires the associated save flag to return to idle. BFBC2 can raise that
+  flag just before the cutscene input callback reports the milestone, so the
+  gate correctly accepts an already-active save only after the milestone is
+  observed.
+- The completed checkpoint is represented by the 1,024,036-byte `PROF_SAVE`
+  payload in the XContent profile container. No separate
+  `SAVEDATA_CPOINT` host container was created in the validated path. Its
+  absence is therefore not a checkpoint-failure oracle.
+- The successful fresh-profile lifecycle is in
+  `out/runs/normal-20261103-055240-4a66bd6b.log`. It ignored the initial
+  profile save, observed `CS_03`, confirmed the skip, completed the following
+  `PROF_SAVE`, published `checkpoint_saved`, and stopped only process 46992.
+- Restarting with the same profile in
+  `out/runs/normal-20261103-055747-a8eb0a35.log` loaded the saved campaign,
+  selected Resume Campaign directly, and entered live Operation Aurora
+  gameplay. Pressing Start opened the in-mission pause menu with
+  `RESTART MISSION FROM LAST CHECKPOINT`, proving this was restored gameplay
+  rather than a loading hang.
+
+The post-checkpoint scene is rendered extremely dark in the current build.
+Mouse/right-stick input changes the view, movement reaches the guest gamepad
+object, and the pause menu works; treat the darkness as a rendering/lighting
+issue, not as evidence that Resume failed.
+
+The direct `userLogin` experiment remains disabled. It is unnecessary for the
+working normal flow and still deadlocks after save enumeration when explicitly
+enabled through `--auto_start_campaign_user_login`.
 
 ## Native renderer track (latest session, 2026-11-02, night)
 
