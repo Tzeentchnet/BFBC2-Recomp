@@ -31,7 +31,12 @@ param(
 
     [switch]$CoverageFilter,
 
-    [switch]$AllowSubstituteMaterials
+    [switch]$AllowSubstituteMaterials,
+
+    [string]$StickScript = "",
+
+    [ValidateRange(0, 300)]
+    [int]$StickScriptAfterIntroSeconds = 0
 )
 
 Set-StrictMode -Version Latest
@@ -71,6 +76,10 @@ if ($CoverageFilter) {
 }
 if ($AllowSubstituteMaterials) {
     $arguments.NativeRenderAllowSubstituteMaterials = $true
+}
+if ($StickScript) {
+    $arguments.StickScript = $StickScript
+    $arguments.StickScriptAfterIntroSeconds = $StickScriptAfterIntroSeconds
 }
 
 & $launcher @arguments

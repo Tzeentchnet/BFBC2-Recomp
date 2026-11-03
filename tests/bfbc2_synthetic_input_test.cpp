@@ -1,6 +1,8 @@
 #include <rex/input/input.h>
 #include <rex/kernel/xam/input_injection.h>
 
+#include "bfbc2_stick_script.h"
+
 #include <array>
 #include <atomic>
 #include <cstdio>
@@ -120,6 +122,45 @@ int main() {
   ApplySyntheticInputForUser(&state, 0);
   CHECK(static_cast<uint16_t>(state.gamepad.buttons) == X_INPUT_GAMEPAD_A);
   ClearSyntheticInput();
+
+  SyntheticInputStep stick{};
+  stick.poll_count = 2;
+  stick.thumb_ly = 32767;
+  stick.thumb_rx = -1000;
+  const auto stick_token = TryQueueOwnedSyntheticInputSequence(&stick, 1, 0, &Guard, &valid);
+  CHECK(stick_token != 0);
+  state = {};
+  state.gamepad.thumb_lx = 123;
+  state.gamepad.thumb_ly = -5;
+  state.gamepad.thumb_ry = 77;
+  state.packet_number = 4;
+  ApplySyntheticInputForUser(&state, 0);
+  CHECK(static_cast<int16_t>(state.gamepad.thumb_lx) == 123);
+  CHECK(static_cast<int16_t>(state.gamepad.thumb_ly) == 32767);
+  CHECK(static_cast<int16_t>(state.gamepad.thumb_rx) == -1000);
+  CHECK(static_cast<int16_t>(state.gamepad.thumb_ry) == 77);
+  CHECK(static_cast<uint16_t>(state.gamepad.buttons) == 0);
+  CHECK(static_cast<uint32_t>(state.packet_number) == 5);
+  state = {};
+  ApplySyntheticInputForUser(&state, 0);
+  CHECK(static_cast<int16_t>(state.gamepad.thumb_ly) == 32767);
+  state = {};
+  ApplySyntheticInputForUser(&state, 0);
+  CHECK(static_cast<int16_t>(state.gamepad.thumb_ly) == 0);
+  CHECK(!CancelOwnedSyntheticInputSequence(stick_token));
+
+  const auto script = bfbc2::ParseStickScript("ly=32767@40000;rx=-9000,ry=-8000@500;@250");
+  CHECK(script && script->size() == 3);
+  CHECK((*script)[0].ly == 32767 && (*script)[0].lx == 0 && (*script)[0].milliseconds == 40000);
+  CHECK((*script)[1].rx == -9000 && (*script)[1].ry == -8000 && (*script)[1].milliseconds == 500);
+  CHECK((*script)[2].ly == 0 && (*script)[2].milliseconds == 250);
+  CHECK(!bfbc2::ParseStickScript(""));
+  CHECK(!bfbc2::ParseStickScript("ly=32767"));
+  CHECK(!bfbc2::ParseStickScript("ly=32767@0"));
+  CHECK(!bfbc2::ParseStickScript("ly=40000@10"));
+  CHECK(!bfbc2::ParseStickScript("zz=1@10"));
+  CHECK(!bfbc2::ParseStickScript("ly=1x@10"));
+  CHECK(!bfbc2::ParseStickScript("ly=1@10;"));
 
   std::atomic<bool> start{false};
   std::array<SyntheticInputToken, 2> concurrent{};

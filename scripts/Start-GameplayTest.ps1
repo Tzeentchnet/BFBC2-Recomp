@@ -71,6 +71,14 @@ param(
     [ValidateRange(0, 120)]
     [int]$TraceGpuFrameAfterIntroSeconds = 0,
 
+    # Timed stick steps played -StickScriptAfterIntroSeconds after the
+    # automatic SP_02 intro skip, e.g. "ly=32767@40000;ry=-8000@500".
+    [ValidatePattern("^$|^([lr][xy]=-?[0-9]+(,[lr][xy]=-?[0-9]+)*)?@[0-9]+(;([lr][xy]=-?[0-9]+(,[lr][xy]=-?[0-9]+)*)?@[0-9]+)*$")]
+    [string]$StickScript = "",
+
+    [ValidateRange(0, 300)]
+    [int]$StickScriptAfterIntroSeconds = 0,
+
     # Start another single-player level, e.g. SP_02. Adds the Server.Level and
     # Client.Level settings and selects the matching package overlay.
     [ValidatePattern("^SP_[0-9]{2}$")]
@@ -101,6 +109,12 @@ if ($DisableTextureOverrides -and -not [string]::IsNullOrWhiteSpace($TextureOver
 }
 if ($TraceGpuFrameAfterIntroSeconds -gt 0 -and ($Level -ne "SP_02" -or $KeepIntro)) {
     throw "-TraceGpuFrameAfterIntroSeconds requires the automatic SP_02 intro skip."
+}
+if ($StickScript -and ($Level -ne "SP_02" -or $KeepIntro)) {
+    throw "-StickScript requires the automatic SP_02 intro skip."
+}
+if ($StickScriptAfterIntroSeconds -gt 0 -and -not $StickScript) {
+    throw "-StickScriptAfterIntroSeconds requires -StickScript."
 }
 if ($HighDpiAware -and [Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
     throw "-HighDpiAware requires Windows."
@@ -319,6 +333,10 @@ try {
         $arguments += "--trace_gpu_prefix=`"$traceDirectory`""
         $arguments += "--gameplay_gpu_trace_after_intro_ms=$($TraceGpuFrameAfterIntroSeconds * 1000)"
     }
+    if ($StickScript) {
+        $arguments += "--gameplay_stick_script=$StickScript"
+        $arguments += "--gameplay_stick_script_after_intro_ms=$($StickScriptAfterIntroSeconds * 1000)"
+    }
     $skipRecognizedIntro = -not $KeepIntro -and $Level -eq "SP_02"
     if ($skipRecognizedIntro) {
         $arguments += "--auto_skip_mission_intro=true"
@@ -400,6 +418,9 @@ try {
     if ($TraceGpuFrameAfterIntroSeconds -gt 0) {
         Write-Host "  GPU trace:  one frame $TraceGpuFrameAfterIntroSeconds seconds after the intro skip"
         Write-Host "  Trace dir:  $traceDirectory"
+    }
+    if ($StickScript) {
+        Write-Host "  Sticks:     '$StickScript', $StickScriptAfterIntroSeconds seconds after the intro skip"
     }
     if ($CampaignHoldMilliseconds -gt 0) {
         Write-Host "  Campaign debug hold: $CampaignHoldMilliseconds milliseconds"

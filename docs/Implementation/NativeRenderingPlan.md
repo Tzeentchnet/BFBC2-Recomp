@@ -613,6 +613,17 @@ as a single-layer `Dt_Stonewall_006` on the tiling UV. Its literals include
 `-0.3, -0.15, 0.15`, the Walkway stone projection scales, so it is probably
 world-space triplanar too and is then drawn with the wrong coordinates.
 
+### Guest view attempt
+
+On 2026-11-02 the SDK gained synthetic stick input
+([rexglue-synthetic-stick-input.patch](../../patches/rexglue-synthetic-stick-input.patch))
+and the launchers gained `-StickScript` to walk and aim after the SP_02
+intro skip. The mission-2 start pocket is closed: the player stops about 17
+units from the start at (233.76, 174.70, -162.97). Aimed from there at the
+wall cluster near (214, 159, -318), the guest's walls are hidden behind the
+forest, so the layered decode is still unverified against a guest frame.
+Details and calibration are in the handoff.
+
 ### SDK reproducibility
 
 The renderer originally required SDK commit `f0facd0`. That commit was not on

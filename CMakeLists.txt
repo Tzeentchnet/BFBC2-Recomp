@@ -124,6 +124,7 @@ target_include_directories(bfbc2_guest_memory_test PRIVATE src)
 
 add_executable(bfbc2_synthetic_input_test EXCLUDE_FROM_ALL tests/bfbc2_synthetic_input_test.cpp)
 target_link_libraries(bfbc2_synthetic_input_test PRIVATE rex::runtime)
+target_include_directories(bfbc2_synthetic_input_test PRIVATE src)
 
 add_executable(bfbc2_ppc_fpscr_test EXCLUDE_FROM_ALL tests/bfbc2_ppc_fpscr_test.cpp)
 target_link_libraries(bfbc2_ppc_fpscr_test PRIVATE rex::runtime)

@@ -31,6 +31,7 @@ $SdkVfsStatusCodesPatch = Join-Path $RepoRoot "patches\rexglue-vfs-status-codes.
 $SdkVfsLongestSymbolicLinkPatch = Join-Path $RepoRoot "patches\rexglue-vfs-longest-symbolic-link.patch"
 $SdkVfsFullPathSymbolicLinkPatch = Join-Path $RepoRoot "patches\rexglue-vfs-full-path-symbolic-link.patch"
 $SdkNativeRenderObserversPatch = Join-Path $RepoRoot "patches\rexglue-native-render-observers.patch"
+$SdkSyntheticStickInputPatch = Join-Path $RepoRoot "patches\rexglue-synthetic-stick-input.patch"
 
 function Invoke-Git {
     param([string[]]$Arguments)
@@ -169,6 +170,11 @@ Apply-GitPatch `
     -Repository $SdkPath `
     -PatchPath $SdkNativeRenderObserversPatch `
     -Description "ReXGlue native-render frame and draw observers"
+
+Apply-GitPatch `
+    -Repository $SdkPath `
+    -PatchPath $SdkSyntheticStickInputPatch `
+    -Description "ReXGlue synthetic stick input"
 
 $moduleLines = & git -C $SdkPath config -f .gitmodules --get-regexp "^submodule\..*\.path$"
 if ($LASTEXITCODE -ne 0) {

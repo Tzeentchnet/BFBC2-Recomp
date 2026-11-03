@@ -504,6 +504,27 @@ Describe "Start-GameplayTest" {
         $global:bfbc2LauncherTest.LaunchArguments.Count | Should Be 0
     }
 
+    It "can play a stick script after the confirmed mission-2 skip" {
+        & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+            -Level SP_02 -StickScript "ly=32767@30000;rx=-9000,ry=-8000@500" `
+            -StickScriptAfterIntroSeconds 5
+
+        ($global:bfbc2LauncherTest.LaunchArguments -contains `
+            "--gameplay_stick_script=ly=32767@30000;rx=-9000,ry=-8000@500") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -contains `
+            "--gameplay_stick_script_after_intro_ms=5000") | Should Be $true
+    }
+
+    It "rejects a stick script without the recognized skip" {
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -Level SP_01 -StickScript "ly=32767@30000" } |
+            Should Throw "requires the automatic SP_02 intro skip"
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -Level SP_02 -StickScriptAfterIntroSeconds 5 } |
+            Should Throw "-StickScriptAfterIntroSeconds requires -StickScript."
+        $global:bfbc2LauncherTest.LaunchArguments.Count | Should Be 0
+    }
+
     It "warns when scalar denormal flushing is explicitly enabled" {
         Mock Write-Warning {}
         & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `

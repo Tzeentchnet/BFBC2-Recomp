@@ -10,7 +10,7 @@ presentation at an average of 29-31 FPS over 60 active seconds.
 Menu rendering, video playback, loading screens, and the SP_01 title sequence
 do not satisfy the gameplay milestone.
 
-## Native renderer track (latest session, 2026-11-02, late evening)
+## Native renderer track (latest session, 2026-11-02, night)
 
 This is a parallel track to the gameplay objective above. Work is on branch
 `native-render-sdk-patches` (not merged to `main`). The plan, audit, and all
@@ -22,10 +22,61 @@ gate results", "Layered material decode", and "Layered material rendering".
 Recent commits: `4dcecfa` (draw-coverage oracle), `d1f9777` (shared-signature
 policy and strict `static` mode), `7cb62ea` (material gate), `4a099ca`
 (shader-container parsing and the layered-material decode), and the commit
-after `f043472` (layered material rendering, this section). The SDK patches
-were not changed in the last six sessions.
+after `f043472` (layered material rendering). The latest session added
+one SDK patch (synthetic stick input, below).
 
-### Latest session: layered material rendering (step 1 done)
+### Latest session: scripted sticks; guest view of the blocks not reached
+
+Goal was next step 1 (a guest view of the BuildingBlocks to check the
+layered decode). The tooling works; the view was not obtained.
+
+- **SDK patch** [rexglue-synthetic-stick-input.patch](./patches/rexglue-synthetic-stick-input.patch),
+  last in [Initialize-Sdk.ps1](./scripts/Initialize-Sdk.ps1):
+  `SyntheticInputStep` gains `thumb_lx/ly/rx/ry`; a nonzero axis replaces the
+  device value. Verified per the SDK patch workflow: the full sequence
+  applies to a fresh index from `HEAD` and matches the working SDK except the
+  two gitlinks and a pre-existing whitespace-only difference in
+  `virtual_file_system.cpp`; `git apply --check -R` passes.
+- **Stick script**: `--gameplay_stick_script` and
+  `--gameplay_stick_script_after_intro_ms` (parser in
+  [bfbc2_stick_script.h](./src/bfbc2_stick_script.h), runner
+  `RunStickScript` in [bfbc2_gameplay_test.cpp](./src/bfbc2_gameplay_test.cpp)).
+  Launcher: `-StickScript "ly=32767@8000;@2000;rx=24000@300"
+  -StickScriptAfterIntroSeconds 3` on both `Start-GameplayTest.ps1` and
+  `Start-NativeRenderingTest.ps1`; it requires the SP_02 auto-skip. Steps are
+  `axis=value[,axis=value]@ms`; `@ms` alone waits. The guest polls input
+  many times per frame (6,000 polls lasted about one second), so each step
+  is a maximal owned sequence cancelled by time, not a poll count.
+- **Camera trace**: each `[Coverage]` census now also logs
+  `eye=(x, y, z) camera_z=(...)` of the main pass. View forward is
+  `-camera_z`. Use `-PassCensusInterval 30` to steer.
+- **Calibration** (debug build, from the stuck point below): `rx=24000@200`
+  turns about 4.6 degrees, `@300` about 6.2 degrees; `ry=-24000@200` pitches
+  down about 3.3 degrees, `@300` about 5.5 degrees. Full deflection for 1 s
+  turns about 180 degrees (strong acceleration). Positive `rx` turns right,
+  negative `ry` looks down.
+- **Finding (user-confirmed: the mission-2 start path is very
+  constrained):** `ly=32767` from the start eye (243.37, 175.35, -148.45)
+  walks about 17 units and stops at (233.76, 174.70, -162.97). Strafing
+  left or right there does not move the player.
+- From that point,
+  `ly=32767@8000;@2000;rx=24000@300;@1500;rx=24000@300;@1500;rx=24000@300;@1500;rx=24000@300;@1500;rx=24000@200;@1500;ry=-24000@300;@1500;ry=-24000@300;@1500;ry=-24000@300;@1500;ry=-24000@200;@1500`
+  aims at the wall cluster near (214, 159, -318), about 157 units away
+  (`camera_z=(0.110, 0.118, 0.987)`, run
+  `run-20261102-165914-196ae9bf.log`). In the 50% overlay the native walls
+  are drawn over frosted tree canopy: **the guest's walls are hidden by the
+  forest from every reachable start position**, so the decode is still
+  unverified.
+
+Verification: `bfbc2_recomp` and `bfbc2_synthetic_input_test` build;
+`bfbc2_synthetic_input_test` (now with stick and parser checks) exits 0.
+Pester `tests/Start-GameplayTest.Tests.ps1`: 34 passed, 1 skipped. A
+`-StickScript` bad-syntax case was dropped from Pester because the
+`ValidatePattern` rejection threw when the script was called directly but
+not inside the Pester harness; the C++ parser rejects bad syntax and is
+unit-tested. Other native unit tests were not re-run (no change to them).
+
+### Previous session: layered material rendering
 
 The two decoded BuildingBlocks families (Walkway and Stones) are now drawn
 natively with their decoded albedo and occlusion. Details and numbers are in
@@ -215,7 +266,8 @@ cmake --build out/build/win-amd64-debug --target bfbc2_recomp
   `C:\Users\KENP\Documents\bfbc2_recomp\cache\bfbc2_package_overlays_v1`.
   It was `overlay-20dd2aacbecfbcf2.fbrb` this session; the name is a cache
   hash and can change. The scan takes under 3 seconds.
-- Screenshots: no repository tool exists. Use `PrintWindow` (flags 3) on
+- Screenshots: no repository tool exists. Use `PrintWindow` (flags 3,
+  after `SetProcessDPIAware`) on
   the `bfbc2_recomp` window from a PowerShell script started with
   `Start-Job` before the launcher. The 1280x720 output appears in the
   top-left of a 1920x1080 capture because of DPI scaling. The last two
@@ -241,9 +293,9 @@ cmake --build out/build/win-amd64-debug --target bfbc2_recomp
   stable for this `Single.res`.
 - `bfbc2_static_scene_test.exe` with no arguments prints usage and exits 2;
   it needs the overlay path.
-- The SDK's synthetic input supports buttons and triggers but not sticks.
-  Scripting a new viewpoint needs an SDK patch to
-  `rex/kernel/xam/input_injection.h`.
+- Synthetic input supports buttons, triggers, and (since the latest
+  session) sticks. Script a viewpoint with `-StickScript`; see the latest
+  session for syntax and calibration.
 
 ### SDK patch workflow
 
@@ -265,13 +317,20 @@ The SDK's `counter_` is not a swap ordinal: it advanced by 3 per frame.
 
 ### Next steps (in order)
 
-1. **Get a guest view of the BuildingBlocks to verify the decode.** The
-   overlay at the scripted viewpoint cannot show them. Options: add stick
-   injection to the SDK's `rex/kernel/xam/input_injection.h` (see above) and
-   walk toward them, or capture the guest frame's main target and compare
-   only the block pixels. Check stone course orientation, snow placement,
-   and the Stones `1 - tex1` inversion. Compare hue and texture placement,
-   not brightness (the guest multiplies by lighting and `colorScale`).
+1. **Get a guest view of the BuildingBlocks to verify the decode.** Stick
+   input now exists, but the reachable start pocket cannot see them (see
+   the latest session). Options: (a) ask the user for the mission-2 route
+   and follow it with `-StickScript` (the squad moves about 50 units per
+   minute; the route may lead past the walls), steering with the
+   `[Coverage] eye=` log; (b) pick other decoded subsets that are visible
+   from the start pocket; or (c) wait for the game to advance (it may
+   unlock the path after the squad moves). Then take a guest-only image
+   (`Start-GameplayTest.ps1 -Level SP_02` with the same stick script and no
+   native mode) and a native-only image (`-Mode static
+   -AllowSubstituteMaterials`) of the same view. Check stone course
+   orientation, snow placement, and the Stones `1 - tex1` inversion.
+   Compare hue and texture placement, not brightness (the guest multiplies
+   by lighting and `colorScale`).
 2. **Decide the scaling approach** (see "Open decision" above). Then decode
    the remaining opening-view blockers: razor-wire base (361/1558), Boulder
    (30/740, which also needs the `SP02_CliffFace_01_C` texture format), the

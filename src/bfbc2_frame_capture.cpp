@@ -575,6 +575,15 @@ void FrameCapture::OnCommandSwap(
       REXLOG_INFO("[Coverage] token={} placed/matched by pass:{}", token,
                   passes);
     }
+    if (frame.main_pass) {
+      const auto &camera_to_world =
+          frame.groups[*frame.main_pass].camera->camera_to_world;
+      REXLOG_INFO("[Coverage] token={} eye=({:.2f}, {:.2f}, {:.2f}) "
+                  "camera_z=({:.3f}, {:.3f}, {:.3f})",
+                  token, camera_to_world[12], camera_to_world[13],
+                  camera_to_world[14], camera_to_world[8], camera_to_world[9],
+                  camera_to_world[10]);
+    }
     for (const StaticUnplacedDraw &unplaced : coverage->main_unplaced) {
       std::string_view nearest_mesh = "-";
       if (unplaced.nearest_instance && snapshot->static_instances &&

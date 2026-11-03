@@ -46,6 +46,7 @@
 
 #include "bfbc2_guest_memory.h"
 #include "bfbc2_intro_skip.h"
+#include "bfbc2_stick_script.h"
 
 REXCVAR_DECLARE(std::string, campaign_level);
 REXCVAR_DEFINE_BOOL(auto_start_campaign, false, "BFBC2/Debug",
@@ -73,6 +74,12 @@ REXCVAR_DEFINE_BOOL(auto_skip_mission_intro, false, "BFBC2/Debug",
 REXCVAR_DEFINE_INT32(gameplay_gpu_trace_after_intro_ms, 0, "BFBC2/Debug",
                      "Capture one GPU frame this many milliseconds after a confirmed intro skip")
     .range(0, 120000);
+REXCVAR_DEFINE_STRING(gameplay_stick_script, "", "BFBC2/Debug",
+                      "Timed stick steps after a confirmed intro skip, e.g. "
+                      "'ly=32767@40000;ry=-8000@500'");
+REXCVAR_DEFINE_INT32(gameplay_stick_script_after_intro_ms, 0, "BFBC2/Debug",
+                     "Delay after a confirmed intro skip before --gameplay_stick_script")
+    .range(0, 300000);
 
 namespace bfbc2 {
 namespace {
@@ -158,6 +165,7 @@ struct IntroInputGuardContext {
 };
 
 IntroInputGuardContext g_intro_input_guard;
+std::atomic<bool> g_stick_script_allowed{false};
 
 PPCFunc* g_friendly_order_update_192 = nullptr;
 PPCFunc* g_friendly_order_update_168 = nullptr;
@@ -238,6 +246,10 @@ bool IsOpeningSceneActive(void* context) noexcept {
          REX_LOAD_U8(scene.data + 205) != 0;
 }
 
+bool IsStickScriptAllowed(void* context) noexcept {
+  return static_cast<const std::atomic<bool>*>(context)->load(std::memory_order_relaxed);
+}
+
 void CancelIntroInput() {
   if (g_intro_input_token) {
     rex::kernel::xam::CancelOwnedSyntheticInputSequence(g_intro_input_token);
@@ -283,6 +295,62 @@ bool UpdateIntroSkip(bool stopping) {
   }
   return g_intro_skip_gate.phase() == IntroSkipGate::Phase::kConfirmed ||
          g_intro_skip_gate.phase() == IntroSkipGate::Phase::kFailed;
+}
+
+// Plays --gameplay_stick_script after a confirmed intro skip. The guest polls
+// input many times per frame, so each step holds the longest owned sequence
+// and is cancelled by time. Returns false if the test is stopping.
+template <typename WaitOrStop>
+bool RunStickScript(WaitOrStop& wait_or_stop) {
+  const auto steps = ParseStickScript(REXCVAR_GET(gameplay_stick_script));
+  if (!steps) {
+    REXLOG_ERROR("[StickScript] cannot parse '{}'", REXCVAR_GET(gameplay_stick_script));
+    return true;
+  }
+  {
+    std::lock_guard lock(g_intro_skip_mutex);
+    if (g_intro_skip_gate.phase() != IntroSkipGate::Phase::kConfirmed) {
+      REXLOG_ERROR("[StickScript] not started: the opening skip was not confirmed");
+      return true;
+    }
+  }
+  if (wait_or_stop(
+          std::chrono::milliseconds(REXCVAR_GET(gameplay_stick_script_after_intro_ms)))) {
+    return false;
+  }
+  g_stick_script_allowed.store(true, std::memory_order_relaxed);
+  for (size_t index = 0; index < steps->size(); ++index) {
+    const StickScriptStep& step = (*steps)[index];
+    rex::kernel::xam::SyntheticInputToken token = 0;
+    if (step.lx || step.ly || step.rx || step.ry) {
+      rex::kernel::xam::SyntheticInputStep hold[16]{};
+      for (auto& entry : hold) {
+        entry.poll_count = UINT32_MAX;
+        entry.thumb_lx = step.lx;
+        entry.thumb_ly = step.ly;
+        entry.thumb_rx = step.rx;
+        entry.thumb_ry = step.ry;
+      }
+      token = rex::kernel::xam::TryQueueOwnedSyntheticInputSequence(
+          hold, std::size(hold), 0, &IsStickScriptAllowed, &g_stick_script_allowed);
+      if (!token) {
+        REXLOG_ERROR("[StickScript] step {} skipped: synthetic input is busy", index);
+      }
+    }
+    REXLOG_INFO("[StickScript] step {} lx={} ly={} rx={} ry={} for {} ms", index, step.lx,
+                step.ly, step.rx, step.ry, step.milliseconds);
+    const bool stopped = wait_or_stop(std::chrono::milliseconds(step.milliseconds));
+    if (token) {
+      rex::kernel::xam::CancelOwnedSyntheticInputSequence(token);
+    }
+    if (stopped) {
+      g_stick_script_allowed.store(false, std::memory_order_relaxed);
+      return false;
+    }
+  }
+  g_stick_script_allowed.store(false, std::memory_order_relaxed);
+  REXLOG_INFO("[StickScript] finished {} steps", steps->size());
+  return true;
 }
 
 void TraceCutsceneClock(PPCContext& ctx, uint8_t* base) {
@@ -2998,6 +3066,9 @@ void GameplayTest::Start(rex::Runtime* runtime, rex::system::XThread* thread) {
         }
       }
     }
+    if (!REXCVAR_GET(gameplay_stick_script).empty() && !RunStickScript(wait_or_stop)) {
+      return;
+    }
     if (REXCVAR_GET(gameplay_gpu_trace_after_intro_ms)) {
       bool intro_confirmed;
       {
@@ -3040,6 +3111,7 @@ void GameplayTest::Start(rex::Runtime* runtime, rex::system::XThread* thread) {
 
 void GameplayTest::Shutdown() {
   stop_requested_.store(true);
+  g_stick_script_allowed.store(false, std::memory_order_relaxed);
   monitor_condition_.notify_all();
   if (monitor_thread_.joinable()) {
     monitor_thread_.join();
