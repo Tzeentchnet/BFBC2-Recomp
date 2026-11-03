@@ -73,7 +73,7 @@ param(
 
     # Timed stick steps played -StickScriptAfterIntroSeconds after the
     # automatic SP_02 or SP_04 intro skip, e.g. "ly=32767@40000;ry=-8000@500".
-    [ValidatePattern("^$|^([lr][xy]=-?[0-9]+(,[lr][xy]=-?[0-9]+)*)?@[0-9]+(;([lr][xy]=-?[0-9]+(,[lr][xy]=-?[0-9]+)*)?@[0-9]+)*$")]
+    [ValidatePattern("^$|^(([lr][xy]|bt)=-?[0-9]+(,([lr][xy]|bt)=-?[0-9]+)*)?@[0-9]+(;(([lr][xy]|bt)=-?[0-9]+(,([lr][xy]|bt)=-?[0-9]+)*)?@[0-9]+)*$")]
     [string]$StickScript = "",
 
     [ValidateRange(0, 300)]
@@ -91,7 +91,16 @@ param(
     # Start another single-player level, e.g. SP_02. Adds the Server.Level and
     # Client.Level settings and selects the matching package overlay.
     [ValidatePattern("^SP_[0-9]{2}$")]
-    [string]$Level = "SP_01"
+    [string]$Level = "SP_01",
+
+    # Extra "Category.Property value" lines for the isolated game settings
+    # copy, e.g. "Client.DebugMenuOnLThumb true".
+    [ValidatePattern("^[A-Za-z]+\.[A-Za-z0-9]+ [^\r\n]+$")]
+    [string[]]$ExtraSettings = @(),
+
+    # Extra --cvar=value arguments appended after the generated ones.
+    [ValidatePattern("^--[a-z0-9_]+(=.*)?$")]
+    [string[]]$ExtraArguments = @()
 )
 
 Set-StrictMode -Version Latest
@@ -228,6 +237,9 @@ if ($settingsText.Length -gt 0 -and -not $settingsText.EndsWith("`n")) {
 }
 $settingsText = $byteOrderMark + $settingsText +
     "Client.LoadMenu false`r`nServer.Level Levels/$Level`r`nClient.Level Levels/$Level`r`n"
+foreach ($line in $ExtraSettings) {
+    $settingsText += "$line`r`n"
+}
 $settingsBytes = $encoding.GetBytes($settingsText)
 
 $runId = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
@@ -451,6 +463,10 @@ try {
     }
     if ($CampaignHoldMilliseconds -gt 0) {
         Write-Host "  Campaign debug hold: $CampaignHoldMilliseconds milliseconds"
+    }
+    if ($ExtraArguments.Count -gt 0) {
+        $arguments += $ExtraArguments
+        Write-Host "  Extra:      $($ExtraArguments -join ' ')"
     }
     $logFile = Join-Path $logDir "run-$runId.log"
     $stdoutFile = Join-Path $logDir "run-$runId.stdout.txt"

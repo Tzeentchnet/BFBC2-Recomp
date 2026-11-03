@@ -9,8 +9,10 @@
 namespace bfbc2 {
 
 // One timed step of a scripted stick sequence. Axis values are XInput thumb
-// values; zero leaves the device's value unchanged.
+// values; zero leaves the device's value unchanged. buttons is an XInput
+// button mask held for the step (e.g. 64 = left thumb click).
 struct StickScriptStep {
+  uint16_t buttons = 0;
   int16_t lx = 0;
   int16_t ly = 0;
   int16_t rx = 0;
@@ -18,8 +20,8 @@ struct StickScriptStep {
   uint32_t milliseconds = 0;
 };
 
-// Parses "ly=32767@40000;rx=12000,ry=-8000@500": steps separated by ';',
-// each a comma-separated list of lx/ly/rx/ry assignments, '@', and a hold
+// Parses "ly=32767@40000;rx=12000,ry=-8000@500;bt=64@200": steps separated
+// by ';', each a comma-separated list of lx/ly/rx/ry/bt assignments, '@', and a hold
 // time in milliseconds. A step without axes waits. Returns nothing on any
 // syntax error, out-of-range value, or zero hold time.
 inline std::optional<std::vector<StickScriptStep>> ParseStickScript(std::string_view text) {
@@ -54,6 +56,15 @@ inline std::optional<std::vector<StickScriptStep>> ParseStickScript(std::string_
         return std::nullopt;
       }
       const std::string_view name = assignment.substr(0, 2);
+      if (name == "bt") {
+        const std::string_view value = assignment.substr(3);
+        auto [value_end, value_error] =
+            std::from_chars(value.data(), value.data() + value.size(), step.buttons);
+        if (value_error != std::errc{} || value_end != value.data() + value.size()) {
+          return std::nullopt;
+        }
+        continue;
+      }
       int16_t* axis = name == "lx"   ? &step.lx
                       : name == "ly" ? &step.ly
                       : name == "rx" ? &step.rx

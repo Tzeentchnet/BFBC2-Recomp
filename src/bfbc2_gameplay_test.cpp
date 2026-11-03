@@ -74,6 +74,12 @@ REXCVAR_DEFINE_BOOL(auto_skip_mission_intro, false, "BFBC2/Debug",
 REXCVAR_DEFINE_INT32(gameplay_gpu_trace_after_intro_ms, 0, "BFBC2/Debug",
                      "Capture one GPU frame this many milliseconds after a confirmed intro skip")
     .range(0, 120000);
+REXCVAR_DEFINE_BOOL(auto_start_campaign_storage_user, true, "BFBC2/Debug",
+                    "Before --auto_start_campaign, make user 0 the storage user as the "
+                    "skipped Press Start screen would, so checkpoints can be saved");
+REXCVAR_DEFINE_STRING(gameplay_dump_game_image, "", "BFBC2/Debug",
+                      "Write Game's loaded image (committed pages from 0x82000000) "
+                      "to this file once the frontend exists");
 REXCVAR_DEFINE_STRING(gameplay_stick_script, "", "BFBC2/Debug",
                       "Timed stick steps after a confirmed intro skip, e.g. "
                       "'ly=32767@40000;ry=-8000@500'");
@@ -322,10 +328,11 @@ bool RunStickScript(WaitOrStop& wait_or_stop) {
   for (size_t index = 0; index < steps->size(); ++index) {
     const StickScriptStep& step = (*steps)[index];
     rex::kernel::xam::SyntheticInputToken token = 0;
-    if (step.lx || step.ly || step.rx || step.ry) {
+    if (step.buttons || step.lx || step.ly || step.rx || step.ry) {
       rex::kernel::xam::SyntheticInputStep hold[16]{};
       for (auto& entry : hold) {
         entry.poll_count = UINT32_MAX;
+        entry.buttons = step.buttons;
         entry.thumb_lx = step.lx;
         entry.thumb_ly = step.ly;
         entry.thumb_rx = step.rx;
@@ -337,8 +344,8 @@ bool RunStickScript(WaitOrStop& wait_or_stop) {
         REXLOG_ERROR("[StickScript] step {} skipped: synthetic input is busy", index);
       }
     }
-    REXLOG_INFO("[StickScript] step {} lx={} ly={} rx={} ry={} for {} ms", index, step.lx,
-                step.ly, step.rx, step.ry, step.milliseconds);
+    REXLOG_INFO("[StickScript] step {} bt={} lx={} ly={} rx={} ry={} for {} ms", index,
+                step.buttons, step.lx, step.ly, step.rx, step.ry, step.milliseconds);
     const bool stopped = wait_or_stop(std::chrono::milliseconds(step.milliseconds));
     if (token) {
       rex::kernel::xam::CancelOwnedSyntheticInputSequence(token);
@@ -351,6 +358,76 @@ bool RunStickScript(WaitOrStop& wait_or_stop) {
   g_stick_script_allowed.store(false, std::memory_order_relaxed);
   REXLOG_INFO("[StickScript] finished {} steps", steps->size());
   return true;
+}
+
+// Game's storage manager (vtable 0x82AF36F0), created by sub_83516D98 into
+// the holder at 0x83CF1730 + 8. Slot 4 (sub_8350E680) sets the active
+// storage user at 0x8364D67C; storage operations do nothing while it is -1.
+// The Press Start screen sets it; --auto_start_campaign skips that screen.
+constexpr uint32_t kStorageManagerPointerAddress = 0x83CF1738;
+constexpr uint32_t kStorageManagerVtable = 0x82AF36F0;
+constexpr uint32_t kStorageActiveUserAddress = 0x8364D67C;
+constexpr uint32_t kStorageSetActiveUserSlot = 4;
+
+void SetStorageUser(rex::Runtime* runtime, rex::runtime::FunctionDispatcher* dispatcher,
+                    uint32_t user_index) {
+  auto* memory = runtime->memory();
+  const uint32_t manager = *memory->TranslateVirtual<rex::be<uint32_t>*>(
+      kStorageManagerPointerAddress);
+  const uint32_t before = *memory->TranslateVirtual<rex::be<uint32_t>*>(
+      kStorageActiveUserAddress);
+  if (!manager ||
+      *memory->TranslateVirtual<rex::be<uint32_t>*>(manager) != kStorageManagerVtable) {
+    REXLOG_ERROR("[Storage] no storage manager at 0x{:08X} (pointer 0x{:08X})",
+                 kStorageManagerPointerAddress, manager);
+    return;
+  }
+  const uint32_t set_active_user = *memory->TranslateVirtual<rex::be<uint32_t>*>(
+      kStorageManagerVtable + kStorageSetActiveUserSlot * 4);
+  uint64_t arguments[] = {manager, user_index};
+  auto* current_thread = rex::system::XThread::GetCurrentThread();
+  dispatcher->Execute(current_thread->thread_state(), set_active_user, arguments,
+                      std::size(arguments));
+  const uint32_t after = *memory->TranslateVirtual<rex::be<uint32_t>*>(
+      kStorageActiveUserAddress);
+  REXLOG_INFO("[Storage] active storage user {} -> {} (manager 0x{:08X})", int32_t(before),
+              int32_t(after), manager);
+}
+
+// Writes the committed guest pages of Game's image range, with gaps zero
+// filled, so research tools can read its decompressed code and data.
+void DumpGameImage(rex::Runtime* runtime, const std::string& path) {
+  constexpr uint32_t kBegin = 0x82000000;
+  constexpr uint32_t kEnd = 0x84000000;
+  auto* memory = runtime->memory();
+  std::vector<uint8_t> image;
+  uint32_t address = kBegin;
+  uint32_t committed = 0;
+  while (address < kEnd) {
+    auto* heap = memory->LookupHeap(address);
+    rex::memory::HeapAllocationInfo info{};
+    if (!heap || !heap->QueryRegionInfo(address, &info) || info.region_size == 0) {
+      break;
+    }
+    const uint32_t size = std::min(info.region_size, kEnd - address);
+    image.resize(address - kBegin + size);
+    if (info.state & rex::memory::kMemoryAllocationCommit) {
+      std::memcpy(image.data() + (address - kBegin),
+                  memory->TranslateVirtual<const uint8_t*>(address), size);
+      committed += size;
+    }
+    address += size;
+  }
+  FILE* file = std::fopen(path.c_str(), "wb");
+  if (!file || std::fwrite(image.data(), 1, image.size(), file) != image.size()) {
+    REXLOG_ERROR("[ImageDump] cannot write '{}'", path);
+  } else {
+    REXLOG_INFO("[ImageDump] wrote 0x{:08X}-0x{:08X} ({} committed bytes) to '{}'", kBegin,
+                kBegin + uint32_t(image.size()), committed, path);
+  }
+  if (file) {
+    std::fclose(file);
+  }
 }
 
 void TraceCutsceneClock(PPCContext& ctx, uint8_t* base) {
@@ -3018,6 +3095,9 @@ void GameplayTest::Start(rex::Runtime* runtime, rex::system::XThread* thread) {
     if (REXCVAR_GET(auto_skip_mission_intro)) {
       ArmIntroSkip();
     }
+    if (!REXCVAR_GET(gameplay_dump_game_image).empty()) {
+      DumpGameImage(runtime, REXCVAR_GET(gameplay_dump_game_image));
+    }
 
     thread->EnqueueGuestThreadCallback([dispatcher, runtime]() {
       if (!dispatcher->GetFunction(kStartLoadingSingleplayerAddress)) {
@@ -3058,6 +3138,28 @@ void GameplayTest::Start(rex::Runtime* runtime, rex::system::XThread* thread) {
     REXLOG_INFO(
         "--auto_start_campaign scheduled the stock single-player startup "
         "path");
+    if (REXCVAR_GET(auto_start_campaign_storage_user)) {
+      // The storage manager is created lazily, so wait for it, then set the
+      // user on the guest main thread.
+      storage_thread_ = std::thread([this, runtime, dispatcher, thread]() {
+        const auto* pointer = runtime->memory()->TranslateVirtual<rex::be<uint32_t>*>(
+            kStorageManagerPointerAddress);
+        for (int attempt = 0; attempt < 360; ++attempt) {
+          if (static_cast<uint32_t>(*pointer) != 0) {
+            REXLOG_INFO("[Storage] storage manager appeared after {} ms", attempt * 500);
+            thread->EnqueueGuestThreadCallback(
+                [runtime, dispatcher]() { SetStorageUser(runtime, dispatcher, 0); });
+            return;
+          }
+          std::unique_lock lock(monitor_mutex_);
+          if (monitor_condition_.wait_for(lock, std::chrono::milliseconds(500),
+                                          [this]() { return stop_requested_.load(); })) {
+            return;
+          }
+        }
+        REXLOG_WARN("[Storage] no storage manager after 180 s; saves stay disabled");
+      });
+    }
     if (REXCVAR_GET(auto_skip_mission_intro)) {
       while (!UpdateIntroSkip(stop_requested_.load())) {
         if (wait_or_stop(std::chrono::milliseconds(100))) {
@@ -3118,6 +3220,9 @@ void GameplayTest::Shutdown() {
   }
   if (sampler_thread_.joinable()) {
     sampler_thread_.join();
+  }
+  if (storage_thread_.joinable()) {
+    storage_thread_.join();
   }
   if (memory_sampler_thread_.joinable()) {
     memory_sampler_thread_.join();

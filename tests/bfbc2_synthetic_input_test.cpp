@@ -161,6 +161,9 @@ int main() {
   CHECK(!bfbc2::ParseStickScript("zz=1@10"));
   CHECK(!bfbc2::ParseStickScript("ly=1x@10"));
   CHECK(!bfbc2::ParseStickScript("ly=1@10;"));
+  const auto buttons = bfbc2::ParseStickScript("bt=64,ly=100@200");
+  CHECK(buttons && (*buttons)[0].buttons == 64 && (*buttons)[0].ly == 100);
+  CHECK(!bfbc2::ParseStickScript("bt=70000@10"));
 
   std::atomic<bool> start{false};
   std::array<SyntheticInputToken, 2> concurrent{};

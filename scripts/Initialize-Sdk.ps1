@@ -33,6 +33,7 @@ $SdkVfsFullPathSymbolicLinkPatch = Join-Path $RepoRoot "patches\rexglue-vfs-full
 $SdkNativeRenderObserversPatch = Join-Path $RepoRoot "patches\rexglue-native-render-observers.patch"
 $SdkSyntheticStickInputPatch = Join-Path $RepoRoot "patches\rexglue-synthetic-stick-input.patch"
 $SdkImmediateDrawerPatch = Join-Path $RepoRoot "patches\rexglue-immediate-drawer-texture-release.patch"
+$SdkXContentTracePatch = Join-Path $RepoRoot "patches\rexglue-xcontent-trace.patch"
 
 function Invoke-Git {
     param([string[]]$Arguments)
@@ -181,6 +182,11 @@ Apply-GitPatch `
     -Repository $SdkPath `
     -PatchPath $SdkImmediateDrawerPatch `
     -Description "ReXGlue immediate drawer texture release"
+
+Apply-GitPatch `
+    -Repository $SdkPath `
+    -PatchPath $SdkXContentTracePatch `
+    -Description "ReXGlue XContent and storage-device trace"
 
 $moduleLines = & git -C $SdkPath config -f .gitmodules --get-regexp "^submodule\..*\.path$"
 if ($LASTEXITCODE -ne 0) {

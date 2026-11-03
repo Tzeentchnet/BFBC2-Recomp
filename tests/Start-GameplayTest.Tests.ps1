@@ -525,6 +525,18 @@ Describe "Start-GameplayTest" {
         $global:bfbc2LauncherTest.LaunchArguments.Count | Should Be 0
     }
 
+    It "appends extra settings lines and launch arguments" {
+        & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+            -Level SP_04 -ExtraSettings "Client.DebugMenuOnLThumb true" `
+            -ExtraArguments "--gameplay_dump_game_image=x.bin"
+
+        $snapshot = [System.Text.Encoding]::GetEncoding(28591).GetString($global:bfbc2LauncherTest.SnapshotBytes)
+        $snapshot | Should Match "Client\.DebugMenuOnLThumb true"
+        $snapshot | Should Match "Server\.Level Levels/SP_04"
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--gameplay_dump_game_image=x.bin") |
+            Should Be $true
+    }
+
     It "passes survey options with the native overlay" {
         & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
             -Level SP_04 -GpuBackend d3d12 -NativeRenderMode overlay -Survey `

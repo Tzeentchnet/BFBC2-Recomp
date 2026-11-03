@@ -25,6 +25,64 @@ policy and strict `static` mode), `7cb62ea` (material gate), `4a099ca`
 after `f043472` (layered material rendering). The latest session added
 one SDK patch (synthetic stick input, below).
 
+### Latest session, part 4: checkpoints and flycam/teleport (in progress)
+
+The user asked for both: working checkpoints (start from the last one) and
+a debug flycam or teleport. Neither works yet; the findings and tooling:
+
+- **Tooling.** `--gameplay_dump_game_image=<file>` writes Game's loaded
+  image (committed pages 0x82000000-0x84000000, gaps zeroed) once the
+  frontend exists; `out/research/game-image.bin` and
+  `out/research/game-strings.txt` exist locally (game-derived, ignored).
+  `Start-GameplayTest.ps1 -ExtraSettings "Category.Property value"` appends
+  lines to the isolated settings copy; `-ExtraArguments --cvar=value`
+  appends launch arguments. The stick script takes `bt=<mask>` (XInput
+  buttons, e.g. 64 = left thumb click). Settings categories are the
+  settings struct name without `Settings`, e.g. `GameRender.` for
+  `GameRenderSettings`.
+- **No saves are ever written.** Saves would go to
+  `Documentsfbc2_recomp\<xuid>\<title>\...`; nothing exists. User 0 is
+  signed in (`-TraceUserProfile`: state 1, XUID set). New SDK patch
+  [rexglue-xcontent-trace.patch](./patches/rexglue-xcontent-trace.patch)
+  logs `[XContent]` create/close/enumerate/device/selector calls under the
+  same `xam_user_profile_trace` cvar: an 80 s SP_04 run made **no** content
+  or device calls.
+- **Root cause (static analysis, partly confirmed).** Game's storage
+  manager (vtable `0x82AF36F0`; holder `0x83CF1730`, instance at
+  `0x83CF1738`) keeps the active storage user at `0x8364D67C`; slot 4
+  `sub_8350E680(this, user)` sets it. Storage operations (eight callers of
+  `sub_83518690`, which selects a device via `sub_83510330` ->
+  `XamShowDeviceSelectorUI`) return early while it is -1. The manager is
+  created by `sub_833385D0`, slot 3 of **UIMemCard** (vtable `0x82A994D8`,
+  constructor `sub_83338460`, built by `sub_8333A7B8`), i.e. the menu's
+  Press Start/memory-card flow, which `--auto_start_campaign` skips.
+  Confirmed at runtime: the instance pointer stays null for 120 s.
+  `auto_start_campaign_storage_user` (default true) polls for the manager
+  and calls slot 4 with user 0 on the guest main thread once it exists;
+  with the manager never created it only logs. **Next:** find the UIMemCard
+  instance and the argument struct of slot 3 (r4: compared with this+104,
+  copies words 0 and 4, uses r4+12), or find where the frontend invokes it
+  (the Press Start handler), and call that path before the campaign
+  starts. Then trace `[XContent]` while the user passes a checkpoint, and
+  find the frontend's Continue routine to load the save.
+- **Level checkpoints exist.** SP_04 has 20 `SaveEntityData` ("Last
+  Checkpoint", file `SAVE_4163368501`) and `AlternateSpawnEntityData`
+  ("New Player Position").
+- **Engine debug features found in the strings.** Client:
+  `DebugMenuOnLThumb`, `SpawnPoint`, `InvertFreeCamera`; camera types
+  `FreeCamera`, `ToggleCamera`; Server: `IsGodMode`, `IsJesusMode`,
+  `HasUnlimitedAmmo`, `RespawnOnDeathPosition`, `IsAiEnabled`;
+  `GameRender.DebugRendererEnable`. SP_04 defines `DebugMenuItemEntity`
+  section skips (Landing, Town, Race, Race 2, Race 3, Comm Base) whose
+  `OnActivated` events stop the helicopter cutscene, open combat areas,
+  clear the LZ, and so on. With `Client.DebugMenuOnLThumb true` and
+  `GameRender.DebugRendererEnable true`, pressing left thumb (`bt=64`) in
+  the helicopter showed nothing (runs `run-20261102-193851-d96a18d0.log`,
+  `run-20261102-194107-5008d5f6.log`); the retail build may have stripped
+  the menu UI. Untested: L3 on foot, `Client.SpawnPoint <name>`, and how
+  `FreeCamera` is entered. Firing a debug item's `OnActivated` from code
+  would be a real section skip.
+
 ### Latest session, part 3: manual survey mode (user-requested workflow)
 
 Scripted navigation is slow, so the user offered to move to a spot in game
