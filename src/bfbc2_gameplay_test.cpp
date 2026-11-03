@@ -15,6 +15,7 @@
 #include <bit>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -75,8 +76,23 @@ REXCVAR_DEFINE_INT32(gameplay_gpu_trace_after_intro_ms, 0, "BFBC2/Debug",
                      "Capture one GPU frame this many milliseconds after a confirmed intro skip")
     .range(0, 120000);
 REXCVAR_DEFINE_BOOL(auto_start_campaign_storage_user, true, "BFBC2/Debug",
-                    "Before --auto_start_campaign, make user 0 the storage user as the "
-                    "skipped Press Start screen would, so checkpoints can be saved");
+                    "Before --auto_start_campaign, create the storage manager and make "
+                    "user 0 the storage user as the skipped frontend would, so "
+                    "checkpoints can be saved");
+REXCVAR_DEFINE_BOOL(auto_start_campaign_user_login, false, "BFBC2/Debug",
+                    "Experimental: create the storage manager through the frontend's "
+                    "userLogin handler (memcard setup plus profile load) instead of the "
+                    "memcard setup alone; currently deadlocks after the save enumeration");
+REXCVAR_DEFINE_STRING(gameplay_call_trace, "", "BFBC2/Debug",
+                      "Comma-separated Game function addresses (hex) whose calls through "
+                      "the dispatcher (virtual or indirect calls) are logged; "
+                      "'ADDR=2/3' logs only calls whose r4 is 2 or 3");
+REXCVAR_DEFINE_BOOL(gameplay_memcard_trace, false, "BFBC2/Debug",
+                    "Log the frontend's UIMemCard setup call (storage manager creation); "
+                    "without --auto_start_campaign, also tap Start until it happens");
+REXCVAR_DEFINE_BOOL(gameplay_save_ui_trace, false, "BFBC2/Debug",
+                    "Log the frontend object's save components and flags whenever "
+                    "they change (hooks its per-frame update)");
 REXCVAR_DEFINE_STRING(gameplay_dump_game_image, "", "BFBC2/Debug",
                       "Write Game's loaded image (committed pages from 0x82000000) "
                       "to this file once the frontend exists");
@@ -361,9 +377,9 @@ bool RunStickScript(WaitOrStop& wait_or_stop) {
 }
 
 // Game's storage manager (vtable 0x82AF36F0), created by sub_83516D98 into
-// the holder at 0x83CF1730 + 8. Slot 4 (sub_8350E680) sets the active
-// storage user at 0x8364D67C; storage operations do nothing while it is -1.
-// The Press Start screen sets it; --auto_start_campaign skips that screen.
+// the holder at 0x83CF1730 + 8 from UIMemCard's setup. Slot 4 (sub_8350E680)
+// sets the active storage user at 0x8364D67C; storage operations do nothing
+// while it is -1. --auto_start_campaign skips the frontend that does both.
 constexpr uint32_t kStorageManagerPointerAddress = 0x83CF1738;
 constexpr uint32_t kStorageManagerVtable = 0x82AF36F0;
 constexpr uint32_t kStorageActiveUserAddress = 0x8364D67C;
@@ -392,6 +408,53 @@ void SetStorageUser(rex::Runtime* runtime, rex::runtime::FunctionDispatcher* dis
       kStorageActiveUserAddress);
   REXLOG_INFO("[Storage] active storage user {} -> {} (manager 0x{:08X})", int32_t(before),
               int32_t(after), manager);
+}
+
+// Creates the storage manager as the skipped frontend would. By default it
+// runs the frontend's memcard setup, sub_82F0D120(frontend): unless
+// Client.IsBeta it stores a new UIMemCard at frontend+0x41B2C (the component
+// the save UI and checkpoints use) and runs its slot 3 setup with the wide
+// title name and the SAVEDATA_CPOINT and SAVEDATA_PROFILE save types. That
+// alone leaves the UIMemCard idle (state -1) and checkpoints are not written.
+// --auto_start_campaign_user_login instead runs the whole userLogin handler
+// (sub_82F14878, a secondary-vtable slot whose this is frontend+0x4196C):
+// the setup, then Settings/GameSettings through the profile manager, the
+// SAVEDATA_PROFILE storage request (sub_82F11E70), the userLogin event and
+// the frontend's logged-in flag. It reaches storage but then deadlocks.
+constexpr uint32_t kFrontendMemCardSetupAddress = 0x82F0D120;
+constexpr uint32_t kFrontendUserLoginAddress = 0x82F14878;
+constexpr uint32_t kFrontendUserLoginThisOffset = 0x4196C;
+constexpr uint32_t kFrontendMemCardOffset = 0x41B2C;
+constexpr uint32_t kMessageManagerAddress = 0x836510A0;
+
+bool CreateStorageManager(rex::Runtime* runtime, rex::runtime::FunctionDispatcher* dispatcher,
+                          uint32_t frontend) {
+  auto* memory = runtime->memory();
+  auto load = [memory](uint32_t address) -> uint32_t {
+    return *memory->TranslateVirtual<rex::be<uint32_t>*>(address);
+  };
+  if (load(kStorageManagerPointerAddress)) {
+    REXLOG_INFO("[Storage] storage manager already exists");
+    return true;
+  }
+  auto* thread_state = rex::system::XThread::GetCurrentThread()->thread_state();
+  if (REXCVAR_GET(auto_start_campaign_user_login)) {
+    uint64_t arguments[] = {frontend + kFrontendUserLoginThisOffset};
+    dispatcher->Execute(thread_state, kFrontendUserLoginAddress, arguments,
+                        std::size(arguments));
+  } else {
+    uint64_t arguments[] = {frontend};
+    dispatcher->Execute(thread_state, kFrontendMemCardSetupAddress, arguments,
+                        std::size(arguments));
+  }
+  const uint32_t memcard = load(frontend + kFrontendMemCardOffset);
+  const uint32_t manager = load(kStorageManagerPointerAddress);
+  // Message manager (sub_82B7E338) listener list for category 2, which the
+  // setup registers UIMemCard+100 into: entry count at +72 + 2 * 28 + 20.
+  REXLOG_INFO("[Storage] category 2 listeners: {}", load(kMessageManagerAddress + 148));
+  REXLOG_INFO("[Storage] frontend 0x{:08X} UIMemCard 0x{:08X} -> manager 0x{:08X}", frontend,
+              memcard, manager);
+  return manager != 0;
 }
 
 // Writes the committed guest pages of Game's image range, with gaps zero
@@ -428,6 +491,186 @@ void DumpGameImage(rex::Runtime* runtime, const std::string& path) {
   if (file) {
     std::fclose(file);
   }
+}
+
+// UIMemCard (vtable 0x82A994D8, constructor sub_83338460, 208 bytes) slot 3
+// copies its argument {string begin, end, capacity; map at +12} into
+// this+104 and this+16, then creates the storage manager from the string
+// (this+120 holds the result). Traced to learn what the frontend passes.
+constexpr uint32_t kMemCardSetupAddress = 0x833385D0;
+constexpr uint16_t kXInputStart = 0x0010;
+PPCFunc* g_memcard_setup = nullptr;
+std::atomic<bool> g_memcard_setup_seen{false};
+std::atomic<bool> g_memcard_taps_allowed{false};
+
+std::string ReadGuestText(uint8_t* base, uint32_t begin, uint32_t end) {
+  std::string text;
+  if (!begin || end < begin || end - begin > 256) {
+    return text;
+  }
+  for (uint32_t address = begin; address < end; ++address) {
+    const char c = static_cast<char>(REX_LOAD_U8(address));
+    text += (c >= 32 && c < 127) ? c : '.';
+  }
+  return text;
+}
+
+void TraceMemCardSetup(PPCContext& ctx, uint8_t* base) {
+  const uint32_t self = ctx.r3.u32;
+  const uint32_t argument = ctx.r4.u32;
+  const uint32_t caller = static_cast<uint32_t>(ctx.lr);
+  const uint32_t begin = REX_LOAD_U32(argument);
+  const uint32_t end = REX_LOAD_U32(argument + 4);
+  const uint32_t map_root = REX_LOAD_U32(argument + 24);
+  const uint32_t map_count = REX_LOAD_U32(argument + 32);
+  REXLOG_INFO(
+      "[MemCard] setup this=0x{:08X} vtable=0x{:08X} caller=0x{:08X} arg=0x{:08X} "
+      "name='{}' ({} bytes) map root=0x{:08X} count={} fields +96=0x{:08X} "
+      "+100=0x{:08X} +116=0x{:08X}",
+      self, REX_LOAD_U32(self), caller, argument, ReadGuestText(base, begin, end), end - begin,
+      map_root, map_count, REX_LOAD_U32(self + 96), REX_LOAD_U32(self + 100),
+      REX_LOAD_U32(self + 116));
+  for (uint32_t offset = 0; offset < 48; offset += 16) {
+    REXLOG_INFO("[MemCard]   arg+{:02}: {:08X} {:08X} {:08X} {:08X}", offset,
+                REX_LOAD_U32(argument + offset), REX_LOAD_U32(argument + offset + 4),
+                REX_LOAD_U32(argument + offset + 8), REX_LOAD_U32(argument + offset + 12));
+  }
+  g_memcard_setup(ctx, base);
+  g_memcard_setup_seen.store(true);
+  REXLOG_INFO("[MemCard] setup returned: this+120=0x{:08X} manager 0x{:08X} active user {}",
+              REX_LOAD_U32(self + 120), REX_LOAD_U32(kStorageManagerPointerAddress),
+              int32_t(REX_LOAD_U32(kStorageActiveUserAddress)));
+}
+
+// --gameplay_save_ui_trace: sub_82F211B8 is the frontend object's per-frame
+// update (virtual) and calls sub_82EFAE40 with the same object. That raises
+// isSavingChanged from byte +0x42588 and from component +0x41B2C's slot 10,
+// and sends continueWOSaving when that component's state (+136) is 4 or 7.
+// +0x41B28 is a second component, +0x41B40 the profile-settings handler and
+// +0x82C44 numDialogs. Logged from the guest thread when any of them change.
+constexpr uint32_t kFrontendUpdateAddress = 0x82F211B8;
+PPCFunc* g_frontend_update = nullptr;
+
+void TraceFrontendUpdate(PPCContext& ctx, uint8_t* base) {
+  static uint32_t last[12] = {};
+  static uint64_t frames = 0;
+  const uint32_t self = ctx.r3.u32;
+  if (frames++ % 30 == 0) {
+    const uint32_t first = REX_LOAD_U32(self + 0x41B28);
+    const uint32_t second = REX_LOAD_U32(self + 0x41B2C);
+    auto vtable = [base](uint32_t object) { return object ? REX_LOAD_U32(object) : 0u; };
+    auto state = [base](uint32_t object) { return object ? REX_LOAD_U32(object + 136) : 0u; };
+    const uint32_t now[12] = {
+        self,
+        REX_LOAD_U32(self),
+        first,
+        vtable(first),
+        second,
+        vtable(second),
+        state(second),
+        REX_LOAD_U8(self + 0x42588),
+        REX_LOAD_U32(self + 0x82C44),
+        REX_LOAD_U32(self + 0x41B40),
+        REX_LOAD_U32(0x83CA2298),
+        REX_LOAD_U32(kStorageActiveUserAddress),
+    };
+    if (std::memcmp(now, last, sizeof(now)) != 0) {
+      std::memcpy(last, now, sizeof(now));
+      REXLOG_INFO(
+          "[SaveUi] frame {} frontend 0x{:08X} vtable 0x{:08X} +41B28 0x{:08X} (vt 0x{:08X}) "
+          "+41B2C 0x{:08X} (vt 0x{:08X} state {}) +42588 {} numDialogs {} +41B40 0x{:08X} "
+          "ui singleton 0x{:08X} storage user {}",
+          frames - 1, now[0], now[1], now[2], now[3], now[4], now[5], int32_t(now[6]), now[7],
+          int32_t(now[8]), now[9], now[10], int32_t(now[11]));
+    }
+  }
+  g_frontend_update(ctx, base);
+}
+
+// --gameplay_call_trace: one trampoline per traced address. Direct calls
+// between generated functions bypass the dispatcher and are not seen.
+constexpr size_t kMaxTracedCalls = 64;
+constexpr uint64_t kTracedCallLogLimit = 40;
+struct TracedCall {
+  uint32_t address = 0;
+  uint64_t r4_mask = 0;  // nonzero: log only calls whose r4 is a set bit
+  PPCFunc* original = nullptr;
+  std::atomic<uint64_t> calls{0};
+};
+std::array<TracedCall, kMaxTracedCalls> g_traced_calls;
+
+// Reads a guest word only if its page is committed (0 otherwise).
+uint32_t LoadCommittedGuestWord(uint32_t address) {
+  auto* memory = rex::Runtime::instance()->memory();
+  auto* heap = address >= 0x1000 ? memory->LookupHeap(address) : nullptr;
+  rex::memory::HeapAllocationInfo info{};
+  if (!heap || !heap->QueryRegionInfo(address & ~3u, &info) ||
+      !(info.state & rex::memory::kMemoryAllocationCommit)) {
+    return 0;
+  }
+  return *memory->TranslateVirtual<rex::be<uint32_t>*>(address & ~3u);
+}
+
+template <size_t I>
+void TraceCall(PPCContext& ctx, uint8_t* base) {
+  TracedCall& traced = g_traced_calls[I];
+  if (traced.r4_mask && (ctx.r4.u32 >= 64 || !(traced.r4_mask >> ctx.r4.u32 & 1))) {
+    traced.original(ctx, base);
+    return;
+  }
+  const uint64_t calls = ++traced.calls;
+  if (calls <= kTracedCallLogLimit || calls % 1000 == 0) {
+    REXLOG_INFO("[CallTrace] 0x{:08X} r3=0x{:08X} r4=0x{:08X} r5=0x{:08X} r6=0x{:08X} "
+                "[r5]=0x{:08X} caller=0x{:08X} calls={}",
+                traced.address, ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32,
+                LoadCommittedGuestWord(ctx.r5.u32), static_cast<uint32_t>(ctx.lr), calls);
+  }
+  traced.original(ctx, base);
+}
+
+template <size_t... I>
+constexpr std::array<PPCFunc*, sizeof...(I)> MakeCallTraceTrampolines(
+    std::index_sequence<I...>) {
+  return {&TraceCall<I>...};
+}
+constexpr auto kCallTraceTrampolines =
+    MakeCallTraceTrampolines(std::make_index_sequence<kMaxTracedCalls>());
+
+void InstallCallTrace(rex::runtime::FunctionDispatcher* dispatcher, const std::string& list) {
+  size_t count = 0;
+  size_t position = 0;
+  while (position < list.size()) {
+    const size_t comma = std::min(list.find(',', position), list.size());
+    const std::string item = list.substr(position, comma - position);
+    position = comma + 1;
+    if (item.empty()) {
+      continue;
+    }
+    if (count == kMaxTracedCalls) {
+      REXLOG_ERROR("[CallTrace] more than {} addresses; ignoring the rest", kMaxTracedCalls);
+      break;
+    }
+    // "ADDR" or "ADDR=2/3/43": the second form logs only calls whose r4 is
+    // one of the listed values (each below 64).
+    char* rest = nullptr;
+    const uint32_t address = static_cast<uint32_t>(std::strtoul(item.c_str(), &rest, 16));
+    TracedCall& traced = g_traced_calls[count];
+    traced.address = address;
+    traced.r4_mask = 0;
+    while (*rest == '=' || *rest == '/') {
+      const unsigned long value = std::strtoul(rest + 1, &rest, 10);
+      if (value < 64) {
+        traced.r4_mask |= uint64_t{1} << value;
+      }
+    }
+    traced.original = dispatcher->GetFunction(address);
+    if (!traced.original || !dispatcher->SetFunction(address, kCallTraceTrampolines[count])) {
+      REXLOG_ERROR("[CallTrace] cannot hook '{}'", item);
+      continue;
+    }
+    ++count;
+  }
+  REXLOG_INFO("[CallTrace] hooked {} function(s)", count);
 }
 
 void TraceCutsceneClock(PPCContext& ctx, uint8_t* base) {
@@ -2728,6 +2971,24 @@ void PendingGameFunction83053CC8(PPCContext& ctx, uint8_t* base) {
   CallPendingGameTarget(ctx, base, 0x834ECFE0);
 }
 
+// 0x8331CF30: storage-result name lookup, the storage manager's creator
+// callback. Codegen split its 34 jump-table targets into separate functions
+// and never emitted the dispatcher, so the first storage job faulted. Each
+// target (and the out-of-range default 0x8331D174) is
+// "lis r11,hi; addi r3,r11,lo; blr", decoded here from the image.
+void PendingGameFunction8331CF30(PPCContext& ctx, uint8_t* base) {
+  const uint32_t index = ctx.r3.u32 - 1;
+  const uint32_t target = index <= 33 ? REX_LOAD_U32(0x8331CF54 + index * 4) : 0x8331D174;
+  const uint32_t lis = REX_LOAD_U32(target);
+  const uint32_t addi = REX_LOAD_U32(target + 4);
+  if ((lis & 0xFFFF0000) != 0x3D600000 || (addi & 0xFFFF0000) != 0x386B0000) {
+    REX_FATAL("0x8331CF30 case 0x{:08X} is not lis/addi ({:08X} {:08X})", target, lis, addi);
+    return;
+  }
+  ctx.r11.s64 = static_cast<int32_t>((lis & 0xFFFF) << 16);
+  ctx.r3.s64 = ctx.r11.s64 + static_cast<int16_t>(addi & 0xFFFF);
+}
+
 // 0x83053CE0: argument-shifting thunk, tail-branches to 0x834ED090.
 void PendingGameFunction83053CE0(PPCContext& ctx, uint8_t* base) {
   ctx.r11.u64 = ctx.r3.u64;
@@ -2958,7 +3219,7 @@ constexpr PendingGameFunction kPendingGameFunctions[] = {
     {0x82EAFC18, &PendingGameFunction82EAFC18}, {0x82EB0558, &PendingGameFunction82EB0558},
     {0x82EB0AC8, &PendingGameFunction82EB0AC8}, {0x82EB2928, &PendingGameFunction82EB2928},
     {0x82EB2940, &PendingGameFunction82EB2940}, {0x83053CC8, &PendingGameFunction83053CC8},
-    {0x83053CE0, &PendingGameFunction83053CE0},
+    {0x83053CE0, &PendingGameFunction83053CE0}, {0x8331CF30, &PendingGameFunction8331CF30},
 };
 
 }  // namespace
@@ -2981,6 +3242,145 @@ void GameplayTest::Start(rex::Runtime* runtime, rex::system::XThread* thread) {
         RunGuestPhysicalMemorySampler(runtime, stop_requested_, monitor_condition_, monitor_mutex_);
       });
     }
+  }
+  if ((REXCVAR_GET(gameplay_memcard_trace) || !REXCVAR_GET(gameplay_call_trace).empty() ||
+       REXCVAR_GET(gameplay_save_ui_trace)) &&
+      runtime && !memcard_thread_.joinable()) {
+    memcard_thread_ = std::thread([this, runtime]() {
+      auto wait_or_stop = [this](std::chrono::milliseconds duration) {
+        std::unique_lock lock(monitor_mutex_);
+        return monitor_condition_.wait_for(lock, duration,
+                                           [this]() { return stop_requested_.load(); });
+      };
+      auto* dispatcher = runtime->function_dispatcher();
+      while (!(g_memcard_setup = dispatcher->GetFunction(kMemCardSetupAddress))) {
+        if (wait_or_stop(std::chrono::milliseconds(50))) {
+          return;
+        }
+      }
+      if (!REXCVAR_GET(gameplay_call_trace).empty()) {
+        InstallCallTrace(dispatcher, REXCVAR_GET(gameplay_call_trace));
+      }
+      if (REXCVAR_GET(gameplay_save_ui_trace)) {
+        g_frontend_update = dispatcher->GetFunction(kFrontendUpdateAddress);
+        if (!g_frontend_update ||
+            !dispatcher->SetFunction(kFrontendUpdateAddress, &TraceFrontendUpdate)) {
+          REXLOG_ERROR("[SaveUi] could not hook 0x{:08X}", kFrontendUpdateAddress);
+        } else {
+          REXLOG_INFO("[SaveUi] hooked frontend update 0x{:08X}", kFrontendUpdateAddress);
+        }
+      }
+      if (!REXCVAR_GET(gameplay_memcard_trace)) {
+        return;
+      }
+      if (!dispatcher->SetFunction(kMemCardSetupAddress, &TraceMemCardSetup)) {
+        REXLOG_ERROR("[MemCard] could not hook 0x{:08X}", kMemCardSetupAddress);
+        return;
+      }
+      REXLOG_INFO("[MemCard] hooked UIMemCard setup 0x{:08X}", kMemCardSetupAddress);
+      if (REXCVAR_GET(auto_start_campaign)) {
+        if (!REXCVAR_GET(gameplay_save_ui_trace)) {
+          return;
+        }
+        // Watch manager+0xB0, read as a critical section (header, lock count,
+        // recursion, owner, wrapper count at +32): with
+        // --auto_start_campaign_user_login the main thread and the storage
+        // worker deadlock in a lock after the save enumeration. Whether this is
+        // that lock is unconfirmed; the writes seen here match the device
+        // object's fields (device id, status, abort byte).
+        auto* memory = runtime->memory();
+        auto load = [memory](uint32_t address) -> uint32_t {
+          return *memory->TranslateVirtual<rex::be<uint32_t>*>(address);
+        };
+        uint32_t last[7] = {};
+        bool snapped = false;
+        while (!wait_or_stop(std::chrono::seconds(1))) {
+          // Spin until the lock holds an impossible owner or lock count, then
+          // snapshot every guest thread's stack to catch the writer.
+          const uint32_t watched = load(kStorageManagerPointerAddress);
+          if (watched && !snapped) {
+            const uint32_t cs = watched + 144 + 32;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+            while (!stop_requested_.load() && std::chrono::steady_clock::now() < deadline) {
+              const uint32_t owner = load(cs + 24);
+              if ((owner != 0 && owner < 0x10000) || int32_t(load(cs + 16)) > 0x10000) {
+                StackSample samples[64];
+                size_t count = 0;
+                for (auto& thread : runtime->kernel_state()
+                                        ->object_table()
+                                        ->GetObjectsByType<rex::system::XThread>()) {
+                  if (count < std::size(samples) &&
+                      SampleThread(runtime, thread.get(), &samples[count])) {
+                    ++count;
+                  }
+                }
+                REXLOG_INFO("[SaveUi] manager+0xB0 (0x{:08X}) changed: lock_count {} owner 0x{:08X} "
+                            "wrapper count {}",
+                            cs, int32_t(load(cs + 16)), load(cs + 24), int32_t(load(cs + 32)));
+                for (size_t i = 0; i < count; ++i) {
+                  const auto& f = samples[i].frames;
+                  if (f[0]) {
+                    REXLOG_INFO("[SaveUi]   thread {} lr={:08X} {:08X} {:08X} {:08X} {:08X} "
+                                "{:08X} {:08X}",
+                                samples[i].thread_id, f[0], f[1], f[2], f[3], f[4], f[5], f[6]);
+                  }
+                }
+                snapped = true;
+                break;
+              }
+              std::this_thread::yield();
+            }
+          }
+          const uint32_t manager = load(kStorageManagerPointerAddress);
+          if (!manager) {
+            continue;
+          }
+          const uint32_t cs = manager + 144 + 32;
+          const uint32_t now[7] = {cs,
+                                   load(cs) >> 24,
+                                   load(cs + 4),
+                                   load(cs + 16),
+                                   load(cs + 20),
+                                   load(cs + 24),
+                                   load(cs + 32)};
+          if (std::memcmp(now, last, sizeof(now)) != 0) {
+            std::memcpy(last, now, sizeof(now));
+            REXLOG_INFO(
+                "[SaveUi] manager+0xB0 (0x{:08X}): type {} signal {} lock_count {} recursion {} "
+                "owner 0x{:08X} wrapper count {}",
+                now[0], now[1], int32_t(now[2]), int32_t(now[3]), int32_t(now[4]), now[5],
+                int32_t(now[6]));
+          }
+        }
+        return;
+      }
+      // Tap Start through the intro movies and the title screen.
+      for (int tap = 0; tap < 90 && !g_memcard_setup_seen.load(); ++tap) {
+        if (wait_or_stop(std::chrono::seconds(2))) {
+          return;
+        }
+        // The guest polls many times per frame: hold for a time, then cancel.
+        rex::kernel::xam::SyntheticInputStep hold[16]{};
+        for (auto& entry : hold) {
+          entry.buttons = kXInputStart;
+          entry.poll_count = UINT32_MAX;
+        }
+        g_memcard_taps_allowed.store(true);
+        const auto token = rex::kernel::xam::TryQueueOwnedSyntheticInputSequence(
+            hold, std::size(hold), 0, &IsStickScriptAllowed, &g_memcard_taps_allowed);
+        const bool stopped = wait_or_stop(std::chrono::milliseconds(250));
+        if (token) {
+          rex::kernel::xam::CancelOwnedSyntheticInputSequence(token);
+        }
+        g_memcard_taps_allowed.store(false);
+        if (stopped) {
+          return;
+        }
+        REXLOG_INFO("[MemCard] tapped Start ({})", token ? "queued" : "input busy");
+      }
+      REXLOG_INFO("[MemCard] stopped tapping Start (setup {})",
+                  g_memcard_setup_seen.load() ? "seen" : "not seen after 180 s");
+    });
   }
   if (!REXCVAR_GET(auto_start_campaign)) {
     if (REXCVAR_GET(auto_skip_mission_intro)) {
@@ -3127,6 +3527,13 @@ void GameplayTest::Start(rex::Runtime* runtime, rex::system::XThread* thread) {
         REXLOG_INFO("[Level] global 0x83652F1C -> 0x{:08X} '{}'", global_ptr, text);
       }
 
+      if (REXCVAR_GET(auto_start_campaign_storage_user) &&
+          CreateStorageManager(runtime, dispatcher,
+                               *runtime->memory()->TranslateVirtual<rex::be<uint32_t>*>(
+                                   kGameUiSingletonAddress))) {
+        SetStorageUser(runtime, dispatcher, 0);
+      }
+
       uint64_t arguments[] = {0, 1, 0};
       auto* current_thread = rex::system::XThread::GetCurrentThread();
       dispatcher->Execute(current_thread->thread_state(), kStartLoadingSingleplayerAddress,
@@ -3138,28 +3545,6 @@ void GameplayTest::Start(rex::Runtime* runtime, rex::system::XThread* thread) {
     REXLOG_INFO(
         "--auto_start_campaign scheduled the stock single-player startup "
         "path");
-    if (REXCVAR_GET(auto_start_campaign_storage_user)) {
-      // The storage manager is created lazily, so wait for it, then set the
-      // user on the guest main thread.
-      storage_thread_ = std::thread([this, runtime, dispatcher, thread]() {
-        const auto* pointer = runtime->memory()->TranslateVirtual<rex::be<uint32_t>*>(
-            kStorageManagerPointerAddress);
-        for (int attempt = 0; attempt < 360; ++attempt) {
-          if (static_cast<uint32_t>(*pointer) != 0) {
-            REXLOG_INFO("[Storage] storage manager appeared after {} ms", attempt * 500);
-            thread->EnqueueGuestThreadCallback(
-                [runtime, dispatcher]() { SetStorageUser(runtime, dispatcher, 0); });
-            return;
-          }
-          std::unique_lock lock(monitor_mutex_);
-          if (monitor_condition_.wait_for(lock, std::chrono::milliseconds(500),
-                                          [this]() { return stop_requested_.load(); })) {
-            return;
-          }
-        }
-        REXLOG_WARN("[Storage] no storage manager after 180 s; saves stay disabled");
-      });
-    }
     if (REXCVAR_GET(auto_skip_mission_intro)) {
       while (!UpdateIntroSkip(stop_requested_.load())) {
         if (wait_or_stop(std::chrono::milliseconds(100))) {
@@ -3221,8 +3606,8 @@ void GameplayTest::Shutdown() {
   if (sampler_thread_.joinable()) {
     sampler_thread_.join();
   }
-  if (storage_thread_.joinable()) {
-    storage_thread_.join();
+  if (memcard_thread_.joinable()) {
+    memcard_thread_.join();
   }
   if (memory_sampler_thread_.joinable()) {
     memory_sampler_thread_.join();

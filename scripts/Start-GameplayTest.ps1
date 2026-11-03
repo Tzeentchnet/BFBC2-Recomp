@@ -22,6 +22,8 @@ param(
 
     [switch]$TraceUserProfile,
 
+    [switch]$TraceSaveUi,
+
     [switch]$TraceFriendlyOrders,
 
     [switch]$TraceFriendlyPositions,
@@ -351,6 +353,10 @@ try {
     if ($TraceUserProfile) {
         $arguments += "--xam_user_profile_trace=true"
     }
+    if ($TraceSaveUi) {
+        $arguments += "--gameplay_save_ui_trace=true"
+        $arguments += "--gameplay_memcard_trace=true"
+    }
     if ($TraceFriendlyOrders) {
         $arguments += "--friendly_order_trace=true"
     } elseif ($TraceFriendlyPositions) {
@@ -441,6 +447,9 @@ try {
     Write-Host "  Scalar FP:  $(if ($FlushScalarDenormals) { 'flush denormals' } else { 'preserve denormals' })"
     if ($TraceUserProfile) {
         Write-Host "  Trace:      Xam user/profile calls"
+    }
+    if ($TraceSaveUi) {
+        Write-Host "  Trace:      frontend save UI and memory-card setup"
     }
     if ($TraceFriendlyOrders) {
         Write-Host "  Trace:      friendly squad order selection and movement"

@@ -16,7 +16,14 @@ param(
 
     # Keep the drawing of every native placement, not only those the game
     # draws in its main pass this frame.
-    [switch]$NoCoverageFilter
+    [switch]$NoCoverageFilter,
+
+    # Log Xam profile and XContent (save) calls, e.g. while passing a
+    # checkpoint.
+    [switch]$TraceSaves,
+
+    # Game settings lines, e.g. "Client.DebugMenuOnLThumb true".
+    [string[]]$ExtraSettings = @()
 )
 
 # A manual survey: you play to a spot, then press F8 to capture it. The run
@@ -43,6 +50,12 @@ $arguments = @{
 }
 if (-not $NoCoverageFilter) {
     $arguments.NativeRenderCoverageFilter = $true
+}
+if ($TraceSaves) {
+    $arguments.TraceUserProfile = $true
+}
+if ($ExtraSettings.Count -gt 0) {
+    $arguments.ExtraSettings = $ExtraSettings
 }
 if ($Target) {
     $arguments.SurveyTarget = $Target
