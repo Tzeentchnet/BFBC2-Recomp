@@ -121,7 +121,8 @@ LauncherSettings DefaultLauncherSettings(
 std::wstring BuildGameLaunchCommandLine(
     const std::filesystem::path& game_executable) {
   return L"\"" + game_executable.wstring() +
-         L"\" --normal_frontend_settings=true --readback_resolve=fast";
+         L"\" --normal_frontend_settings=true --readback_resolve=fast"
+         L" --log_file=bfbc2_recomp.log --log_flush_interval=1";
 }
 
 bool LoadLauncherSettings(const std::filesystem::path& config_path,

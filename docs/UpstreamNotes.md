@@ -214,10 +214,25 @@ Do that before filing anything.
 | Patch | Upstream action | Target |
 | --- | --- | --- |
 | Native-render observers | Issue now; PR after the API settles | Skate SDK fork |
+| Primary ring-buffer module handoff | PR | Fork, then official SDK if applicable |
 | VFS longest-prefix symbolic links | PR | Fork, then official SDK if applicable |
 | VFS status codes | PR, adapted | Fork, then official SDK if applicable |
 | VFS full-path alias precedence | Issue first | Fork |
 | `.hpd` read-position logging | Keep local | — |
+
+### Primary ring-buffer module handoff
+
+[rexglue-primary-ringbuffer-handoff.patch](../patches/rexglue-primary-ringbuffer-handoff.patch)
+serializes ring configuration through the GPU worker and resets both command
+ring pointers when a title initializes a replacement ring. BFBC2 initializes
+one ring in `Splash.xex` and another shortly after `Game.xex` is registered.
+Keeping Splash's nonzero write pointer while switching the backing address
+allowed the worker to parse unpublished Game-ring memory and intermittently
+hit the generic primary-ringbuffer assertion.
+
+The patch also makes command-processor callback queuing thread-safe and logs
+the packet header and ring offsets if a complete packet still fails. These are
+generic command-processor lifecycle fixes rather than BFBC2-specific behavior.
 
 ### Native-render frame and draw observers
 

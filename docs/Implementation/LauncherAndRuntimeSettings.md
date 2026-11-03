@@ -29,8 +29,10 @@ file is replaced atomically to avoid leaving a partially written
 configuration.
 
 For a normal launch, the launcher also passes
-`--normal_frontend_settings=true` and `--readback_resolve=fast`. The game
-reads a private, in-memory copy of `XenonGameSettings.cfg` with
+`--normal_frontend_settings=true`, `--readback_resolve=fast`, and a
+one-second-flush `bfbc2_recomp.log` beside the executable. The persistent log
+preserves the final runtime diagnostics if startup fails. The game reads a
+private, in-memory copy of `XenonGameSettings.cfg` with
 `Client.LoadMenu` enabled and the `Client.Level` and `Server.Level` test
 overrides removed. All other settings are preserved, and the original file is
 not modified. Fast resolve readback is required for SP_01's scene composition;

@@ -57,7 +57,8 @@ int main() {
   const auto game_executable = temporary.path() / "game files" / "bfbc2_recomp.exe";
   CHECK(bfbc2::BuildGameLaunchCommandLine(game_executable) ==
         L"\"" + game_executable.wstring() +
-            L"\" --normal_frontend_settings=true --readback_resolve=fast");
+            L"\" --normal_frontend_settings=true --readback_resolve=fast"
+            L" --log_file=bfbc2_recomp.log --log_flush_interval=1");
   {
     std::ofstream config(config_path);
     config << "unrelated_setting = \"preserve-me\"\n";

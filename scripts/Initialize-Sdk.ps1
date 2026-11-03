@@ -25,6 +25,7 @@ $SdkUserProfileTracePatch = Join-Path $RepoRoot "patches\rexglue-user-profile-tr
 $SdkOwnedSyntheticInputPatch = Join-Path $RepoRoot "patches\rexglue-owned-synthetic-input.patch"
 $SdkScalarFpuPatch = Join-Path $RepoRoot "patches\rexglue-precise-scalar-fpu.patch"
 $SdkGraphicsPatch = Join-Path $RepoRoot "patches\rexglue-graphics-memory-and-readback.patch"
+$SdkPrimaryRingBufferPatch = Join-Path $RepoRoot "patches\rexglue-primary-ringbuffer-handoff.patch"
 $SdkTextureOverridePatch = Join-Path $RepoRoot "patches\rexglue-texture-overrides.patch"
 $SdkHandleTablePatch = Join-Path $RepoRoot "patches\rexglue-handle-table-and-io-diagnostics.patch"
 $SdkVfsStatusCodesPatch = Join-Path $RepoRoot "patches\rexglue-vfs-status-codes.patch"
@@ -144,6 +145,11 @@ Apply-GitPatch `
     -Repository $SdkPath `
     -PatchPath $SdkGraphicsPatch `
     -Description "ReXGlue graphics memory and readback synchronization"
+
+Apply-GitPatch `
+    -Repository $SdkPath `
+    -PatchPath $SdkPrimaryRingBufferPatch `
+    -Description "ReXGlue primary ring-buffer module handoff"
 
 Apply-GitPatch `
     -Repository $SdkPath `
