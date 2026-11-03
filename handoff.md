@@ -59,6 +59,17 @@ run, for example:
   deferred texture. The first ImGui panel in a debug build aborted with
   `deque iterators incompatible` (run `run-20261102-183432-51f71755.log`).
   The full patch sequence was re-verified against the working SDK.
+- **First user survey** (`out/runs/survey-20261102-184522-1272d8b3`, two
+  captures on foot near (-73, 526, 648)): both frames contain BuildingBlocks
+  8-16 m ahead, but those use the `buildingblocks_concrete` shader set (one
+  of the 8 concrete placements), so they draw the fallback checker. The
+  large checker shapes are rocks and cliffs whose `SP04_CliffFace` texture
+  format is unsupported. `bfbc2_static_scene_test ... <csv> sp_04` now also
+  writes `<csv>.materials` (per-placement subset status, same row order) to
+  find decoded placements. 187 SP_04 placements are decoded; the densest
+  groups are near (-153, 504, 473), (-150, 500, 455), (-181, 510, 478), and
+  (-210, 520, 505), about 200 m south-west of the user's spot. Next survey
+  target: `-165,507,480`.
 - Verified end to end by an automated SP_04 session
   (`run-20261102-184028-a2cdf43c.log`): F7 cycled all three views, F8 wrote
   the dump (2001 draws) and three distinct screenshots, the window closed

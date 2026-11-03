@@ -158,6 +158,29 @@ int main(int argc, char **argv) {
       std::fprintf(csv, "\n");
     }
     std::fclose(csv);
+    // Same row order: each subset's material status, for checking which
+    // placements draw decoded or fallback materials.
+    const std::string materials_path = std::string(argv[2]) + ".materials";
+    std::FILE *materials = std::fopen(materials_path.c_str(), "w");
+    if (!materials) {
+      std::fprintf(stderr, "cannot write %s\n", materials_path.c_str());
+      return 1;
+    }
+    for (const bfbc2::StaticSceneInstance &instance : instances) {
+      std::fprintf(materials, "%s", instance.mesh.resource_path.c_str());
+      if (instance.subset_materials) {
+        for (const bfbc2::StaticSubsetMaterial &material :
+             *instance.subset_materials) {
+          std::fprintf(materials, ",%s=%s", material.subset_name.c_str(),
+                       material.decoded_layers()
+                           ? bfbc2::StaticMaterialModelName(material.model)
+                           : bfbc2::StaticMaterialFallbackReasonName(
+                                 material.fallback_reason));
+        }
+      }
+      std::fprintf(materials, "\n");
+    }
+    std::fclose(materials);
   }
   std::unordered_set<std::string> reported_subsets;
   for (const bfbc2::StaticSceneInstance &instance : instances) {
