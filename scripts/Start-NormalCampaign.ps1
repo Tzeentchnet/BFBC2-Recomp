@@ -274,13 +274,16 @@ try {
         "--normal_campaign_flow=$($Flow.ToLowerInvariant())"
         "--normal_campaign_skip_skippable_videos=$((!$KeepSkippableVideos).ToString().ToLowerInvariant())"
         "--normal_campaign_drive_to_checkpoint=$($DriveToFirstCheckpoint.IsPresent.ToString().ToLowerInvariant())"
+        "--readback_resolve=fast"
         "--no-fullscreen"
         "--no-ppc_scalar_flush_denormals"
     )
     if ($DisableMnkMode) {
         $arguments += "--no-mnk_mode"
+        $arguments += "--no-mnk_capture_mouse"
     } else {
         $arguments += "--mnk_mode=true"
+        $arguments += "--mnk_capture_mouse=true"
     }
     if ($TraceUserProfile) {
         $arguments += "--xam_user_profile_trace=true"

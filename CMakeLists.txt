@@ -28,12 +28,15 @@ target_include_directories(bfbc2_formats PUBLIC src)
 set(BFBC2_RECOMP_SOURCES
     src/bfbc2_draw_coverage.cpp
     src/bfbc2_frame_capture.cpp
+    src/bfbc2_frontend_settings.cpp
     src/bfbc2_gameplay_test.cpp
+    src/bfbc2_live_settings.cpp
     src/bfbc2_native_content.cpp
     src/bfbc2_native_renderer.cpp
     src/bfbc2_package_manifest.cpp
     src/bfbc2_pass_census.cpp
     src/bfbc2_scene_snapshot.cpp
+    src/bfbc2_settings_dialog.cpp
     src/bfbc2_static_scene.cpp
     src/bfbc2_survey.cpp
     src/bfbc2_xenos_camera.cpp
@@ -48,6 +51,21 @@ endif()
 
 rexglue_setup_target(bfbc2_recomp)
 target_link_libraries(bfbc2_recomp PRIVATE bfbc2_formats)
+
+if(WIN32)
+    add_executable(bfbc2_launcher WIN32
+        src/bfbc2_launcher.cpp
+        src/bfbc2_launcher_config.cpp
+    )
+    target_include_directories(bfbc2_launcher PRIVATE src)
+    target_link_libraries(bfbc2_launcher PRIVATE
+        tomlplusplus
+        comctl32
+        ole32
+        shell32
+    )
+    target_compile_definitions(bfbc2_launcher PRIVATE UNICODE _UNICODE)
+endif()
 
 if(WIN32 AND TARGET xxHash::xxhash)
     target_link_libraries(bfbc2_recomp PRIVATE xxHash::xxhash)
@@ -74,6 +92,13 @@ add_executable(bfbc2_normal_menu_gate_test EXCLUDE_FROM_ALL
     tests/bfbc2_normal_menu_gate_test.cpp
 )
 target_include_directories(bfbc2_normal_menu_gate_test PRIVATE src)
+
+add_executable(bfbc2_frontend_settings_test EXCLUDE_FROM_ALL
+    tests/bfbc2_frontend_settings_test.cpp
+    src/bfbc2_frontend_settings.cpp
+)
+target_include_directories(bfbc2_frontend_settings_test PRIVATE src)
+target_link_libraries(bfbc2_frontend_settings_test PRIVATE rex::runtime)
 
 add_executable(bfbc2_native_renderer_test EXCLUDE_FROM_ALL tests/bfbc2_native_renderer_test.cpp)
 target_include_directories(bfbc2_native_renderer_test PRIVATE src)
@@ -139,6 +164,23 @@ target_include_directories(bfbc2_guest_memory_test PRIVATE src)
 add_executable(bfbc2_synthetic_input_test EXCLUDE_FROM_ALL tests/bfbc2_synthetic_input_test.cpp)
 target_link_libraries(bfbc2_synthetic_input_test PRIVATE rex::runtime)
 target_include_directories(bfbc2_synthetic_input_test PRIVATE src)
+
+add_executable(bfbc2_mnk_input_test EXCLUDE_FROM_ALL tests/bfbc2_mnk_input_test.cpp)
+target_link_libraries(bfbc2_mnk_input_test PRIVATE rex::runtime)
+
+add_executable(bfbc2_launcher_config_test EXCLUDE_FROM_ALL
+    tests/bfbc2_launcher_config_test.cpp
+    src/bfbc2_launcher_config.cpp
+)
+target_include_directories(bfbc2_launcher_config_test PRIVATE src)
+target_link_libraries(bfbc2_launcher_config_test PRIVATE tomlplusplus)
+
+add_executable(bfbc2_live_settings_test EXCLUDE_FROM_ALL
+    tests/bfbc2_live_settings_test.cpp
+    src/bfbc2_live_settings.cpp
+)
+target_include_directories(bfbc2_live_settings_test PRIVATE src)
+target_link_libraries(bfbc2_live_settings_test PRIVATE rex::runtime)
 
 add_executable(bfbc2_storage_result_lookup_test EXCLUDE_FROM_ALL
     tests/bfbc2_storage_result_lookup_test.cpp

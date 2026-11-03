@@ -141,6 +141,7 @@ Describe "Start-NormalCampaign" {
         ($args -contains "--normal_campaign_flow=new_game") | Should Be $true
         ($args -contains "--normal_campaign_skip_skippable_videos=true") | Should Be $true
         ($args -contains "--normal_campaign_drive_to_checkpoint=false") | Should Be $true
+        ($args -contains "--readback_resolve=fast") | Should Be $true
         ($args -match "^--normal_campaign_status_path=").Count | Should Be 1
         ($args -contains "--selected_user_profile=player") | Should Be $true
         ($args -contains "--user_profile_name=`"Player`"") | Should Be $true

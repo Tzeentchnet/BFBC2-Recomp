@@ -242,7 +242,7 @@ For example, to try 16x anisotropic filtering during the normal startup flow:
 
 ```powershell
 .\out\build\win-amd64-debug\bfbc2_recomp.exe `
-  --game_data_root="$PWD\game" --mnk_mode --anisotropic_override=5
+  --game_data_root="$PWD\game" --mnk_mode --mnk_capture_mouse --anisotropic_override=5
 ```
 
 To try FXAA instead, replace the last flag with `--swap_post_effect=fxaa`.
@@ -256,7 +256,7 @@ it is not equivalent to `-ResolutionScale 3`. For example:
 
 ```powershell
 .\out\build\win-amd64-debug\bfbc2_recomp.exe `
-  --game_data_root="$PWD\game" --mnk_mode --no-fullscreen --resolution=4k `
+  --game_data_root="$PWD\game" --mnk_mode --mnk_capture_mouse --no-fullscreen --resolution=4k `
   --resolution_scale=1 --draw_resolution_scale_x=1 --draw_resolution_scale_y=1
 ```
 

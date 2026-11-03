@@ -40,16 +40,70 @@ around it.
 
 ## Running
 
-Launch the normal Default -> Splash -> Game flow:
+Start the player-facing launcher:
+
+```powershell
+.\Start-Launcher.bat
+```
+
+The batch file starts
+`.\out\build\win-amd64-debug\bfbc2_launcher.exe`. Choose the extracted game
+folder containing `Default.xex`, configure the startup options, and select
+**Launch Game**. Settings are saved in `bfbc2_recomp.toml` beside the
+executable. Renderer, resolution, fullscreen, display, input-backend, and
+audio-buffer changes are applied on the next launch.
+
+The launcher uses a menu-enabled, in-memory copy of `XenonGameSettings.cfg`.
+It removes any test-level overrides from that copy without changing the
+original file. It also enables fast resolve readback, which is required for
+SP_01's rendered scene rather than only its text and HUD overlays.
+
+Press **Escape** while the game is running to open the in-game settings menu.
+It exposes only settings verified safe to change live, applies them
+immediately, and saves them automatically. Gameplay input is suppressed while
+the menu owns keyboard or mouse input, but the game simulation does not pause.
+See [Launcher and in-game settings](docs/Implementation/LauncherAndRuntimeSettings.md)
+for the complete startup/runtime split.
+
+Focus the game window and press Enter at the title screen. Mouse capture uses
+native relative motion on Win32 and SDL and releases automatically when the
+window loses focus or a host overlay takes input. Mouse-and-keyboard mode and
+capture are enabled by default in the launcher and by both campaign test
+scripts.
+
+Default mouse-and-keyboard controls:
+
+| Input | Xbox control | Typical BFBC2 action |
+| --- | --- | --- |
+| W / A / S / D | Left stick | Move |
+| Mouse | Right stick | Look |
+| Left mouse | Right trigger | Fire |
+| Right mouse | Left trigger | Aim |
+| Space | A | Jump / select |
+| C | B | Crouch / back |
+| E | X | Interact / reload |
+| F | Y | Switch weapon |
+| Q / R | Left / right shoulder | Class-specific shoulder actions |
+| Shift | Left-stick click | Sprint |
+| Middle mouse | Right-stick click | Melee |
+| Arrow keys | D-pad | D-pad actions |
+| Tab / Enter | Back / Start | Scoreboard / pause |
+
+Use `--mnk_sensitivity=<value>` to tune look speed. Bindings are cvars such as
+`--keybind_b=E,C` and accept comma-separated alternatives. Mouse button names
+are `LMB`, `RMB`, `MMB`, `Mouse4`, and `Mouse5`.
+
+For direct launches, automation, or troubleshooting, the equivalent normal
+flow is:
 
 ```powershell
 .\out\build\win-amd64-debug\bfbc2_recomp.exe `
   --game_data_root="$PWD\game" `
-  --mnk_mode
+  --normal_frontend_settings `
+  --readback_resolve=fast `
+  --mnk_mode `
+  --mnk_capture_mouse
 ```
-
-Focus the game window and press Enter at the title screen. Keyboard controller
-mapping is disabled unless `--mnk_mode` is present.
 
 For the repeatable mission-2 campaign test, use:
 
@@ -74,6 +128,7 @@ This mode is for renderer bring-up, not normal play or performance claims.
 - [Setup and SDK initialization](docs/Implementation/SdkSetup.md)
 - [Gameplay and regression testing](docs/Implementation/Testing.md)
 - [Graphics settings and resolution scaling](docs/Implementation/GraphicsSettings.md)
+- [Launcher and in-game settings](docs/Implementation/LauncherAndRuntimeSettings.md)
 - [Local PC texture overrides](docs/Implementation/TextureOverrides.md)
 - [Known issues](docs/Implementation/KnownIssues.md)
 - [Architecture](docs/Architecture.md) | [Rendering](docs/Rendering.md) |

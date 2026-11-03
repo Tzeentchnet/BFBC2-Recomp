@@ -33,6 +33,8 @@ $SdkVfsFullPathSymbolicLinkPatch = Join-Path $RepoRoot "patches\rexglue-vfs-full
 $SdkNativeRenderObserversPatch = Join-Path $RepoRoot "patches\rexglue-native-render-observers.patch"
 $SdkSyntheticStickInputPatch = Join-Path $RepoRoot "patches\rexglue-synthetic-stick-input.patch"
 $SdkImmediateDrawerPatch = Join-Path $RepoRoot "patches\rexglue-immediate-drawer-texture-release.patch"
+$SdkRelativeMousePatch = Join-Path $RepoRoot "patches\rexglue-relative-mouse-input.patch"
+$SdkRuntimeSettingsPatch = Join-Path $RepoRoot "patches\rexglue-runtime-settings-lifecycle.patch"
 $SdkXContentTracePatch = Join-Path $RepoRoot "patches\rexglue-xcontent-trace.patch"
 
 function Invoke-Git {
@@ -182,6 +184,16 @@ Apply-GitPatch `
     -Repository $SdkPath `
     -PatchPath $SdkImmediateDrawerPatch `
     -Description "ReXGlue immediate drawer texture release"
+
+Apply-GitPatch `
+    -Repository $SdkPath `
+    -PatchPath $SdkRelativeMousePatch `
+    -Description "ReXGlue relative mouse input"
+
+Apply-GitPatch `
+    -Repository $SdkPath `
+    -PatchPath $SdkRuntimeSettingsPatch `
+    -Description "ReXGlue runtime settings lifecycle and persistence"
 
 Apply-GitPatch `
     -Repository $SdkPath `

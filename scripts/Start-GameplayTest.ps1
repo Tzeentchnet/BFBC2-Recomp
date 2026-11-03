@@ -341,8 +341,10 @@ try {
     }
     if ($DisableMnkMode) {
         $arguments += "--no-mnk_mode"
+        $arguments += "--no-mnk_capture_mouse"
     } else {
         $arguments += "--mnk_mode=true"
+        $arguments += "--mnk_capture_mouse=true"
     }
     if ($FlushScalarDenormals) {
         $arguments += "--ppc_scalar_flush_denormals=true"

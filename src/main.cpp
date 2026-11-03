@@ -23,11 +23,14 @@
 #endif
 
 #include <rex/cvar.h>
+#include <rex/filesystem.h>
 #include <rex/filesystem/devices/host_path_device.h>
 #include <rex/filesystem/vfs.h>
+#include <rex/ui/keybinds.h>
 
 #include "generated/default/bfbc2_recomp_init.h"
 
+#include "bfbc2_frontend_settings.h"
 #include "bfbc2_package_manifest.h"
 #include "bfbc2_recomp_app.h"
 
@@ -38,6 +41,8 @@ REXCVAR_DEFINE_BOOL(skip_splash, false, "BFBC2/Debug",
                     "Skip Splash.xex and load Game.xex directly");
 REXCVAR_DEFINE_STRING(gameplay_test_settings_root, "", "BFBC2/Debug",
                       "Directory containing the isolated gameplay-test XenonGameSettings.cfg");
+REXCVAR_DEFINE_BOOL(normal_frontend_settings, false, "BFBC2",
+                    "Use a menu-enabled in-memory copy of XenonGameSettings.cfg");
 
 namespace {
 
@@ -154,6 +159,19 @@ void Bfbc2RecompApp::OnPostLoadXexImage() {
     return;
   }
 
+  if (REXCVAR_GET(normal_frontend_settings) &&
+      REXCVAR_GET(gameplay_test_settings_root).empty()) {
+    auto* file_system = runtime()->file_system();
+    std::string error;
+    if (!file_system ||
+        !bfbc2::MountNormalFrontendSettings(*file_system, runtime()->game_data_root(), error)) {
+      REX_FATAL("Cannot use normal frontend settings: {}",
+                file_system ? error : "VFS is unavailable");
+      return;
+    }
+    REXLOG_INFO("Using a menu-enabled in-memory copy of XenonGameSettings.cfg");
+  }
+
   const std::string campaign_level = REXCVAR_GET(campaign_level);
   if (!campaign_level.empty()) {
     if (campaign_level.size() != 5) {
@@ -205,12 +223,27 @@ void Bfbc2RecompApp::OnPostLaunchModule(rex::system::XThread *thread) {
 }
 
 void Bfbc2RecompApp::OnCreateDialogs(rex::ui::ImGuiDrawer *drawer) {
+  if (drawer) {
+    const auto config_path =
+        rex::filesystem::GetAppRootFolder() / "bfbc2_recomp.toml";
+    runtime_settings_dialog_ =
+        std::make_unique<bfbc2::RuntimeSettingsDialog>(drawer, config_path);
+    rex::ui::RegisterBind(
+        "bind_bfbc2_runtime_settings", "Escape",
+        "Toggle the BFBC2 runtime settings menu", [this] {
+          if (runtime_settings_dialog_) {
+            runtime_settings_dialog_->Toggle();
+          }
+        });
+  }
   if (bfbc2::SurveyDialog::Enabled() && drawer) {
     survey_dialog_ = std::make_unique<bfbc2::SurveyDialog>(drawer, native_renderer_);
   }
 }
 
 void Bfbc2RecompApp::OnShutdown() {
+  rex::ui::UnregisterBind("bind_bfbc2_runtime_settings");
+  runtime_settings_dialog_.reset();
   survey_dialog_.reset();
   native_renderer_.Shutdown();
   gameplay_test_.Shutdown();

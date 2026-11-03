@@ -9,6 +9,7 @@
 #include "bfbc2_gameplay_test.h"
 #include "bfbc2_native_renderer.h"
 #include "bfbc2_package_manifest.h"
+#include "bfbc2_settings_dialog.h"
 #include "bfbc2_survey.h"
 
 class Bfbc2RecompApp : public rex::ReXApp {
@@ -34,5 +35,6 @@ private:
   bfbc2::EffectivePackageView package_view_;
   bfbc2::NativeRenderSystem native_renderer_;
   bfbc2::GameplayTest gameplay_test_;
+  std::unique_ptr<bfbc2::RuntimeSettingsDialog> runtime_settings_dialog_;
   std::unique_ptr<bfbc2::SurveyDialog> survey_dialog_;
 };

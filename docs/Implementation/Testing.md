@@ -25,6 +25,15 @@ startup sequence.
 Use the normal launcher when testing profiles, menus, checkpoints, or Continue.
 Unlike the direct Game test, this keeps the stock
 `Default.xex -> Splash.xex -> Game.xex` startup and drives the real frontend.
+The player-facing launcher enables the same menu settings using an in-memory
+copy; it does not change `game\XenonGameSettings.cfg`. Direct manual launches
+can request this behavior with `--normal_frontend_settings`. An explicit
+`--gameplay_test_settings_root` remains authoritative.
+
+The player-facing launcher and `Start-NormalCampaign.ps1` also select
+`--readback_resolve=fast`. SP_01 requires resolve readback for its scene
+composition; disabling it leaves the scene nearly black while text and HUD
+overlays continue to render.
 
 Create a persistent profile, start New Campaign on Normal, safely skip the
 verified skippable SP_01 scene, and stop after the first persisted checkpoint:
@@ -61,6 +70,11 @@ The Continue launcher remains attached while the game is running. Close the
 game normally after testing; reaching the timeout is reported as a failure and
 the launcher stops only its own process.
 
+The normal and direct-game launchers enable both `--mnk_mode` and
+`--mnk_capture_mouse` by default. Relative mouse capture is released on focus
+loss and while host overlays own input. Pass `-DisableMnkMode` to disable both
+settings and use a physical controller.
+
 The profile descriptor is stored under `-ProfileRoot`. When that switch is
 explicit and `-UserDataRoot` is omitted, XContent data is stored under
 `<ProfileRoot>\user-data`. Without an explicit profile root, the launcher uses
@@ -94,6 +108,8 @@ The launcher:
 - Starts in a window and skips the recognized mission-2 opening once using
   Xbox Back/View. Later cutscenes and movies are not disabled by the test.
 - Enables `--skip_splash` and `--auto_start_campaign`.
+- Enables keyboard/controller emulation and relative mouse capture unless
+  `-DisableMnkMode` is present.
 - Preserves scalar floating-point subnormals, independently of saved runtime
   configuration.
 - Requests a shared native draw scale with 30 FPS pacing and presenter
@@ -124,14 +140,14 @@ movement:
   -TraceFriendlyOrders
 ```
 
-`-DisableMnkMode` explicitly passes CLI11's negated boolean form,
-`--no-mnk_mode`, so configuration cannot silently re-enable it. A connected
-controller is needed for manual gameplay input; the automatic opening skip was
-also verified with mouse-and-keyboard mode disabled. The trace switches are
-opt-in and leave normal runs unchanged. The formation position sampler reads
-guest memory periodically from another thread, so individual samples may be
-torn. Some additional navigation probes invoke guest functions on copied
-contexts and may still write guest memory.
+`-DisableMnkMode` explicitly passes CLI11's negated boolean forms,
+`--no-mnk_mode` and `--no-mnk_capture_mouse`, so configuration cannot silently
+re-enable either setting. A connected controller is needed for manual gameplay
+input; the automatic opening skip was also verified with mouse-and-keyboard
+mode disabled. The trace switches are opt-in and leave normal runs unchanged.
+The formation position sampler reads guest memory periodically from another
+thread, so individual samples may be torn. Some additional navigation probes
+invoke guest functions on copied contexts and may still write guest memory.
 
 To sample squad movement without the additional navigation probes, use
 `-TraceFriendlyPositions` instead of `-TraceFriendlyOrders`.
