@@ -215,10 +215,14 @@ public:
   std::shared_ptr<const std::vector<StaticSubsetMaterial>>
   Resolve(std::string_view mesh_partition,
           const FbrbEntry *material_entry,
-          const MeshDataDocument &mesh_document) {
+          const MeshDataDocument &mesh_document,
+          std::string_view shader_set_partition = {}) {
+    // A placement may name its shader set (StaticModelGroupMemberData
+    // SpawnDatas MeshShaderSet); otherwise the best resolvable set is used.
     const std::string cache_key =
         FoldPath(std::string(mesh_partition) + "|" +
-                 (material_entry ? material_entry->path : std::string{}));
+                 (material_entry ? material_entry->path : std::string{}) +
+                 "|" + std::string(shader_set_partition));
     const auto cached = material_cache_.find(cache_key);
     if (cached != material_cache_.end()) {
       return cached->second;
@@ -291,8 +295,10 @@ public:
     };
     using SurfaceMap = std::unordered_map<std::string, Surface>;
     std::vector<SurfaceMap> shader_sets;
+    std::vector<std::string> shader_set_partitions;
     const auto append_shader_sets =
-        [&](const DbxDocument &source_document) {
+        [&](const DbxDocument &source_document,
+            std::string_view source_partition) {
           for (const DbxNode &shader_set : source_document.nodes) {
             if (source_document.String(shader_set.tag_index) != "instance" ||
                 Attribute(source_document, shader_set, "type") !=
@@ -343,10 +349,11 @@ public:
             }
             if (!surfaces.empty()) {
               shader_sets.push_back(std::move(surfaces));
+              shader_set_partitions.push_back(FoldPath(source_partition));
             }
           }
         };
-    append_shader_sets(document);
+    append_shader_sets(document, mesh_partition);
 
     const DbxNode *rigid_mesh =
         FindInstance(document, "Render.RigidMeshAsset");
@@ -359,6 +366,26 @@ public:
             ? std::get_if<DbxContainerValue>(&shader_set_array->value)
             : nullptr;
     std::unordered_set<std::string> external_shader_sets;
+    const auto append_external_shader_set = [&](const std::string &partition) {
+      if (!external_shader_sets.insert(FoldPath(partition)).second) {
+        return;
+      }
+      const FbrbEntry *entry =
+          FindEntry(selected_archive_, selected_entries_, partition + ".dbx");
+      if (!entry || entry == material_entry) {
+        return;
+      }
+      DbxDocument external_document;
+      std::string external_error;
+      if (!ParseEntryDbx(selected_payload_, *entry, external_document,
+                         external_error)) {
+        if (stats_.material_diagnostics.size() < 64) {
+          stats_.material_diagnostics.push_back(std::move(external_error));
+        }
+        return;
+      }
+      append_shader_sets(external_document, partition);
+    };
     if (shader_set_references) {
       for (uint32_t child_index : shader_set_references->children) {
         const DbxNode &item = document.nodes[child_index];
@@ -369,29 +396,13 @@ public:
             reference == "null") {
           continue;
         }
-        const std::string partition(reference.substr(0, guid_separator));
-        const std::string partition_key = FoldPath(partition);
-        if (!external_shader_sets.insert(partition_key).second) {
-          continue;
-        }
-        const FbrbEntry *entry =
-            FindEntry(selected_archive_, selected_entries_,
-                      partition + ".dbx");
-        if (!entry || entry == material_entry) {
-          continue;
-        }
-        DbxDocument external_document;
-        std::string external_error;
-        if (!ParseEntryDbx(selected_payload_, *entry, external_document,
-                           external_error)) {
-          if (stats_.material_diagnostics.size() < 64) {
-            stats_.material_diagnostics.push_back(
-                std::move(external_error));
-          }
-          continue;
-        }
-        append_shader_sets(external_document);
+        append_external_shader_set(
+            std::string(reference.substr(0, guid_separator)));
       }
+    }
+    const std::string requested_set = FoldPath(shader_set_partition);
+    if (!requested_set.empty() && requested_set != FoldPath(mesh_partition)) {
+      append_external_shader_set(std::string(shader_set_partition));
     }
 
     const auto find_surface =
@@ -427,7 +438,12 @@ public:
     size_t best_matched = 0;
     std::string best_signature;
     bool shader_set_ambiguous = false;
-    for (const SurfaceMap &candidate : shader_sets) {
+    for (size_t set_index = 0; set_index < shader_sets.size(); ++set_index) {
+      if (!requested_set.empty() &&
+          shader_set_partitions[set_index] != requested_set) {
+        continue;
+      }
+      const SurfaceMap &candidate = shader_sets[set_index];
       size_t resolvable = 0;
       size_t matched = 0;
       std::string signature;
@@ -947,7 +963,8 @@ std::optional<VisualMesh> ResolveVisualMesh(
     std::span<const uint8_t> payload,
     const std::unordered_map<std::string, size_t> &entry_indices,
     StaticMaterialResolver &material_resolver,
-    size_t &unsupported_mesh_count, std::string &error) {
+    std::string_view shader_set_partition, size_t &unsupported_mesh_count,
+    std::string &error) {
   const size_t guid_separator = asset_reference.rfind('/');
   if (guid_separator == std::string_view::npos) {
     return std::nullopt;
@@ -1033,7 +1050,7 @@ std::optional<VisualMesh> ResolveVisualMesh(
         material_entry ? material_entry->path : mesh_partition + ".dbx";
     result->payload_identity = HashBytes(mesh_bytes);
     result->subset_materials = material_resolver.Resolve(
-        mesh_partition, material_entry, mesh_document);
+        mesh_partition, material_entry, mesh_document, shader_set_partition);
   }
 
   if (!result) {
@@ -1131,11 +1148,57 @@ void MarkSharedSignatures(const FbrbArchive &archive,
   stats.shared_signature_count = shared_keys.size();
 }
 
+// Maps each static-group spawn enumeration to the MeshShaderSet partition
+// its StaticModelGroupMemberData SpawnDatas entry names. The group havok
+// asset lists one enumeration per placement in its Enums array.
+std::unordered_map<uint32_t, std::string>
+ReadSpawnShaderSets(const DbxDocument &level) {
+  std::unordered_map<uint32_t, std::string> shader_sets;
+  for (const DbxNode &member : level.nodes) {
+    if (level.String(member.tag_index) != "instance" ||
+        Attribute(level, member, "type") !=
+            "GameSharedResources.StaticModelGroupMemberData") {
+      continue;
+    }
+    const DbxNode *spawn_array =
+        FindNamedChild(level, member, "array", "SpawnDatas");
+    const auto *spawns =
+        spawn_array ? std::get_if<DbxContainerValue>(&spawn_array->value)
+                    : nullptr;
+    if (!spawns) {
+      continue;
+    }
+    for (uint32_t child_index : spawns->children) {
+      const DbxNode &spawn = level.nodes[child_index];
+      const DbxNode *enumeration =
+          FindNamedChild(level, spawn, "field", "Enumeration");
+      const DbxNode *shader_set =
+          FindNamedChild(level, spawn, "field", "MeshShaderSet");
+      const auto *value =
+          enumeration ? std::get_if<DbxNumericArrayValue>(&enumeration->value)
+                      : nullptr;
+      if (!value || !shader_set || value->element_width != 4 ||
+          value->bytes.size() != 4) {
+        continue;
+      }
+      const std::string_view reference = Attribute(level, *shader_set, "ref");
+      const size_t guid_separator = reference.rfind('/');
+      if (reference == "null" || guid_separator == std::string_view::npos) {
+        continue;
+      }
+      shader_sets.emplace(LoadU32BigEndian(value->bytes, 0),
+                          std::string(reference.substr(0, guid_separator)));
+    }
+  }
+  return shader_sets;
+}
+
 bool AppendGroupInstances(
     const DbxDocument &group, const EffectivePackageSource &source,
     const FbrbArchive &archive, std::span<const uint8_t> payload,
     const std::unordered_map<std::string, size_t> &entry_indices,
     StaticMaterialResolver &material_resolver,
+    const std::unordered_map<uint32_t, std::string> &spawn_shader_sets,
     std::unordered_map<std::string, std::optional<VisualMesh>> &visual_cache,
     std::unordered_set<std::string> &unique_meshes,
     std::vector<StaticSceneInstance> &instances, StaticSceneLoadStats &stats,
@@ -1149,6 +1212,9 @@ bool AppendGroupInstances(
   const DbxNode *transforms =
       FindNamedChild(group, *asset, "array", "Transforms");
   const DbxNode *assets = FindNamedChild(group, *asset, "array", "Assets");
+  const DbxNode *enums = FindNamedChild(group, *asset, "array", "Enums");
+  const auto *enum_values =
+      enums ? std::get_if<DbxNumericArrayValue>(&enums->value) : nullptr;
   const auto *transform_values =
       transforms ? std::get_if<DbxNumericArrayValue>(&transforms->value)
                  : nullptr;
@@ -1162,6 +1228,11 @@ bool AppendGroupInstances(
     return false;
   }
 
+  if (enum_values && (enum_values->element_width != 4 ||
+                      enum_values->count != asset_values->children.size() ||
+                      enum_values->bytes.size() != enum_values->count * 4ull)) {
+    enum_values = nullptr;
+  }
   stats.source_instance_count += asset_values->children.size();
   for (size_t index = 0; index < asset_values->children.size(); ++index) {
     const DbxNode &item = group.nodes[asset_values->children[index]];
@@ -1171,13 +1242,22 @@ bool AppendGroupInstances(
       continue;
     }
 
-    const std::string reference_key = FoldPath(reference);
+    std::string_view shader_set;
+    if (enum_values) {
+      const auto spawn = spawn_shader_sets.find(
+          LoadU32BigEndian(enum_values->bytes, index * 4));
+      if (spawn != spawn_shader_sets.end()) {
+        shader_set = spawn->second;
+      }
+    }
+    const std::string reference_key =
+        FoldPath(std::string(reference) + "|" + std::string(shader_set));
     auto visual = visual_cache.find(reference_key);
     if (visual == visual_cache.end()) {
       std::string resolve_error;
       std::optional<VisualMesh> resolved = ResolveVisualMesh(
           reference, archive, payload, entry_indices, material_resolver,
-          stats.unsupported_mesh_count, resolve_error);
+          shader_set, stats.unsupported_mesh_count, resolve_error);
       if (!resolve_error.empty()) {
         error = std::move(resolve_error);
         return false;
@@ -1379,6 +1459,21 @@ bool LoadStaticScene(const EffectivePackageView &package_view,
             [](const FbrbEntry *left, const FbrbEntry *right) {
               return left->path < right->path;
             });
+  std::unordered_map<uint32_t, std::string> spawn_shader_sets;
+  const FbrbEntry *level_entry = FindEntry(
+      archive, entry_indices,
+      std::filesystem::path(source->logical_path).parent_path().generic_string() +
+          ".dbx");
+  if (level_entry) {
+    DbxDocument level;
+    std::string level_error;
+    if (ParseEntryDbx(payload, *level_entry, level, level_error)) {
+      spawn_shader_sets = ReadSpawnShaderSets(level);
+    } else if (stats.material_diagnostics.size() < 64) {
+      stats.material_diagnostics.push_back(std::move(level_error));
+    }
+  }
+  stats.spawn_shader_set_count = spawn_shader_sets.size();
   std::unordered_map<std::string, std::optional<VisualMesh>> visual_cache;
   std::unordered_set<std::string> unique_meshes;
   for (const FbrbEntry *group_entry : group_entries) {
@@ -1386,8 +1481,8 @@ bool LoadStaticScene(const EffectivePackageView &package_view,
     if (!ParseEntryDbx(payload, *group_entry, group, error) ||
         !AppendGroupInstances(
             group, *source, archive, payload, entry_indices,
-            material_resolver, visual_cache, unique_meshes, instances,
-            stats, error)) {
+            material_resolver, spawn_shader_sets, visual_cache,
+            unique_meshes, instances, stats, error)) {
       return false;
     }
     ++stats.group_count;

@@ -53,17 +53,18 @@ int main(int argc, char **argv) {
   if (!CheckDecodedModels()) {
     return 1;
   }
-  if (argc != 2 && argc != 3) {
+  if (argc < 2 || argc > 4) {
     std::fprintf(stderr,
                  "usage: bfbc2_static_scene_test <merged-level-00.fbrb> "
-                 "[instances.csv]\n");
+                 "[instances.csv] [level, default sp_02]\n");
     return 2;
   }
 
   const std::filesystem::path archive_path = argv[1];
   std::error_code filesystem_error;
   bfbc2::EffectivePackageSource source;
-  source.logical_path = "levels/sp_02/level-00.fbrb";
+  const std::string level = argc == 4 ? argv[3] : "sp_02";
+  source.logical_path = "levels/" + level + "/level-00.fbrb";
   source.host_path = archive_path;
   source.file_size =
       std::filesystem::file_size(archive_path, filesystem_error);
@@ -108,6 +109,8 @@ int main(int argc, char **argv) {
                "signatures are shared with another mesh\n",
                stats.scanned_mesh_count, stats.unparsed_mesh_count,
                stats.shared_signature_count);
+  std::fprintf(stdout, "%zu spawn enumerations name a shader set\n",
+               stats.spawn_shader_set_count);
   std::unordered_set<std::string> reported_meshes;
   for (const bfbc2::StaticSceneInstance &instance : instances) {
     if (!instance.draw_signatures ||
@@ -139,7 +142,7 @@ int main(int argc, char **argv) {
   for (const std::string &diagnostic : stats.material_diagnostics) {
     std::fprintf(stdout, "  diagnostic: %s\n", diagnostic.c_str());
   }
-  if (argc == 3) {
+  if (argc >= 3) {
     // One row per loaded instance: mesh path, then the 16 transform floats
     // in the order stored in StaticSceneInstance::transform.
     std::FILE *csv = std::fopen(argv[2], "w");
@@ -212,7 +215,8 @@ int main(int argc, char **argv) {
       }
     }
   }
-  return stats.group_count == 3 && stats.loaded_instance_count != 0 &&
+  return (level != "sp_02" || stats.group_count == 3) &&
+                 stats.loaded_instance_count != 0 &&
                  stats.loaded_instance_count == instances.size() &&
                  stats.material_binding_count != 0 &&
                  stats.textured_material_count != 0

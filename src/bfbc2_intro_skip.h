@@ -20,6 +20,8 @@ class IntroSkipGate final {
     }
     if (level == "SP_02") {
       expected_scene_ = "CS_11";
+    } else if (level == "SP_04") {
+      expected_scene_ = "CS_26 - Intro";
     } else {
       phase_ = Phase::kFailed;
       return false;

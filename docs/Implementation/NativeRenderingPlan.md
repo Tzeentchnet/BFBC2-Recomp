@@ -624,6 +624,13 @@ wall cluster near (214, 159, -318), the guest's walls are hidden behind the
 forest, so the layered decode is still unverified against a guest frame.
 Details and calibration are in the handoff.
 
+SP_04 places 195 BuildingBlocks with the same SnowStones shaders. Its
+meshes list several compiled shader sets, so the resolver now honors each
+placement's `MeshShaderSet` from `StaticModelGroupMemberData.SpawnDatas`,
+matched through the group havok asset's `Enums` array. SP_04 then resolves
+5 decoded subsets, like SP_02. The SP_04 opening (`CS_26 - Intro`) is
+skipped automatically; its helicopter ride has not yet shown the walls.
+
 ### SDK reproducibility
 
 The renderer originally required SDK commit `f0facd0`. That commit was not on

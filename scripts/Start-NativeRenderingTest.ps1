@@ -20,6 +20,9 @@ param(
     [ValidateRange(0, 120)]
     [int]$TraceGpuFrameAfterIntroSeconds = 0,
 
+    [ValidateSet("SP_02", "SP_04")]
+    [string]$Level = "SP_02",
+
     [ValidateSet("diagnostic", "overlay", "static")]
     [string]$Mode = "diagnostic",
 
@@ -48,7 +51,7 @@ $arguments = @{
     TimeoutSeconds = $TimeoutSeconds
     GpuBackend = $GpuBackend
     ResolutionScale = $ResolutionScale
-    Level = "SP_02"
+    Level = $Level
     NativeRenderMode = $Mode
     DisableTextureOverrides = $true
 }

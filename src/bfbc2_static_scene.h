@@ -25,6 +25,8 @@ struct StaticSceneLoadStats {
   size_t scanned_mesh_count = 0;
   size_t unparsed_mesh_count = 0;
   size_t shared_signature_count = 0;
+  // Static-group spawn enumerations whose placement names a shader set.
+  size_t spawn_shader_set_count = 0;
   size_t material_binding_count = 0;
   size_t textured_material_count = 0;
   // Textured subsets whose material blends several layers, so the selected

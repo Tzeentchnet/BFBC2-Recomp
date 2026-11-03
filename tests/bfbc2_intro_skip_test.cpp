@@ -32,6 +32,12 @@ int main() {
   CHECK(!unsupported.Arm("SP_02", start));
 
   Gate gate;
+  Gate sp04;
+  CHECK(sp04.Arm("SP_04", start));
+  CHECK(sp04.expected_scene() == "CS_26 - Intro");
+  CHECK(!sp04.TryQueue(1, "CS_11", true, false, 4, UINT32_MAX, start));
+  CHECK(sp04.TryQueue(1, "CS_26 - Intro", true, false, 4, UINT32_MAX, start));
+
   CHECK(gate.Arm("SP_02", start));
   CHECK(gate.expected_scene() == "CS_11");
   CHECK(!gate.TryQueue(1, "CS_12", true, false, 4, UINT32_MAX, start));

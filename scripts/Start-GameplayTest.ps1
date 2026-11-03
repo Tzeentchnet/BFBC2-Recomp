@@ -72,7 +72,7 @@ param(
     [int]$TraceGpuFrameAfterIntroSeconds = 0,
 
     # Timed stick steps played -StickScriptAfterIntroSeconds after the
-    # automatic SP_02 intro skip, e.g. "ly=32767@40000;ry=-8000@500".
+    # automatic SP_02 or SP_04 intro skip, e.g. "ly=32767@40000;ry=-8000@500".
     [ValidatePattern("^$|^([lr][xy]=-?[0-9]+(,[lr][xy]=-?[0-9]+)*)?@[0-9]+(;([lr][xy]=-?[0-9]+(,[lr][xy]=-?[0-9]+)*)?@[0-9]+)*$")]
     [string]$StickScript = "",
 
@@ -107,11 +107,12 @@ if ($NativeRenderAllowSubstituteMaterials -and $NativeRenderMode -ne "static") {
 if ($DisableTextureOverrides -and -not [string]::IsNullOrWhiteSpace($TextureOverrideDirectory)) {
     throw "-DisableTextureOverrides cannot be combined with -TextureOverrideDirectory."
 }
-if ($TraceGpuFrameAfterIntroSeconds -gt 0 -and ($Level -ne "SP_02" -or $KeepIntro)) {
-    throw "-TraceGpuFrameAfterIntroSeconds requires the automatic SP_02 intro skip."
+$introSkipLevels = @("SP_02", "SP_04")
+if ($TraceGpuFrameAfterIntroSeconds -gt 0 -and ($Level -notin $introSkipLevels -or $KeepIntro)) {
+    throw "-TraceGpuFrameAfterIntroSeconds requires the automatic SP_02 or SP_04 intro skip."
 }
-if ($StickScript -and ($Level -ne "SP_02" -or $KeepIntro)) {
-    throw "-StickScript requires the automatic SP_02 intro skip."
+if ($StickScript -and ($Level -notin $introSkipLevels -or $KeepIntro)) {
+    throw "-StickScript requires the automatic SP_02 or SP_04 intro skip."
 }
 if ($StickScriptAfterIntroSeconds -gt 0 -and -not $StickScript) {
     throw "-StickScriptAfterIntroSeconds requires -StickScript."
@@ -337,14 +338,14 @@ try {
         $arguments += "--gameplay_stick_script=$StickScript"
         $arguments += "--gameplay_stick_script_after_intro_ms=$($StickScriptAfterIntroSeconds * 1000)"
     }
-    $skipRecognizedIntro = -not $KeepIntro -and $Level -eq "SP_02"
+    $skipRecognizedIntro = -not $KeepIntro -and $Level -in $introSkipLevels
     if ($skipRecognizedIntro) {
         $arguments += "--auto_skip_mission_intro=true"
     } else {
         $arguments += "--no-auto_skip_mission_intro"
         if (-not $KeepIntro) {
             Write-Warning (
-                "Automatic intro skipping is only verified for SP_02; " +
+                "Automatic intro skipping is only verified for SP_02 and SP_04; " +
                 "the $Level opening will be preserved."
             )
         }

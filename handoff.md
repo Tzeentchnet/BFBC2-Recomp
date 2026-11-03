@@ -25,7 +25,54 @@ policy and strict `static` mode), `7cb62ea` (material gate), `4a099ca`
 after `f043472` (layered material rendering). The latest session added
 one SDK patch (synthetic stick input, below).
 
-### Latest session: scripted sticks; guest view of the blocks not reached
+### Latest session, part 2: SP_04 (more open level, user suggestion)
+
+SP_02's start pocket cannot see the walls, so the session moved to SP_04,
+which has 195 BuildingBlocks placements with the same SnowStones shaders.
+
+- **Per-placement shader sets** (needed for SP_04):
+  [bfbc2_static_scene.cpp](./src/bfbc2_static_scene.cpp)
+  `ReadSpawnShaderSets` reads `Levels/<level>.dbx`:
+  each `StaticModelGroupMemberData.SpawnDatas[]` entry has an `Enumeration`
+  and a `MeshShaderSet`, and the group's `CompositeHavokAsset.Enums` array
+  gives each placement's enumeration (parallel to `Assets`). The resolver
+  restricts candidate shader sets to the named one (cache keyed by mesh and
+  set). In SP_04 the BuildingBlocks meshes list 7 sets and several compile,
+  so they were `shader-set-ambiguous` before. Now SP_04 resolves `20/63 (17
+  layered, 5 decoded)` with 804 spawn shader sets; SP_02 is unchanged
+  (`23/45 (15 layered, 5 decoded)`, 75 spawn sets). 8 SP_04 placements use
+  the concrete set, whose subsets stay `diffuse-texture-ambiguous`.
+- `bfbc2_static_scene_test <overlay> [csv] [level]` takes the level
+  (default `sp_02`); the 3-group check applies only to SP_02. SP_04 overlay
+  this session: `overlay-b75d93365378e071.fbrb` (SP_03:
+  `overlay-5d55f645112ec265.fbrb`). Launching a level once builds its
+  overlay. SP_03's blocks use jungle shaders (not decoded); SP_01 has none.
+  Later levels are named `sp_005`... and do not fit `--campaign_level`.
+- **SP_04 intro skip**: the opening is the in-engine cutscene `CS_26 -
+  Intro` (skippable, same object layout as `CS_11`). `IntroSkipGate` and
+  the launcher now skip it; `-StickScript` and GPU trace accept SP_02 or
+  SP_04. `Start-NativeRenderingTest.ps1 -Level SP_04`. Verified: three
+  windowed runs confirmed the skip about 58 s after the window appears.
+- **SP_04 opening is a helicopter gunner ride** (eye about y=529-571). The
+  camera decode and coverage work there (`clip_agree=54/54` in the first
+  run). The walls (clusters near (-175, 508, 476) and (-220, 512, 476)) did
+  not appear in any capture: the helicopter circles over the base around
+  (-16..-80, 529, 742) facing +x for most of the ride and only turns to
+  -z (toward the walls) about 94 s after the skip. The turret barely
+  responds to the right stick (yaw unchanged, pitch about 0.8 degrees per
+  300 ms pulse). In one run the gunner was killed (red death camera) about
+  80 s after the skip while idle, which freezes the view.
+- Runs: `run-20261102-180823-0572b927.log` (overlay, skip),
+  `run-20261102-181149-ecf8fddf.log` (turret pulses, survived),
+  `run-20261102-181459-d6ea6920.log` (died).
+
+Verification: `bfbc2_recomp` builds; `bfbc2_static_scene_test` passes on
+SP_02 and SP_04 overlays; `bfbc2_intro_skip_test` (now with SP_04),
+`bfbc2_synthetic_input_test`, `bfbc2_scene_snapshot_test`,
+`bfbc2_native_renderer_test`, and `bfbc2_draw_coverage_test` exit 0;
+Pester 34 passed, 1 skipped.
+
+### Latest session, part 1: scripted sticks; SP_02 guest view not reached
 
 Goal was next step 1 (a guest view of the BuildingBlocks to check the
 layered decode). The tooling works; the view was not obtained.
@@ -317,9 +364,13 @@ The SDK's `counter_` is not a swap ordinal: it advanced by 3 per frame.
 
 ### Next steps (in order)
 
-1. **Get a guest view of the BuildingBlocks to verify the decode.** Stick
-   input now exists, but the reachable start pocket cannot see them (see
-   the latest session). Options: (a) ask the user for the mission-2 route
+1. **Get a guest view of the BuildingBlocks to verify the decode.** SP_04
+   is the best candidate (see part 2): hold the right trigger to fire
+   during the helicopter ride so the gunner survives (`SyntheticInputStep`
+   has `right_trigger`; add `rt=` to the stick script), capture after the
+   helicopter turns toward -z (about skip +94 s) and after it lands on the
+   rooftop, when the player is on foot near the walls. Otherwise, in SP_02:
+   (a) ask the user for the mission-2 route
    and follow it with `-StickScript` (the squad moves about 50 units per
    minute; the route may lead past the walls), steering with the
    `[Coverage] eye=` log; (b) pick other decoded subsets that are visible

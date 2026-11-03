@@ -497,10 +497,10 @@ Describe "Start-GameplayTest" {
     It "rejects a post-intro GPU trace without the recognized skip" {
         { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
               -Level SP_01 -TraceGpuFrameAfterIntroSeconds 12 } |
-            Should Throw "requires the automatic SP_02 intro skip"
+            Should Throw "requires the automatic SP_02 or SP_04 intro skip"
         { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
               -Level SP_02 -KeepIntro -TraceGpuFrameAfterIntroSeconds 12 } |
-            Should Throw "requires the automatic SP_02 intro skip"
+            Should Throw "requires the automatic SP_02 or SP_04 intro skip"
         $global:bfbc2LauncherTest.LaunchArguments.Count | Should Be 0
     }
 
@@ -518,7 +518,7 @@ Describe "Start-GameplayTest" {
     It "rejects a stick script without the recognized skip" {
         { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
               -Level SP_01 -StickScript "ly=32767@30000" } |
-            Should Throw "requires the automatic SP_02 intro skip"
+            Should Throw "requires the automatic SP_02 or SP_04 intro skip"
         { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
               -Level SP_02 -StickScriptAfterIntroSeconds 5 } |
             Should Throw "-StickScriptAfterIntroSeconds requires -StickScript."
