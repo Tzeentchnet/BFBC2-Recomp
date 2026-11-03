@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <iterator>
@@ -71,9 +72,22 @@ float4 PSMain(VertexOutput input) : SV_Target0 {
 }
 )";
 
+// Material models; see StaticMaterialModel. The layered formulas are the
+// albedo of the decoded guest pixel shaders, times their occlusion term,
+// without lighting ("Layered material decode" in NativeRenderingPlan.md).
+constexpr uint32_t kShaderModelFallback = 0;
+constexpr uint32_t kShaderModelDiffuse = 1;
+constexpr uint32_t kShaderModelWalkwaySnowStones = 2;
+constexpr uint32_t kShaderModelStonesSnowStones = 3;
+// Guest sampler slots 1-4 are bound to t0-t3.
+constexpr uint32_t kStaticTextureTableSize = kStaticMaterialLayerCount;
+
 constexpr char kStaticMeshShader[] = R"(
-Texture2D<float4> diffuse_texture : register(t0);
-SamplerState diffuse_sampler : register(s0);
+Texture2D<float4> layer1 : register(t0);
+Texture2D<float4> layer2 : register(t1);
+Texture2D<float4> layer3 : register(t2);
+Texture2D<float4> layer4 : register(t3);
+SamplerState layer_sampler : register(s0);
 
 cbuffer DrawConstants : register(b0) {
   float4 model_row0;
@@ -87,19 +101,22 @@ cbuffer DrawConstants : register(b0) {
 };
 
 cbuffer MaterialConstants : register(b1) {
-  uint use_diffuse_texture;
+  float3 eye_position;
+  uint material_model;
   float output_alpha;
 };
 
 struct VertexInput {
   float3 position : POSITION;
   float2 uv : TEXCOORD0;
+  float2 uv1 : TEXCOORD1;
 };
 
 struct VertexOutput {
   float4 position : SV_Position;
   float2 uv : TEXCOORD0;
   float3 world_position : TEXCOORD1;
+  float2 uv1 : TEXCOORD2;
 };
 
 VertexOutput VSMain(VertexInput input) {
@@ -116,14 +133,50 @@ VertexOutput VSMain(VertexInput input) {
       world.z * view_projection_row2 +
       world.w * view_projection_row3;
   output.uv = input.uv;
+  output.uv1 = input.uv1;
   output.world_position = world.xyz;
   return output;
 }
 
+// The face normal, facing the camera. The guest interpolates vertex
+// normals; the decoded meshes are flat-faced blocks, where they agree.
+float3 FacingNormal(float3 p) {
+  float3 n = normalize(cross(ddx(p), ddy(p)));
+  return dot(n, eye_position - p) < 0.0 ? -n : n;
+}
+
+float3 SampleRgb(Texture2D<float4> layer, float2 uv) {
+  return layer.Sample(layer_sampler, uv).rgb;
+}
+
 float4 PSMain(VertexOutput input) : SV_Target0 {
-  if (use_diffuse_texture != 0u) {
-    return float4(diffuse_texture.Sample(diffuse_sampler, input.uv).rgb,
-                  output_alpha);
+  if (material_model == 1u) {
+    return float4(SampleRgb(layer1, input.uv), output_alpha);
+  }
+  if (material_model == 2u) {
+    // Walkway: stone projected on the zy and xy planes, two-scale snow on
+    // xz, blended by the (unclamped) normal's y.
+    float3 p = input.world_position;
+    float3 n = FacingNormal(p);
+    float3 stone = lerp(SampleRgb(layer1, p.zy * float2(0.15, -0.15)),
+                        SampleRgb(layer1, p.xy * float2(-0.3, -0.15)),
+                        abs(n.z));
+    float3 a = SampleRgb(layer2, p.xz * 0.09);
+    float3 b = SampleRgb(layer2, p.xz * 0.4);
+    float3 snow = b + 0.447 * (2.0 * a * b - b);
+    float3 albedo = lerp(stone, 1.5 * snow, n.y);
+    float occlusion = layer3.Sample(layer_sampler, input.uv1).r * 0.5 + 0.5;
+    return float4(albedo * occlusion, output_alpha);
+  }
+  if (material_model == 3u) {
+    // Stones: inverted stone under snow, weighted by the occlusion map's
+    // red and the generic mask.
+    float occlusion_map = layer3.Sample(layer_sampler, input.uv1).r;
+    float weight =
+        occlusion_map * layer4.Sample(layer_sampler, input.uv * 0.19).r;
+    float3 albedo = lerp(1.0 - SampleRgb(layer1, input.uv),
+                         1.2 * SampleRgb(layer2, input.uv * 2.0), weight);
+    return float4(albedo * (occlusion_map * 0.5 + 0.5), output_alpha);
   }
   float2 cell = floor(input.uv * 8.0);
   float checker = fmod(abs(cell.x + cell.y), 2.0);
@@ -178,7 +231,8 @@ struct StaticDrawConstants {
 };
 
 struct StaticMaterialConstants {
-  uint32_t use_diffuse_texture = 0;
+  std::array<float, 3> eye_position{};
+  uint32_t material_model = kShaderModelFallback;
   float output_alpha = 1.0f;
 };
 
@@ -253,9 +307,64 @@ TransformRowVector(const std::array<float, 4> &value,
   return result;
 }
 
-static_assert(sizeof(StaticMeshVertex) == sizeof(float) * 5);
+static_assert(sizeof(StaticMeshVertex) == sizeof(float) * 7);
 static_assert(sizeof(StaticDrawConstants) == sizeof(float) * 32);
-static_assert(sizeof(StaticMaterialConstants) == sizeof(uint32_t) * 2);
+static_assert(sizeof(StaticMaterialConstants) == sizeof(uint32_t) * 5);
+static_assert(kStaticTextureTableSize <=
+              rex::graphics::nrhi::kMaxTextureTableSize);
+
+// The world-space camera position of a row-vector view matrix: the point
+// it maps to the view-space origin. Zero if the rotation is singular.
+std::array<float, 3> ViewEyePosition(const std::array<float, 16> &view) {
+  const auto m = [&](size_t row, size_t column) {
+    return view[row * 4 + column];
+  };
+  // eye * R + t = 0 with R the upper 3x3 and t the translation row, so
+  // eye = -t * inverse(R); inverse(R) is the adjugate over the determinant.
+  std::array<float, 9> adjugate{};
+  for (size_t row = 0; row < 3; ++row) {
+    for (size_t column = 0; column < 3; ++column) {
+      const size_t r0 = (column + 1) % 3;
+      const size_t r1 = (column + 2) % 3;
+      const size_t c0 = (row + 1) % 3;
+      const size_t c1 = (row + 2) % 3;
+      adjugate[row * 3 + column] =
+          m(r0, c0) * m(r1, c1) - m(r0, c1) * m(r1, c0);
+    }
+  }
+  const float determinant = m(0, 0) * adjugate[0] + m(0, 1) * adjugate[3] +
+                            m(0, 2) * adjugate[6];
+  std::array<float, 3> eye{};
+  if (!std::isfinite(determinant) || std::abs(determinant) < 1e-12f) {
+    return eye;
+  }
+  for (size_t column = 0; column < 3; ++column) {
+    for (size_t row = 0; row < 3; ++row) {
+      eye[column] -= m(3, row) * adjugate[row * 3 + column];
+    }
+    eye[column] /= determinant;
+  }
+  return eye;
+}
+
+// Every texture a textured material samples: the decoded model's layers, or
+// the diffuse texture.
+template <typename Function>
+void ForEachMaterialTexture(const StaticSubsetMaterial &material,
+                            Function &&function) {
+  if (!material.textured()) {
+    return;
+  }
+  if (!material.decoded_layers()) {
+    function(material.diffuse_texture);
+    return;
+  }
+  for (const SceneAssetIdentity &layer : material.layer_textures) {
+    if (!layer.resource_path.empty()) {
+      function(layer);
+    }
+  }
+}
 
 } // namespace
 
@@ -345,8 +454,8 @@ struct NativeRenderSystem::Impl {
       const rex::graphics::NativeGuestOutputRenderContext &context);
   void RecordStaticDecision(StaticFrameDecision decision, uint64_t token,
                             bool substituted);
-  // Yields while a main-pass placement's diffuse texture is still loading
-  // or has failed and would be drawn with the diagnostic material.
+  // Yields while a main-pass placement's diffuse or layer texture is still
+  // loading, or has failed and would be drawn with a substitute material.
   StaticFrameDecision CoveredTextureDecision(
       const SceneSnapshot &snapshot) const;
 };
@@ -421,14 +530,20 @@ StaticFrameDecision NativeRenderSystem::Impl::CoveredTextureDecision(
   for (uint32_t index : snapshot.coverage->main_instances) {
     for (const StaticSubsetMaterial &material :
          *(*snapshot.static_instances)[index].subset_materials) {
-      if (!material.textured() ||
-          FindGpuStaticTexture(material.diffuse_texture)) {
-        continue;
-      }
-      if (HasStaticTextureFailure(material.diffuse_texture)) {
+      bool failed = false;
+      ForEachMaterialTexture(material, [&](const SceneAssetIdentity &texture) {
+        if (FindGpuStaticTexture(texture)) {
+          return;
+        }
+        if (HasStaticTextureFailure(texture)) {
+          failed = true;
+        } else {
+          decision = StaticFrameDecision::kAssetsNotReady;
+        }
+      });
+      if (failed) {
         return StaticFrameDecision::kSubstituteMaterial;
       }
-      decision = StaticFrameDecision::kAssetsNotReady;
     }
   }
   return decision;
@@ -453,13 +568,13 @@ bool NativeRenderSystem::Impl::EnsureStaticPipeline() {
   layout_desc.params[1].kind =
       rex::graphics::nrhi::BindingParamKind::kConstants;
   layout_desc.params[1].shader_register = 1;
-  layout_desc.params[1].count = 2;
+  layout_desc.params[1].count = sizeof(StaticMaterialConstants) / 4;
   layout_desc.params[1].visibility =
       rex::graphics::nrhi::Visibility::kPixel;
   layout_desc.params[2].kind =
       rex::graphics::nrhi::BindingParamKind::kTextureTable;
   layout_desc.params[2].shader_register = 0;
-  layout_desc.params[2].count = 1;
+  layout_desc.params[2].count = kStaticTextureTableSize;
   layout_desc.params[2].visibility =
       rex::graphics::nrhi::Visibility::kPixel;
   layout_desc.static_sampler_count = 1;
@@ -488,7 +603,11 @@ bool NativeRenderSystem::Impl::EnsureStaticPipeline() {
       {"POSITION", 0, 0,
        rex::graphics::nrhi::Format::kR32G32B32_FLOAT, 0},
       {"TEXCOORD", 0, 1,
-       rex::graphics::nrhi::Format::kR32G32_FLOAT, 12},
+       rex::graphics::nrhi::Format::kR32G32_FLOAT,
+       offsetof(StaticMeshVertex, texcoord)},
+      {"TEXCOORD", 1, 2,
+       rex::graphics::nrhi::Format::kR32G32_FLOAT,
+       offsetof(StaticMeshVertex, texcoord1)},
   };
   if (static_layout && static_vs && static_ps) {
     rex::graphics::nrhi::GraphicsPipelineDesc pipeline_desc;
@@ -1226,7 +1345,10 @@ void NativeRenderSystem::Impl::DrawStaticScene(
       filter ? filter->size() : snapshot.static_instances->size();
   size_t draw_count = 0;
   size_t textured_draw_count = 0;
+  size_t decoded_draw_count = 0;
   size_t fallback_draw_count = 0;
+  const std::array<float, 3> eye_position =
+      ViewEyePosition(snapshot.camera->view);
   size_t depth_only_subset_count = 0;
   for (size_t position = 0; position < instance_count; ++position) {
     const StaticSceneInstance &instance =
@@ -1247,18 +1369,45 @@ void NativeRenderSystem::Impl::DrawStaticScene(
         ++depth_only_subset_count;
         continue;
       }
-      const GpuStaticTexture *texture =
-          material->textured()
-              ? FindGpuStaticTexture(
-                    material->diffuse_texture)
-              : nullptr;
       StaticMaterialConstants material_constants;
-      material_constants.use_diffuse_texture = texture ? 1u : 0u;
+      material_constants.eye_position = eye_position;
       material_constants.output_alpha = output_alpha;
-      cmd->SetRootConstants(1, 2, &material_constants, 0);
-      cmd->SetTexture(
-          2, texture ? texture->view
-                     : fallback_texture_view);
+      std::array<rex::graphics::nrhi::TextureView *, kStaticTextureTableSize>
+          views;
+      views.fill(fallback_texture_view);
+      // A decoded model draws only with all its layers; otherwise the base
+      // layer is drawn, as for an undecoded layered material.
+      bool layers_resident = material->decoded_layers();
+      for (size_t slot = 0; layers_resident && slot < views.size(); ++slot) {
+        const SceneAssetIdentity &layer = material->layer_textures[slot];
+        if (layer.resource_path.empty()) {
+          continue;
+        }
+        const GpuStaticTexture *texture = FindGpuStaticTexture(layer);
+        layers_resident = texture != nullptr;
+        if (texture) {
+          views[slot] = texture->view;
+        }
+      }
+      const GpuStaticTexture *texture = nullptr;
+      if (layers_resident) {
+        material_constants.material_model =
+            material->model == StaticMaterialModel::kWalkwaySnowStones
+                ? kShaderModelWalkwaySnowStones
+                : kShaderModelStonesSnowStones;
+      } else {
+        views.fill(fallback_texture_view);
+        texture = material->textured()
+                      ? FindGpuStaticTexture(material->diffuse_texture)
+                      : nullptr;
+        if (texture) {
+          views[0] = texture->view;
+          material_constants.material_model = kShaderModelDiffuse;
+        }
+      }
+      cmd->SetRootConstants(1, sizeof(material_constants) / 4,
+                            &material_constants, 0);
+      cmd->SetTextures(2, views.data(), uint32_t(views.size()));
       cmd->SetVertexBuffer(
           mesh->buffer, subset.vertex_offset,
           subset.vertex_size, sizeof(StaticMeshVertex));
@@ -1267,7 +1416,9 @@ void NativeRenderSystem::Impl::DrawStaticScene(
           subset.index_size);
       cmd->DrawIndexed(subset.index_count, 0, 0);
       ++draw_count;
-      if (texture) {
+      if (layers_resident) {
+        ++decoded_draw_count;
+      } else if (texture) {
         ++textured_draw_count;
       } else {
         ++fallback_draw_count;
@@ -1277,9 +1428,10 @@ void NativeRenderSystem::Impl::DrawStaticScene(
   if (!logged && (!filter || instance_count != 0)) {
     REXLOG_INFO(
         "BFBC2 {} rendered {} native static instances in {} draws "
-        "({} textured, {} fallback, {} depth-only subsets skipped) "
+        "({} decoded layered, {} textured, {} fallback, {} depth-only "
+        "subsets skipped) "
         "using {} GPU meshes at {}x{} for command frame {}{}",
-        mode_name, instance_count, draw_count,
+        mode_name, instance_count, draw_count, decoded_draw_count,
         textured_draw_count, fallback_draw_count,
         depth_only_subset_count, gpu_static_meshes.size(), width, height,
         snapshot.frame_token,
@@ -1393,16 +1545,16 @@ bool NativeRenderSystem::Start(rex::Runtime &runtime,
       if (!material.textured()) {
         continue;
       }
-      if (material.diffuse_texture.package_path.empty() ||
-          material.diffuse_texture.resource_path.empty() ||
-          std::none_of(
-              impl_->expected_texture_identities.begin(),
-              impl_->expected_texture_identities.end(),
-              [&](const SceneAssetIdentity &identity) {
-                return SameAsset(identity, material.diffuse_texture);
-              })) {
-        if (material.diffuse_texture.package_path.empty() ||
-            material.diffuse_texture.resource_path.empty()) {
+      // The diffuse texture is the base layer that a decoded model falls
+      // back to in the relaxed modes, so it is loaded as well.
+      std::vector<const SceneAssetIdentity *> textures{
+          &material.diffuse_texture};
+      ForEachMaterialTexture(material, [&](const SceneAssetIdentity &layer) {
+        textures.push_back(&layer);
+      });
+      for (const SceneAssetIdentity *texture : textures) {
+        if (texture->package_path.empty() ||
+            texture->resource_path.empty()) {
           REXLOG_ERROR(
               "BFBC2 static scene classified subset '{}' as textured "
               "without a complete texture identity",
@@ -1411,8 +1563,13 @@ bool NativeRenderSystem::Start(rex::Runtime &runtime,
           impl_->frame_capture.Shutdown();
           return false;
         }
-        impl_->expected_texture_identities.push_back(
-            material.diffuse_texture);
+        if (std::none_of(impl_->expected_texture_identities.begin(),
+                         impl_->expected_texture_identities.end(),
+                         [&](const SceneAssetIdentity &identity) {
+                           return SameAsset(identity, *texture);
+                         })) {
+          impl_->expected_texture_identities.push_back(*texture);
+        }
       }
     }
   }
@@ -1458,8 +1615,8 @@ bool NativeRenderSystem::Start(rex::Runtime &runtime,
   REXLOG_INFO(
       "BFBC2 static scene loaded {}/{} instances from {} groups using {} "
       "rigid meshes ({} unresolved placements, {} unsupported meshes); "
-      "classified {}/{} unique color subsets ({} layered) for {} diffuse "
-      "textures",
+      "classified {}/{} unique color subsets ({} layered, {} decoded) for "
+      "{} textures",
       static_stats.loaded_instance_count, static_stats.source_instance_count,
       static_stats.group_count, static_stats.unique_mesh_count,
       static_stats.unresolved_blueprint_count,
@@ -1467,6 +1624,7 @@ bool NativeRenderSystem::Start(rex::Runtime &runtime,
       static_stats.textured_material_count,
       static_stats.material_binding_count,
       static_stats.layered_material_count,
+      static_stats.decoded_layered_material_count,
       impl_->expected_texture_identities.size());
   for (size_t reason = 1;
        reason < static_cast<size_t>(

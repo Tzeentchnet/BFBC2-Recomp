@@ -32,7 +32,9 @@ namespace {
 
 constexpr std::array<uint8_t, 8> kCacheMagic{'B', 'F', 'N', 'R',
                                               'C', '0', '0', '1'};
-constexpr uint32_t kCacheVersion = 1;
+// Version 2 added StaticMeshVertex::texcoord1 and its subset flag.
+constexpr uint32_t kCacheVersion = 2;
+constexpr size_t kCachedVertexFloats = 7;
 constexpr size_t kCacheHeaderSize = 56;
 constexpr size_t kMaximumCacheSubresources = 1024;
 constexpr size_t kMaximumCacheSubsets = 4096;
@@ -264,7 +266,8 @@ bool SerializeMesh(const StaticMesh &mesh, std::vector<uint8_t> &body,
     AppendU32(body, static_cast<uint32_t>(subset.name.size()));
     body.insert(body.end(), subset.name.begin(), subset.name.end());
     body.push_back(subset.has_texcoords ? 1 : 0);
-    body.insert(body.end(), 3, 0);
+    body.push_back(subset.has_texcoord1 ? 1 : 0);
+    body.insert(body.end(), 2, 0);
     AppendU64(body, subset.vertices.size());
     AppendU64(body, subset.indices.size());
     for (const StaticMeshVertex &vertex : subset.vertices) {
@@ -272,6 +275,9 @@ bool SerializeMesh(const StaticMesh &mesh, std::vector<uint8_t> &body,
         AppendFloat(body, component);
       }
       for (float component : vertex.texcoord) {
+        AppendFloat(body, component);
+      }
+      for (float component : vertex.texcoord1) {
         AppendFloat(body, component);
       }
     }
@@ -297,19 +303,23 @@ bool DeserializeMesh(std::span<const uint8_t> body, StaticMesh &mesh,
     uint32_t name_size = 0;
     std::span<const uint8_t> name;
     uint8_t has_texcoords = 0;
+    uint8_t has_texcoord1 = 0;
     std::span<const uint8_t> padding;
     uint64_t vertex_count = 0;
     uint64_t index_count = 0;
     if (!reader.U32(name_size) || !reader.Bytes(name_size, name) ||
         !reader.U8(has_texcoords) || has_texcoords > 1 ||
-        !reader.Bytes(3, padding) || !reader.U64(vertex_count) ||
+        !reader.U8(has_texcoord1) || has_texcoord1 > 1 ||
+        !reader.Bytes(2, padding) || !reader.U64(vertex_count) ||
         !reader.U64(index_count) ||
-        vertex_count > reader.Remaining() / (sizeof(float) * 5) ||
+        vertex_count >
+            reader.Remaining() / (sizeof(float) * kCachedVertexFloats) ||
         index_count > std::numeric_limits<size_t>::max()) {
       error = "native mesh cache subset is truncated";
       return false;
     }
-    const uint64_t vertex_bytes = vertex_count * sizeof(float) * 5;
+    const uint64_t vertex_bytes =
+        vertex_count * sizeof(float) * kCachedVertexFloats;
     const uint64_t index_bytes = index_count * sizeof(uint16_t);
     if (vertex_bytes > reader.Remaining() ||
         index_bytes > reader.Remaining() - vertex_bytes) {
@@ -321,6 +331,7 @@ bool DeserializeMesh(std::span<const uint8_t> body, StaticMesh &mesh,
     subset.name.assign(reinterpret_cast<const char *>(name.data()),
                        name.size());
     subset.has_texcoords = has_texcoords != 0;
+    subset.has_texcoord1 = has_texcoord1 != 0;
     subset.vertices.resize(static_cast<size_t>(vertex_count));
     for (StaticMeshVertex &vertex : subset.vertices) {
       for (float &component : vertex.position) {
@@ -330,6 +341,12 @@ bool DeserializeMesh(std::span<const uint8_t> body, StaticMesh &mesh,
         }
       }
       for (float &component : vertex.texcoord) {
+        if (!reader.Float(component)) {
+          error = "native mesh cache texture coordinate is truncated";
+          return false;
+        }
+      }
+      for (float &component : vertex.texcoord1) {
         if (!reader.Float(component)) {
           error = "native mesh cache texture coordinate is truncated";
           return false;

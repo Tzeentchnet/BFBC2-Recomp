@@ -546,6 +546,9 @@ database (`bfbc2_shader_database_test <Single.res>` checks them):
 
 The decoded BFBC2 prop materials are in the native rendering plan's
 [layered material decode](./Implementation/NativeRenderingPlan.md#layered-material-decode).
+The renderer recognizes them by `HashXenonShaderCode` (FNV-1a over the
+microcode dwords and literal float bits), so the database indices above
+need not be stable.
 
 Across the 45 unique subset definitions currently reached in SP_02, 23 have a
 selected color texture (15 of them layered), 15 are `_ZOnly` depth

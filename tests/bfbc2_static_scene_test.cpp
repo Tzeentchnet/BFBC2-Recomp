@@ -7,7 +7,52 @@
 
 #include "bfbc2_static_scene.h"
 
+namespace {
+
+// The decoded pixel shader table and slot sets, without level data.
+bool CheckDecodedModels() {
+  using bfbc2::StaticMaterialModel;
+  const bool ok =
+      bfbc2::FindLayeredPixelShaderModel(0xdf1c7f553809eb9bULL) ==
+          StaticMaterialModel::kWalkwaySnowStones &&
+      bfbc2::FindLayeredPixelShaderModel(0xd5051113766ad344ULL) ==
+          StaticMaterialModel::kWalkwaySnowStones &&
+      bfbc2::FindLayeredPixelShaderModel(0x4fa71422f985ee30ULL) ==
+          StaticMaterialModel::kStonesSnowStones &&
+      bfbc2::FindLayeredPixelShaderModel(0xcf7ced2126fcf22aULL) ==
+          StaticMaterialModel::kStonesSnowStones &&
+      // The depth-only program and BuildingBlocks_Main_SnowStones.
+      bfbc2::FindLayeredPixelShaderModel(0x89a84bc6eb18bab0ULL) ==
+          StaticMaterialModel::kDiffuse &&
+      bfbc2::FindLayeredPixelShaderModel(0xe8f84d49b89a1951ULL) ==
+          StaticMaterialModel::kDiffuse &&
+      !bfbc2::StaticMaterialModelSamplesSlot(
+          StaticMaterialModel::kWalkwaySnowStones, 0) &&
+      bfbc2::StaticMaterialModelSamplesSlot(
+          StaticMaterialModel::kWalkwaySnowStones, 3) &&
+      !bfbc2::StaticMaterialModelSamplesSlot(
+          StaticMaterialModel::kWalkwaySnowStones, 4) &&
+      bfbc2::StaticMaterialModelSamplesSlot(
+          StaticMaterialModel::kStonesSnowStones, 4) &&
+      !bfbc2::StaticMaterialModelSamplesSlot(StaticMaterialModel::kDiffuse,
+                                             1);
+  if (!ok) {
+    std::fprintf(stderr, "decoded material model table is wrong\n");
+  }
+  return ok;
+}
+
+bool CompleteTexture(const bfbc2::SceneAssetIdentity &identity) {
+  return !identity.package_path.empty() && !identity.resource_path.empty() &&
+         identity.resource_type == "XenonTexture";
+}
+
+} // namespace
+
 int main(int argc, char **argv) {
+  if (!CheckDecodedModels()) {
+    return 1;
+  }
   if (argc != 2 && argc != 3) {
     std::fprintf(stderr,
                  "usage: bfbc2_static_scene_test <merged-level-00.fbrb> "
@@ -50,12 +95,14 @@ int main(int argc, char **argv) {
   std::fprintf(stdout,
                "loaded %zu/%zu static instances from %zu groups using %zu "
                "rigid meshes (%zu unresolved, %zu unsupported); resolved "
-               "%zu/%zu unique subset materials (%zu layered)\n",
+               "%zu/%zu unique subset materials (%zu layered, %zu "
+               "decoded)\n",
                stats.loaded_instance_count, stats.source_instance_count,
                stats.group_count, stats.unique_mesh_count,
                stats.unresolved_blueprint_count,
                stats.unsupported_mesh_count, stats.textured_material_count,
-               stats.material_binding_count, stats.layered_material_count);
+               stats.material_binding_count, stats.layered_material_count,
+               stats.decoded_layered_material_count);
   std::fprintf(stdout,
                "scanned %zu MeshData resources (%zu unparsed); %zu draw "
                "signatures are shared with another mesh\n",
@@ -122,19 +169,43 @@ int main(int argc, char **argv) {
           instance.mesh.resource_path + "|" + material.subset_name;
       if (reported_subsets.insert(subset_key).second) {
         std::fprintf(
-            stdout, "  subset %s: '%s' -> %s%s%s%s\n",
+            stdout, "  subset %s: '%s' -> %s%s%s%s%s%s\n",
             instance.mesh.resource_path.c_str(),
             material.subset_name.c_str(),
             bfbc2::StaticMaterialFallbackReasonName(
                 material.fallback_reason),
             material.textured() ? " " : "",
             material.diffuse_texture.resource_path.c_str(),
-            material.layered ? " (layered)" : "");
+            material.layered ? " (layered)" : "",
+            material.decoded_layers() ? " model " : "",
+            material.decoded_layers()
+                ? bfbc2::StaticMaterialModelName(material.model)
+                : "");
+        if (material.decoded_layers()) {
+          for (size_t slot = 1; slot <= material.layer_textures.size();
+               ++slot) {
+            if (!material.layer_textures[slot - 1].resource_path.empty()) {
+              std::fprintf(
+                  stdout, "    slot %zu: %s\n", slot,
+                  material.layer_textures[slot - 1].resource_path.c_str());
+            }
+          }
+        }
+      }
+      if (material.decoded_layers()) {
+        for (size_t slot = 1; slot <= material.layer_textures.size();
+             ++slot) {
+          if (bfbc2::StaticMaterialModelSamplesSlot(material.model,
+                                                    uint32_t(slot)) !=
+              CompleteTexture(material.layer_textures[slot - 1])) {
+            std::fprintf(stderr,
+                         "decoded subset has a wrong layer texture set\n");
+            return 1;
+          }
+        }
       }
       if (material.textured() &&
-          (material.diffuse_texture.package_path.empty() ||
-           material.diffuse_texture.resource_path.empty() ||
-           material.diffuse_texture.resource_type != "XenonTexture")) {
+          !CompleteTexture(material.diffuse_texture)) {
         std::fprintf(stderr,
                      "textured subset has an incomplete texture identity\n");
         return 1;

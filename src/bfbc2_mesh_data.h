@@ -56,12 +56,22 @@ enum class MeshDataParseStatus {
 
 struct StaticMeshVertex {
   std::array<float, 3> position{};
+  // The last FLOAT16_2 of the vertex: BFBC2's tiling texture coordinates.
   std::array<float, 2> texcoord{};
+  // The FLOAT16_2 at offset 20 of the 32-byte rigid layout (TEXCOORD usage
+  // index 4), which BuildingBlocks materials sample their occlusion map
+  // with. Zero in other layouts.
+  std::array<float, 2> texcoord1{};
 };
+
+// Vertex stride and offset of StaticMeshVertex::texcoord1.
+inline constexpr uint8_t kStaticMeshTexcoord1Stride = 32;
+inline constexpr uint8_t kStaticMeshTexcoord1Offset = 20;
 
 struct StaticMeshSubset {
   std::string name;
   bool has_texcoords = false;
+  bool has_texcoord1 = false;
   std::vector<StaticMeshVertex> vertices;
   std::vector<uint16_t> indices;
 };

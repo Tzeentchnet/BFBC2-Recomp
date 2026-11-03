@@ -20,7 +20,8 @@ the strict static mode ([results](#strict-static-mode-results)), which
 addresses option 4, and after the material gate
 ([results](#material-gate-results)), which addresses option 8. The
 [layered material decode](#layered-material-decode) maps texture slots and
-two BuildingBlocks material shaders offline.
+two BuildingBlocks material shaders offline, and
+[layered material rendering](#layered-material-rendering) draws them.
 
 The format, DBX, MeshData, texture, and content-store layers are bounded and
 covered by focused tests. The largest gaps are in frame capture and frame
@@ -40,7 +41,7 @@ the source of most of the risks below.
 | 7 | Runtime format core | Done | FbRB, DBX, and gzip layers in flat `src/bfbc2_*` files rather than `src/formats/`. |
 | 8 | Static asset subset | Partial | Rigid MeshData and BC1/BC2/BC3 textures. BC5 and some mesh declarations are reported as unsupported. |
 | 9 | Fence-gated content store | Mostly done | Bounded workers, versioned derived cache, and decoded/archive eviction. GPU resources are never evicted. See finding 6. |
-| 10 | D3D12 static slice | Partial | `static` draws only the placements the guest drew in its main pass, and yields any frame with an unresolved required placement or a substitute or layered material (`substitute-material`). Layered BFBC2 prop materials are not rendered yet, so no strict SP_02 frame is native. |
+| 10 | D3D12 static slice | Partial | `static` draws only the placements the guest drew in its main pass, and yields any frame with an unresolved required placement or a substitute or layered material (`substitute-material`). Two decoded BuildingBlocks layered materials are rendered; the other layered props are not, so no strict SP_02 frame is native. |
 | 11 | Fallback, diagnostics, A/B | Started | An `overlay` mode blends the native scene over the emulated output. Per-frame draw coverage and clip agreement are logged. `static` counts yields per reason and the longest native streak. The opt-in `bfbc2_native_render_allow_substitute_materials` relaxation renders substitute frames anyway and counts them as `substituted`. Unresolved materials are logged with their candidate textures. There is still no live toggle or paired capture. |
 | 12 | Vulkan parity | Not started | HLSL is embedded as strings; no SPIR-V generation. |
 | 13 | Validation and documentation | Partial | Format and store unit tests exist. Camera decoding, main-pass selection, draw coverage, and the strict frame classifier have unit tests. Renderer tests cover only mode parsing, and nothing tests the observer-to-snapshot path except smoke runs. |
@@ -549,6 +550,68 @@ family into a native model is reliable but grows with every new prop.
 Translating the guest's own pixel shader with the SDK's shader translator
 would scale, but it is "general Xenos shader translation", which this plan
 lists as out of scope. That is a decision for the plan owner.
+
+### Layered material rendering
+
+The two decoded BuildingBlocks families are rendered natively since
+2026-11-02. No SDK patch changed.
+
+- **Recognition.** `HashXenonShaderCode` is FNV-1a over a shader's microcode
+  dwords and literal float bits. `FindLayeredPixelShaderModel` maps the four
+  lit pixel shaders to a `StaticMaterialModel`: Walkway `0xdf1c7f553809eb9b`
+  (SP_02 index 492) and `0xd5051113766ad344` (739); Stones
+  `0x4fa71422f985ee30` (68) and `0xcf7ced2126fcf22a` (1004). The resolver
+  accepts a layered subset only if every program of its entry that samples a
+  texture hashes to one family, the subset's vertex stride is 32, and the
+  program's vertex declaration has `FLOAT16_2` usage index 4 at offset 20
+  and index 6 at offset 28. Each sampled slot (1-3, plus 4 for Stones) must
+  name the same texture in every program and resolve to one `XenonTexture`.
+  Anything else stays a layered substitute.
+- **Mesh.** `StaticMeshVertex::texcoord1` is the offset-20 set of the 32-byte
+  layout. The native content cache is now version 2 (7 floats per vertex);
+  version 1 files are removed and decoded again on first use.
+- **Renderer.** The texture table is 4 wide (guest slots 1-4 at `t0-t3`, the
+  white fallback in unused entries). `MaterialConstants` carries the eye
+  position (from the inverse of the guest view), the model, and the output
+  alpha. The pixel shader implements both formulas above and outputs
+  `albedo * occlusion`. The normal is the face normal from
+  `cross(ddx(p), ddy(p))`, turned toward the eye. In the relaxed modes a
+  decoded subset whose layers are not all resident draws its base layer.
+  Strict `static` waits for every layer (`assets-not-ready`) and yields
+  `substitute-material` if one failed.
+- **World space.** The mesh decoder uses the identity coordinate policy and
+  coverage already proved that the DBX transforms match the guest's world
+  matrices, so native world positions equal the guest's.
+
+SP_02 results (2026-11-02, windowed D3D12):
+
+- `bfbc2_static_scene_test` and the startup log report
+  `classified 23/45 unique color subsets (15 layered, 5 decoded) for 12
+  textures`: three Walkway subsets (`Block_Ground`, `Corner_Ground`,
+  `Straight_Ground`) and two Stones subsets (`Corner_Bricks`,
+  `Straight_Bricks`). All 12 textures decoded and uploaded with no failures.
+- Strict `static` (log `out\runs\run-20261102-160154-bcb61f7f.log`):
+  still `native=0`, `incomplete=748 substitute-material=752` at frame 1500.
+  The remaining substitutes are the undecoded layered props (Boulder, razor
+  wire, sandbags, and others).
+- Relaxed `static -AllowSubstituteMaterials`
+  (`run-20261102-160427-7e5733f1.log`): native from frame 792,
+  `native=1057 streak=1009` at frame 1800. The first native frame drew 70
+  draws: 36 decoded layered, 20 textured, 14 fallback. The capture shows
+  the blocks with horizontal stone courses on the walls and white snow on
+  the tops.
+- `overlay -CoverageFilter` (`run-20261102-160708-f2589e81.log`) drew the
+  same 70 draws. At the scripted viewpoint the guest's blocks are behind
+  the weapon, trees, and snow, so the capture cannot confirm texture
+  placement, hue, or the Stones `1 - tex1` inversion.
+- `diagnostic` (`run-20261102-160937-4c3efe03.log`) drew 492 draws (133
+  decoded layered, 179 textured, 180 fallback), which also confirms the
+  output-pass refactor.
+
+`BuildingBlocks_Main_SnowStones` (pixel shaders 63 and 751) is still drawn
+as a single-layer `Dt_Stonewall_006` on the tiling UV. Its literals include
+`-0.3, -0.15, 0.15`, the Walkway stone projection scales, so it is probably
+world-space triplanar too and is then drawn with the wrong coordinates.
 
 ### SDK reproducibility
 

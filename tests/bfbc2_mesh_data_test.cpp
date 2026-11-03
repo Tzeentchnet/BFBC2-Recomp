@@ -35,7 +35,9 @@ void AppendU32(std::vector<uint8_t> &bytes, uint32_t value) {
   bytes.push_back(static_cast<uint8_t>(value));
 }
 
-std::vector<uint8_t> MakeMesh(bool with_extra) {
+// One triangle. Stride 8 is position only; stride 32 is the BuildingBlocks
+// layout, whose FLOAT16_2 at offset 20 is 0.5 and at offset 28 is 2.0.
+std::vector<uint8_t> MakeMesh(bool with_extra, uint8_t stride = 8) {
   std::vector<uint8_t> bytes;
   AppendU32(bytes, 0);
   AppendU16(bytes, 0);
@@ -47,7 +49,7 @@ std::vector<uint8_t> MakeMesh(bool with_extra) {
   AppendU32(bytes, 3);
   AppendU32(bytes, 0);
   AppendU32(bytes, 0);
-  bytes.push_back(8);
+  bytes.push_back(stride);
   bytes.push_back(3);
   bytes.push_back(0);
   bytes.push_back(0);
@@ -61,8 +63,16 @@ std::vector<uint8_t> MakeMesh(bool with_extra) {
       0x0000, 0x3C00, 0x0000, 0x3C00,
       0x0000, 0x0000, 0x3C00, 0x3C00,
   };
-  for (uint16_t value : vertices) {
-    AppendU16(bytes, value);
+  for (size_t vertex = 0; vertex < 3; ++vertex) {
+    for (size_t component = 0; component < 4; ++component) {
+      AppendU16(bytes, vertices[vertex * 4 + component]);
+    }
+    for (size_t offset = 8; offset < stride; offset += 4) {
+      const uint16_t value =
+          offset == 20 ? 0x3800 : offset == 28 ? 0x4000 : 0x0000;
+      AppendU16(bytes, value);
+      AppendU16(bytes, value);
+    }
   }
   AppendU16(bytes, 0);
   AppendU16(bytes, 1);
@@ -100,6 +110,7 @@ bool Run() {
   CHECK(decoded.subsets.size() == 1);
   CHECK(decoded.subsets[0].vertices.size() == 3);
   CHECK(!decoded.subsets[0].has_texcoords);
+  CHECK(!decoded.subsets[0].has_texcoord1);
   CHECK(decoded.subsets[0].vertices[0].position[0] == 1.0f);
   CHECK(decoded.subsets[0].vertices[1].position[1] == 1.0f);
   CHECK(decoded.subsets[0].vertices[2].position[2] == 1.0f);
@@ -123,6 +134,17 @@ bool Run() {
                                       &decode_status));
   CHECK(decode_status == bfbc2::StaticMeshDecodeStatus::kMalformed);
   CHECK(error.find("index") != std::string::npos);
+
+  const auto building_block = MakeMesh(false, 32);
+  CHECK(bfbc2::ParseXenonMeshData(building_block, mesh, error));
+  CHECK(bfbc2::DecodeXenonStaticMesh(building_block, mesh, decoded, error));
+  CHECK(decoded.subsets[0].has_texcoords);
+  CHECK(decoded.subsets[0].has_texcoord1);
+  const std::array<float, 2> tiling{2.0f, 2.0f};
+  const std::array<float, 2> occlusion{0.5f, 0.5f};
+  CHECK(decoded.subsets[0].vertices[2].texcoord == tiling);
+  CHECK(decoded.subsets[0].vertices[2].texcoord1 == occlusion);
+  CHECK(decoded.subsets[0].vertices[2].position[2] == 1.0f);
 
   const auto without_extra = MakeMesh(false);
   CHECK(bfbc2::ParseXenonMeshData(without_extra, mesh, error));

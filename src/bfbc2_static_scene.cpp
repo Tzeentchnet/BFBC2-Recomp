@@ -550,6 +550,11 @@ public:
       }
       material.fallback_reason =
           ResolveTexture(*diffuse, material.diffuse_texture);
+      if (material.textured() && material.layered) {
+        const size_t subset_index = size_t(&material - materials->data());
+        ResolveLayeredModel(shader_entry_name,
+                            mesh_document.subsets[subset_index], material);
+      }
     }
 
     Count(*materials);
@@ -771,6 +776,138 @@ private:
     return StaticMaterialFallbackReason::kNone;
   }
 
+  void AddDiagnostic(std::string message) {
+    if (stats_.material_diagnostics.size() < 64) {
+      stats_.material_diagnostics.push_back(std::move(message));
+    }
+  }
+
+  // The hash of a pixel shader's code, or nullopt for a shader that samples
+  // no texture (a depth-only program) or does not parse.
+  std::optional<uint64_t> SampledPixelShaderHash(uint32_t pixel_shader) {
+    const auto cached = pixel_shader_hashes_.find(pixel_shader);
+    if (cached != pixel_shader_hashes_.end()) {
+      return cached->second;
+    }
+    std::optional<uint64_t> hash;
+    XenonShaderCode code;
+    std::string error;
+    if (ParseXenonShaderCode(shader_database_.pixel_shaders[pixel_shader].code,
+                             code, error) &&
+        std::any_of(code.constants.begin(), code.constants.end(),
+                    [](const XenonShaderConstant &constant) {
+                      return constant.register_set ==
+                             XenonShaderRegisterSet::kSampler;
+                    })) {
+      hash = HashXenonShaderCode(code);
+    }
+    pixel_shader_hashes_.emplace(pixel_shader, hash);
+    return hash;
+  }
+
+  // Sets the material's model when every textured program of its shader
+  // entry is one decoded family, the subset has that family's vertex layout,
+  // and every layer texture the family samples resolves. Otherwise the
+  // material stays a layered substitute.
+  void ResolveLayeredModel(const std::string &shader_entry_name,
+                           const MeshDataSubset &subset,
+                           StaticSubsetMaterial &material) {
+    const ShaderDatabaseGroup *group = nullptr;
+    if (FindShaderDatabaseEntryGroup(shader_database_, shader_entry_name,
+                                     group) !=
+        ShaderDatabaseEntryStatus::kSuccess) {
+      return;
+    }
+    std::optional<StaticMaterialModel> model;
+    std::array<std::string, kStaticMaterialLayerCount> layer_paths;
+    for (uint16_t program_index : group->programs) {
+      const ShaderDatabaseProgram &program =
+          shader_database_.programs[program_index];
+      const std::optional<uint64_t> hash =
+          SampledPixelShaderHash(program.pixel_shader);
+      if (!hash) {
+        continue;
+      }
+      const StaticMaterialModel program_model =
+          FindLayeredPixelShaderModel(*hash);
+      if (program_model == StaticMaterialModel::kDiffuse ||
+          (model && *model != program_model)) {
+        return;
+      }
+      model = program_model;
+
+      // The occlusion map is sampled with TEXCOORD usage index 4, which the
+      // decoder reads as texcoord1, and the tiling layers with index 6,
+      // which it reads as texcoord.
+      const auto &elements =
+          shader_database_.vertex_shaders[program.vertex_shader]
+              .vertex_elements;
+      const auto has_element = [&](uint8_t usage_index, uint16_t offset) {
+        return std::any_of(
+            elements.begin(), elements.end(),
+            [&](const XenonVertexElement &element) {
+              return element.stream == 0 &&
+                     element.usage_index == usage_index &&
+                     element.offset == offset &&
+                     element.type == kXenonDeclTypeFloat16x2;
+            });
+      };
+      if (subset.vertex_stride != kStaticMeshTexcoord1Stride ||
+          !has_element(4, kStaticMeshTexcoord1Offset) ||
+          !has_element(6, kStaticMeshTexcoord1Stride - 4)) {
+        AddDiagnostic("subset '" + material.subset_name + "' of '" +
+                      shader_entry_name +
+                      "' does not have the decoded layered vertex layout");
+        return;
+      }
+
+      std::vector<ShaderDatabaseTexture> textures;
+      std::string error;
+      if (!ParseShaderParameterTextures(
+              shader_database_.parameter_blocks[program.pixel_parameter_block],
+              textures, error)) {
+        AddDiagnostic("cannot read the layer textures of '" +
+                      shader_entry_name + "': " + error);
+        return;
+      }
+      for (const ShaderDatabaseTexture &texture : textures) {
+        if (texture.slot == 0 || texture.slot > kStaticMaterialLayerCount) {
+          continue;
+        }
+        std::string &path = layer_paths[texture.slot - 1];
+        if (!path.empty() && FoldPath(path) != FoldPath(texture.path)) {
+          AddDiagnostic("programs of '" + shader_entry_name +
+                        "' bind different textures to slot " +
+                        std::to_string(texture.slot));
+          return;
+        }
+        path = texture.path;
+      }
+    }
+    if (!model) {
+      return;
+    }
+
+    std::array<SceneAssetIdentity, kStaticMaterialLayerCount> layers;
+    for (size_t slot = 1; slot <= kStaticMaterialLayerCount; ++slot) {
+      if (!StaticMaterialModelSamplesSlot(*model, uint32_t(slot))) {
+        continue;
+      }
+      const std::string &path = layer_paths[slot - 1];
+      const StaticMaterialFallbackReason reason =
+          path.empty() ? StaticMaterialFallbackReason::kTextureResourceMissing
+                       : ResolveTexture(path, layers[slot - 1]);
+      if (reason != StaticMaterialFallbackReason::kNone) {
+        AddDiagnostic("layer slot " + std::to_string(slot) + " ('" + path +
+                      "') of '" + shader_entry_name + "' is " +
+                      StaticMaterialFallbackReasonName(reason));
+        return;
+      }
+    }
+    material.model = *model;
+    material.layer_textures = std::move(layers);
+  }
+
   void Count(const std::vector<StaticSubsetMaterial> &materials) {
     for (const StaticSubsetMaterial &material : materials) {
       ++stats_.material_binding_count;
@@ -778,6 +915,9 @@ private:
         ++stats_.textured_material_count;
         if (material.layered) {
           ++stats_.layered_material_count;
+        }
+        if (material.decoded_layers()) {
+          ++stats_.decoded_layered_material_count;
         }
       } else {
         ++stats_.material_fallback_counts[static_cast<size_t>(
@@ -799,6 +939,7 @@ private:
       std::string,
       std::shared_ptr<const std::vector<StaticSubsetMaterial>>>
       material_cache_;
+  std::unordered_map<uint32_t, std::optional<uint64_t>> pixel_shader_hashes_;
 };
 
 std::optional<VisualMesh> ResolveVisualMesh(
@@ -1077,6 +1218,58 @@ bool AppendGroupInstances(
 }
 
 } // namespace
+
+StaticMaterialModel FindLayeredPixelShaderModel(uint64_t pixel_shader_hash) {
+  // HashXenonShaderCode of the decoded lit pixel shaders. Each family has a
+  // second program that only adds a point light (SP_02 database indices in
+  // the comments).
+  struct DecodedPixelShader {
+    uint64_t hash;
+    StaticMaterialModel model;
+  };
+  static constexpr DecodedPixelShader kDecodedPixelShaders[] = {
+      {0xdf1c7f553809eb9bULL, StaticMaterialModel::kWalkwaySnowStones}, // 492
+      {0xd5051113766ad344ULL, StaticMaterialModel::kWalkwaySnowStones}, // 739
+      {0x4fa71422f985ee30ULL, StaticMaterialModel::kStonesSnowStones},  // 68
+      {0xcf7ced2126fcf22aULL, StaticMaterialModel::kStonesSnowStones},  // 1004
+  };
+  for (const DecodedPixelShader &shader : kDecodedPixelShaders) {
+    if (shader.hash == pixel_shader_hash) {
+      return shader.model;
+    }
+  }
+  return StaticMaterialModel::kDiffuse;
+}
+
+bool StaticMaterialModelSamplesSlot(StaticMaterialModel model,
+                                    uint32_t slot) {
+  switch (model) {
+  case StaticMaterialModel::kWalkwaySnowStones:
+    // Stone, snow, and the occlusion map.
+    return slot >= 1 && slot <= 3;
+  case StaticMaterialModel::kStonesSnowStones:
+    // Stone, snow, the occlusion map, and the snow mask.
+    return slot >= 1 && slot <= 4;
+  case StaticMaterialModel::kDiffuse:
+  case StaticMaterialModel::kCount:
+    break;
+  }
+  return false;
+}
+
+const char *StaticMaterialModelName(StaticMaterialModel model) {
+  switch (model) {
+  case StaticMaterialModel::kDiffuse:
+    return "diffuse";
+  case StaticMaterialModel::kWalkwaySnowStones:
+    return "walkway-snow-stones";
+  case StaticMaterialModel::kStonesSnowStones:
+    return "stones-snow-stones";
+  case StaticMaterialModel::kCount:
+    break;
+  }
+  return "unknown";
+}
 
 const char *StaticMaterialFallbackReasonName(
     StaticMaterialFallbackReason reason) {

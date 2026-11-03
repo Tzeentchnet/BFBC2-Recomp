@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -29,6 +30,8 @@ struct StaticSceneLoadStats {
   // Textured subsets whose material blends several layers, so the selected
   // base layer approximates it.
   size_t layered_material_count = 0;
+  // Layered subsets whose shader is a decoded model with resolved layers.
+  size_t decoded_layered_material_count = 0;
   std::array<size_t, static_cast<size_t>(
                          StaticMaterialFallbackReason::kCount)>
       material_fallback_counts{};
@@ -38,6 +41,14 @@ struct StaticSceneLoadStats {
 
 const char *StaticMaterialFallbackReasonName(
     StaticMaterialFallbackReason reason);
+
+// The decoded model of a lit pixel shader, by HashXenonShaderCode, or
+// kDiffuse when it has not been decoded.
+StaticMaterialModel FindLayeredPixelShaderModel(uint64_t pixel_shader_hash);
+// Whether a layered model samples a layer texture at guest sampler slot
+// `slot` (1-4).
+bool StaticMaterialModelSamplesSlot(StaticMaterialModel model, uint32_t slot);
+const char *StaticMaterialModelName(StaticMaterialModel model);
 
 bool LoadStaticScene(const EffectivePackageView &package_view,
                      std::vector<StaticSceneInstance> &instances,

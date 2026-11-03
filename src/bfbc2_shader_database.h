@@ -35,6 +35,9 @@ struct ShaderDatabaseLimits {
 // One D3DVERTEXELEMENT9 of a vertex shader's declaration. BFBC2 tags every
 // element TEXCOORD with a distinct usage index; the vertex shader's input
 // table names the indices it reads.
+// D3DDECLTYPE_FLOAT16_2 on Xenos.
+inline constexpr uint32_t kXenonDeclTypeFloat16x2 = 0x2C235F;
+
 struct XenonVertexElement {
   uint16_t stream = 0;
   uint16_t offset = 0;
@@ -142,5 +145,9 @@ bool ParseShaderParameterTextures(std::span<const uint8_t> block,
 
 bool ParseXenonShaderCode(std::span<const uint8_t> code,
                           XenonShaderCode &result, std::string &error);
+
+// FNV-1a of the microcode dwords and literal float bits, in host order.
+// Names a shader's computation independently of its database index.
+uint64_t HashXenonShaderCode(const XenonShaderCode &code);
 
 } // namespace bfbc2

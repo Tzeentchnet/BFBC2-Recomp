@@ -370,6 +370,8 @@ bool DecodeXenonStaticMesh(std::span<const uint8_t> input,
     StaticMeshSubset subset;
     subset.name = source.name;
     subset.has_texcoords = source.vertex_stride >= 12;
+    subset.has_texcoord1 =
+        source.vertex_stride == kStaticMeshTexcoord1Stride;
     subset.vertices.reserve(source.vertex_count);
     for (size_t vertex_index = 0; vertex_index < source.vertex_count;
          ++vertex_index) {
@@ -405,6 +407,21 @@ bool DecodeXenonStaticMesh(std::span<const uint8_t> input,
         }
         if (coordinate_policy.flip_texture_v) {
           vertex.texcoord[1] = 1.0f - vertex.texcoord[1];
+        }
+      }
+      if (subset.has_texcoord1) {
+        const size_t texcoord_offset = offset + kStaticMeshTexcoord1Offset;
+        vertex.texcoord1[0] =
+            DecodeHalf(LoadU16BigEndian(input, texcoord_offset));
+        vertex.texcoord1[1] =
+            DecodeHalf(LoadU16BigEndian(input, texcoord_offset + 2));
+        if (!std::isfinite(vertex.texcoord1[0]) ||
+            !std::isfinite(vertex.texcoord1[1])) {
+          error = "MeshData contains a non-finite rigid texture coordinate";
+          return false;
+        }
+        if (coordinate_policy.flip_texture_v) {
+          vertex.texcoord1[1] = 1.0f - vertex.texcoord1[1];
         }
       }
       subset.vertices.push_back(vertex);

@@ -217,6 +217,16 @@ bool RunShaderCode() {
   CHECK((code.literals == std::vector<float>{0.5f, 1.0f, 2.0f, 0.0f}));
   CHECK((code.ucode ==
          std::vector<uint32_t>{0x11223344, 0x55667788, 0x99AABBCC}));
+  // The hash covers the microcode and the literals, not the constant table.
+  const uint64_t hash = bfbc2::HashXenonShaderCode(code);
+  bfbc2::XenonShaderCode changed = code;
+  changed.constants.clear();
+  CHECK(bfbc2::HashXenonShaderCode(changed) == hash);
+  changed.literals[0] = 0.25f;
+  CHECK(bfbc2::HashXenonShaderCode(changed) != hash);
+  changed = code;
+  changed.ucode[2] ^= 1;
+  CHECK(bfbc2::HashXenonShaderCode(changed) != hash);
 
   auto wrong_magic = valid;
   wrong_magic[0] = 0x11;
@@ -407,6 +417,27 @@ bool RunCorpus(const std::filesystem::path &path) {
     }
   }
   CHECK(found_occlusion_slot);
+  // The lit programs' pixel shaders hash to the values that
+  // FindLayeredPixelShaderModel recognizes; the depth-only program samples
+  // nothing.
+  std::vector<uint64_t> lit_hashes;
+  for (uint16_t program_index : group->programs) {
+    bfbc2::XenonShaderCode code;
+    CHECK(bfbc2::ParseXenonShaderCode(
+        database.pixel_shaders[database.programs[program_index].pixel_shader]
+            .code,
+        code, error));
+    if (std::any_of(code.constants.begin(), code.constants.end(),
+                    [](const bfbc2::XenonShaderConstant &constant) {
+                      return constant.register_set ==
+                             bfbc2::XenonShaderRegisterSet::kSampler;
+                    })) {
+      lit_hashes.push_back(bfbc2::HashXenonShaderCode(code));
+    }
+  }
+  std::sort(lit_hashes.begin(), lit_hashes.end());
+  CHECK((lit_hashes ==
+         std::vector<uint64_t>{0xd5051113766ad344ULL, 0xdf1c7f553809eb9bULL}));
   std::fprintf(stdout,
                "parsed %zu shader containers and %zu vertex elements; %zu "
                "program texture slots are sampler registers, %zu are not "

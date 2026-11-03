@@ -776,4 +776,21 @@ bool ParseXenonShaderCode(std::span<const uint8_t> code,
   return true;
 }
 
+uint64_t HashXenonShaderCode(const XenonShaderCode &code) {
+  uint64_t hash = 14695981039346656037ULL;
+  const auto append = [&](uint32_t value) {
+    for (int shift = 0; shift < 32; shift += 8) {
+      hash ^= (value >> shift) & 0xFF;
+      hash *= 1099511628211ULL;
+    }
+  };
+  for (uint32_t dword : code.ucode) {
+    append(dword);
+  }
+  for (float literal : code.literals) {
+    append(std::bit_cast<uint32_t>(literal));
+  }
+  return hash;
+}
+
 } // namespace bfbc2

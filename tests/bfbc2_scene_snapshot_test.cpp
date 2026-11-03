@@ -156,6 +156,17 @@ bool ClassifiesStaticFrames() {
   // Placements the guest did not draw do not block the frame.
   coverage.main_instances = {0, 3};
   CHECK(classify(coverage) == StaticFrameDecision::kNative);
+  // A layered subset is a substitute unless its model was decoded.
+  {
+    auto layered = std::make_shared<std::vector<bfbc2::StaticSubsetMaterial>>(
+        *(*instances)[3].subset_materials);
+    (*layered)[0].layered = true;
+    (*instances)[3].subset_materials = layered;
+    CHECK(classify(coverage) == StaticFrameDecision::kSubstituteMaterial);
+    (*layered)[0].model = bfbc2::StaticMaterialModel::kStonesSnowStones;
+    CHECK((*layered)[0].decoded_layers());
+    CHECK(classify(coverage) == StaticFrameDecision::kNative);
+  }
   (*instances)[3].subset_materials = nullptr;
   CHECK(classify(coverage) == StaticFrameDecision::kSubstituteMaterial);
   coverage.main_instances = {4};

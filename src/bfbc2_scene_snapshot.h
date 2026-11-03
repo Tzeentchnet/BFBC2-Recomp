@@ -48,6 +48,24 @@ enum class StaticMaterialFallbackReason : uint8_t {
   kCount,
 };
 
+// How the native shader computes a subset's albedo. The layered models are
+// hand-decoded guest pixel shaders, recognized by their microcode hash; see
+// "Layered material decode" in docs/Implementation/NativeRenderingPlan.md.
+enum class StaticMaterialModel : uint8_t {
+  // The diffuse texture on the mesh's tiling texture coordinates.
+  kDiffuse,
+  // BuildingBlocks_Walkway_SnowStones: world-space triplanar stone with
+  // snow on upward faces.
+  kWalkwaySnowStones,
+  // BuildingBlocks_Stones_SnowStones: inverted stone with a masked snow
+  // overlay.
+  kStonesSnowStones,
+  kCount,
+};
+
+// Guest sampler slots 1-4 of a layered model, in slot order.
+inline constexpr size_t kStaticMaterialLayerCount = 4;
+
 struct StaticSubsetMaterial {
   std::string subset_name;
   SceneAssetIdentity diffuse_texture;
@@ -56,18 +74,28 @@ struct StaticSubsetMaterial {
   // The shader blends several color layers through masks; the diffuse
   // texture, if any, is only the base layer.
   bool layered = false;
+  // Set only for a textured subset whose shader is a decoded layered model
+  // and whose layer textures all resolved.
+  StaticMaterialModel model = StaticMaterialModel::kDiffuse;
+  // Layer textures by guest sampler slot minus one; slots the model does
+  // not sample are empty.
+  std::array<SceneAssetIdentity, kStaticMaterialLayerCount> layer_textures;
 
   bool textured() const {
     return fallback_reason == StaticMaterialFallbackReason::kNone;
   }
+  bool decoded_layers() const {
+    return textured() && model != StaticMaterialModel::kDiffuse;
+  }
   // The native draw would not reproduce the guest's material: an untextured
-  // subset is drawn with the diagnostic material, and a layered one with its
-  // base layer only. Depth-only subsets are skipped, not substituted.
+  // subset is drawn with the diagnostic material, and a layered one without
+  // a decoded model with its base layer only. Depth-only subsets are
+  // skipped, not substituted.
   bool substitute() const {
     if (fallback_reason == StaticMaterialFallbackReason::kDepthOnlySubset) {
       return false;
     }
-    return !textured() || layered;
+    return !textured() || (layered && !decoded_layers());
   }
 };
 

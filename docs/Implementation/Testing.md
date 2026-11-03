@@ -255,9 +255,14 @@ drawn with substitute materials.
 -NativeRenderAllowSubstituteMaterials`, static mode only) is a diagnostic
 relaxation: it renders `substitute-material` frames with the base layer or
 the fallback checker, and counts them in `substituted`. The startup log
-reports `classified 23/45 unique color subsets (15 layered)` for SP_02, then
-one `BFBC2 static material:` line with the candidate textures for each
-ambiguous subset.
+reports `classified 23/45 unique color subsets (15 layered, 5 decoded) for
+12 textures` for SP_02, then one `BFBC2 static material:` line with the
+candidate textures for each ambiguous subset. Decoded layered subsets are
+rendered with their model and do not count as substitutes; the first native
+frame logs `70 draws (36 decoded layered, 20 textured, 14 fallback, ...)`.
+Strict SP_02 runs still yield `substitute-material` for the other layered
+props. See
+[layered material rendering](./NativeRenderingPlan.md#layered-material-rendering).
 
 Since the material gate, strict SP_02 runs are never native: at frame 1800
 the summary reads `native=0` with `incomplete=744 substitute-material=1056`.
