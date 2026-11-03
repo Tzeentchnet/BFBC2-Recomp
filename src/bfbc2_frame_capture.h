@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -27,6 +28,14 @@ class Runtime;
 }
 
 namespace bfbc2 {
+
+// The main-pass camera of one command frame: eye position and the camera
+// z axis (view forward is -camera_z).
+struct MainPassCamera {
+  uint64_t token = 0;
+  std::array<float, 3> eye{};
+  std::array<float, 3> camera_z{};
+};
 
 // Publishes one scene snapshot per command-processor swap. Draw observations
 // and the command swap both run on the command-processor thread, so the camera
@@ -52,6 +61,12 @@ public:
   std::shared_ptr<const SceneSnapshot> latest() const {
     return collector_.latest();
   }
+  // Camera of the latest command frame that had a main pass.
+  std::optional<MainPassCamera> latest_camera() const;
+  // Dumps the next command frame's per-draw constants to path, in the
+  // bfbc2_native_render_constant_dump_frame format. Returns false while a
+  // dump is pending.
+  bool RequestConstantDump(std::string path);
   // Token of the most recent command swap. A snapshot whose frame_token
   // differs was not published for the frame being presented.
   uint64_t command_frame_token() const {
@@ -107,6 +122,10 @@ private:
   std::vector<uint32_t> constant_dump_;
   uint32_t constant_dump_draws_ = 0;
   bool constant_dump_written_ = false;
+  mutable std::mutex camera_mutex_;
+  std::optional<MainPassCamera> latest_camera_;
+  std::mutex dump_request_mutex_;
+  std::string requested_dump_path_;
   SceneCollector collector_;
 };
 

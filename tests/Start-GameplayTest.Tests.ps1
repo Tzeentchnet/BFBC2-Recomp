@@ -525,6 +525,31 @@ Describe "Start-GameplayTest" {
         $global:bfbc2LauncherTest.LaunchArguments.Count | Should Be 0
     }
 
+    It "passes survey options with the native overlay" {
+        & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+            -Level SP_04 -GpuBackend d3d12 -NativeRenderMode overlay -Survey `
+            -SurveyTarget "-175,508,476" -SurveyTargetLabel "walls"
+
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--bfbc2_survey=true") |
+            Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -contains `
+            "--bfbc2_survey_target=-175,508,476") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -match '^--bfbc2_survey_output_dir=') |
+            Should Not BeNullOrEmpty
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--auto_skip_mission_intro=true") |
+            Should Be $true
+    }
+
+    It "rejects survey options without the overlay or without -Survey" {
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -Level SP_04 -Survey } |
+            Should Throw "-Survey requires -NativeRenderMode overlay."
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -Level SP_04 -GpuBackend d3d12 -NativeRenderMode overlay -SurveyTarget "1,2,3" } |
+            Should Throw "-SurveyTarget and -SurveyTargetLabel require -Survey."
+        $global:bfbc2LauncherTest.LaunchArguments.Count | Should Be 0
+    }
+
     It "warns when scalar denormal flushing is explicitly enabled" {
         Mock Write-Warning {}
         & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `

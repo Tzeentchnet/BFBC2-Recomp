@@ -79,6 +79,15 @@ param(
     [ValidateRange(0, 300)]
     [int]$StickScriptAfterIntroSeconds = 0,
 
+    # Manual survey: show the survey panel (F7 cycles the native overlay view,
+    # F8 captures). -SurveyTarget "x,y,z" adds directions to that point.
+    [switch]$Survey,
+
+    [ValidatePattern("^$|^-?[0-9.]+,-?[0-9.]+,-?[0-9.]+$")]
+    [string]$SurveyTarget = "",
+
+    [string]$SurveyTargetLabel = "",
+
     # Start another single-player level, e.g. SP_02. Adds the Server.Level and
     # Client.Level settings and selects the matching package overlay.
     [ValidatePattern("^SP_[0-9]{2}$")]
@@ -113,6 +122,12 @@ if ($TraceGpuFrameAfterIntroSeconds -gt 0 -and ($Level -notin $introSkipLevels -
 }
 if ($StickScript -and ($Level -notin $introSkipLevels -or $KeepIntro)) {
     throw "-StickScript requires the automatic SP_02 or SP_04 intro skip."
+}
+if (($SurveyTarget -or $SurveyTargetLabel) -and -not $Survey) {
+    throw "-SurveyTarget and -SurveyTargetLabel require -Survey."
+}
+if ($Survey -and $NativeRenderMode -ne "overlay") {
+    throw "-Survey requires -NativeRenderMode overlay."
 }
 if ($StickScriptAfterIntroSeconds -gt 0 -and -not $StickScript) {
     throw "-StickScriptAfterIntroSeconds requires -StickScript."
@@ -275,6 +290,17 @@ try {
         }
         if ($NativeRenderCoverageFilter) {
             $arguments += "--bfbc2_native_render_coverage_filter=true"
+        }
+        if ($Survey) {
+            $surveyDirectory = Join-Path $logDir "survey-$runId"
+            $arguments += "--bfbc2_survey=true"
+            $arguments += "--bfbc2_survey_output_dir=`"$surveyDirectory`""
+            if ($SurveyTarget) {
+                $arguments += "--bfbc2_survey_target=$SurveyTarget"
+            }
+            if ($SurveyTargetLabel) {
+                $arguments += "--bfbc2_survey_target_label=`"$SurveyTargetLabel`""
+            }
         }
         if ($NativeRenderAllowSubstituteMaterials) {
             $arguments += "--bfbc2_native_render_allow_substitute_materials=true"

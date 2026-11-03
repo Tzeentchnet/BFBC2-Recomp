@@ -204,7 +204,14 @@ void Bfbc2RecompApp::OnPostLaunchModule(rex::system::XThread *thread) {
   gameplay_test_.Start(runtime(), thread);
 }
 
+void Bfbc2RecompApp::OnCreateDialogs(rex::ui::ImGuiDrawer *drawer) {
+  if (bfbc2::SurveyDialog::Enabled() && drawer) {
+    survey_dialog_ = std::make_unique<bfbc2::SurveyDialog>(drawer, native_renderer_);
+  }
+}
+
 void Bfbc2RecompApp::OnShutdown() {
+  survey_dialog_.reset();
   native_renderer_.Shutdown();
   gameplay_test_.Shutdown();
 }

@@ -25,6 +25,45 @@ policy and strict `static` mode), `7cb62ea` (material gate), `4a099ca`
 after `f043472` (layered material rendering). The latest session added
 one SDK patch (synthetic stick input, below).
 
+### Latest session, part 3: manual survey mode (user-requested workflow)
+
+Scripted navigation is slow, so the user offered to move to a spot in game
+for diagnostics. **Use this before more stick scripting.** Ask the user to
+run, for example:
+
+```powershell
+.\scripts\Start-SurveySession.ps1 -Level SP_04 -Target "-175,508,476" -TargetLabel "BuildingBlocks walls"
+```
+
+- A panel at the top left ([bfbc2_survey.cpp](./src/bfbc2_survey.cpp))
+  shows the live main-pass eye, the target, distance, and how far to turn
+  and look (math in [bfbc2_survey_math.h](./src/bfbc2_survey_math.h), unit
+  test `bfbc2_survey_test`, turn sign checked against the SP_02 stick data).
+- **F7** cycles the native layer: 50% overlay, game only, native opaque
+  (`NativeRenderSystem::SetOverlayAlpha`). **F8** captures: logs
+  `[Survey] capture=N token= eye= camera_z=`, dumps the next frame's
+  constants (`FrameCapture::RequestConstantDump`) to
+  `outuns\survey-<run>\constants-capture-N.bin`, then shows each view in
+  turn with the panel hidden and logs `[Survey] shot capture=N view=V`.
+  [Watch-SurveyCaptures.ps1](./scripts/Watch-SurveyCaptures.ps1) (started
+  by the session script) saves `capture-N-overlay|guest|native.png`
+  (1280x720 client area) in the same folder. The player must hold still
+  for about 8 seconds. The session ends when the window is closed.
+- Launcher: `Start-GameplayTest.ps1 -Survey [-SurveyTarget x,y,z]
+  [-SurveyTargetLabel text]` (requires `-NativeRenderMode overlay`). Cvars:
+  `bfbc2_survey`, `bfbc2_survey_target`, `bfbc2_survey_target_label`,
+  `bfbc2_survey_output_dir`.
+- **SDK patch** [rexglue-immediate-drawer-texture-release.patch](./patches/rexglue-immediate-drawer-texture-release.patch)
+  (last in the initializer): the D3D12 and Vulkan immediate drawers
+  compared an iterator invalidated by `pop_back()` when releasing the last
+  deferred texture. The first ImGui panel in a debug build aborted with
+  `deque iterators incompatible` (run `run-20261102-183432-51f71755.log`).
+  The full patch sequence was re-verified against the working SDK.
+- Verified end to end by an automated SP_04 session
+  (`run-20261102-184028-a2cdf43c.log`): F7 cycled all three views, F8 wrote
+  the dump (2001 draws) and three distinct screenshots, the window closed
+  without an abort report.
+
 ### Latest session, part 2: SP_04 (more open level, user suggestion)
 
 SP_02's start pocket cannot see the walls, so the session moved to SP_04,
@@ -364,8 +403,11 @@ The SDK's `counter_` is not a swap ordinal: it advanced by 3 per frame.
 
 ### Next steps (in order)
 
-1. **Get a guest view of the BuildingBlocks to verify the decode.** SP_04
-   is the best candidate (see part 2): hold the right trigger to fire
+1. **Get a guest view of the BuildingBlocks to verify the decode.** Ask
+   the user to run a survey session (part 3) to the SP_04 walls (or any
+   spot where they can see them) and press F8; then compare the
+   `guest` and `native` screenshots and use the constant dump. SP_04
+   is the best candidate (see part 2). Without the user: hold the right trigger to fire
    during the helicopter ride so the gunner survives (`SyntheticInputStep`
    has `right_trigger`; add `rt=` to the stick script), capture after the
    helicopter turns toward -z (about skip +94 s) and after it lands on the

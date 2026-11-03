@@ -442,6 +442,20 @@ void FrameCapture::ObserveCoverage(
                      candidates[match->candidate].clip);
 }
 
+std::optional<MainPassCamera> FrameCapture::latest_camera() const {
+  std::lock_guard lock(camera_mutex_);
+  return latest_camera_;
+}
+
+bool FrameCapture::RequestConstantDump(std::string path) {
+  std::lock_guard lock(dump_request_mutex_);
+  if (path.empty() || !requested_dump_path_.empty()) {
+    return false;
+  }
+  requested_dump_path_ = std::move(path);
+  return true;
+}
+
 void FrameCapture::WriteConstantDump(uint64_t token) {
   constant_dump_written_ = true;
   const uint32_t file_header[4] = {kDumpMagic, kDumpVersion,
@@ -494,7 +508,18 @@ void FrameCapture::OnCommandSwap(
       census_.EndFrame(observation.frontbuffer_width);
 
   if (frame.main_pass) {
-    collector_.RecordCamera(frame.groups[*frame.main_pass].camera->camera);
+    const XenosCameraCandidate &main_camera =
+        *frame.groups[*frame.main_pass].camera;
+    collector_.RecordCamera(main_camera.camera);
+    MainPassCamera published;
+    published.token = token;
+    const auto &camera_to_world = main_camera.camera_to_world;
+    published.eye = {camera_to_world[12], camera_to_world[13],
+                     camera_to_world[14]};
+    published.camera_z = {camera_to_world[8], camera_to_world[9],
+                          camera_to_world[10]};
+    std::lock_guard lock(camera_mutex_);
+    latest_camera_ = published;
   }
   std::optional<StaticCoverage> coverage;
   if (coverage_index_) {
@@ -518,6 +543,20 @@ void FrameCapture::OnCommandSwap(
   command_frame_token_.store(token, std::memory_order_release);
   if (constant_dump_token_ == token && !constant_dump_written_) {
     WriteConstantDump(token);
+  }
+  {
+    // Requested dumps start with the next frame's draws, which run on this
+    // thread after this swap.
+    std::lock_guard lock(dump_request_mutex_);
+    if (!requested_dump_path_.empty() &&
+        (constant_dump_token_ == 0 || constant_dump_written_)) {
+      constant_dump_path_ = std::move(requested_dump_path_);
+      requested_dump_path_.clear();
+      constant_dump_token_ = token + 1;
+      constant_dump_written_ = false;
+      constant_dump_draws_ = 0;
+      constant_dump_.clear();
+    }
   }
 
   if (!first_command_frame_logged_) {

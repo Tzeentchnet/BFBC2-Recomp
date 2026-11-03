@@ -4,8 +4,10 @@
 
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 
+#include "bfbc2_frame_capture.h"
 #include "bfbc2_package_manifest.h"
 
 namespace rex::graphics {
@@ -73,6 +75,16 @@ public:
              const EffectivePackageView &package_view);
   bool OnPostLaunchModule();
   void Shutdown();
+
+  NativeRenderMode mode() const { return mode_; }
+  // Camera of the latest command frame with a main pass, if capture runs.
+  std::optional<MainPassCamera> LatestCamera() const;
+  // Opacity of the native scene in overlay mode: 0 shows only the emulated
+  // frame, 1 draws the native scene opaque over it.
+  void SetOverlayAlpha(float alpha);
+  float overlay_alpha() const;
+  // Dumps the next command frame's draw constants to path.
+  bool RequestConstantDump(std::string path);
 
 private:
   struct Impl;

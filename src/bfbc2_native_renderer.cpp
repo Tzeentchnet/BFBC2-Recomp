@@ -3,6 +3,7 @@
 #include "bfbc2_native_renderer.h"
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -371,6 +372,7 @@ void ForEachMaterialTexture(const StaticSubsetMaterial &material,
 struct NativeRenderSystem::Impl {
   std::mutex render_mutex;
   FrameCapture frame_capture;
+  std::atomic<float> overlay_alpha{kOverlayAlpha};
   NativeContentStore content_store;
   rex::graphics::nrhi::Device *device = nullptr;
   rex::graphics::nrhi::BindingLayout *diagnostic_layout = nullptr;
@@ -1877,7 +1879,8 @@ void NativeRenderSystem::Overlay(
     const rex::graphics::NativeGuestOutputRenderContext &context) {
   std::lock_guard<std::mutex> lock(impl_->render_mutex);
 
-  if (mode_ != NativeRenderMode::kOverlay) {
+  const float alpha = impl_->overlay_alpha.load(std::memory_order_relaxed);
+  if (mode_ != NativeRenderMode::kOverlay || alpha <= 0.0f) {
     return;
   }
   // Runs after the emulated output has been written for this frame. Draw
@@ -1895,13 +1898,33 @@ void NativeRenderSystem::Overlay(
   context.cmd->SetPipeline(impl_->overlay_pipeline);
   context.cmd->SetRenderTargets(context.guest_output, impl_->depth_target);
   context.cmd->ClearDepth(impl_->depth_target, 1.0f);
-  impl_->DrawStaticScene(context.cmd, *snapshot, kOverlayAlpha,
+  impl_->DrawStaticScene(context.cmd, *snapshot, alpha,
                          impl_->coverage_filter,
                          impl_->first_overlay_frame_logged,
                          NativeRenderModeName(mode_),
                          context.guest_output_width,
                          context.guest_output_height);
   Impl::EndOutputPass(context);
+}
+
+std::optional<MainPassCamera> NativeRenderSystem::LatestCamera() const {
+  if (!started_) {
+    return std::nullopt;
+  }
+  return impl_->frame_capture.latest_camera();
+}
+
+void NativeRenderSystem::SetOverlayAlpha(float alpha) {
+  impl_->overlay_alpha.store(std::clamp(alpha, 0.0f, 1.0f),
+                             std::memory_order_relaxed);
+}
+
+float NativeRenderSystem::overlay_alpha() const {
+  return impl_->overlay_alpha.load(std::memory_order_relaxed);
+}
+
+bool NativeRenderSystem::RequestConstantDump(std::string path) {
+  return started_ && impl_->frame_capture.RequestConstantDump(std::move(path));
 }
 
 } // namespace bfbc2

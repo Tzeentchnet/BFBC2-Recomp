@@ -35,6 +35,7 @@ set(BFBC2_RECOMP_SOURCES
     src/bfbc2_pass_census.cpp
     src/bfbc2_scene_snapshot.cpp
     src/bfbc2_static_scene.cpp
+    src/bfbc2_survey.cpp
     src/bfbc2_xenos_camera.cpp
     src/main.cpp
 )
@@ -57,6 +58,9 @@ if(WIN32 AND TARGET rexruntime)
         LINK_DEPENDS "$<TARGET_FILE:rexruntime>"
     )
 endif()
+
+add_executable(bfbc2_survey_test EXCLUDE_FROM_ALL tests/bfbc2_survey_test.cpp)
+target_include_directories(bfbc2_survey_test PRIVATE src)
 
 add_executable(bfbc2_intro_skip_test EXCLUDE_FROM_ALL tests/bfbc2_intro_skip_test.cpp)
 target_include_directories(bfbc2_intro_skip_test PRIVATE src)
