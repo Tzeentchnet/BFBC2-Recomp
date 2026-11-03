@@ -152,7 +152,17 @@ a debug flycam or teleport. Neither works yet; the findings and tooling:
   [RecompProjects.md](./docs/RecompProjects.md#save-and-storage-device-survey).
   MW2's port seeds its memcard device table after init; our SDK's selector
   and device data already behave as titles expect.
-- **The real frontend does not reach the main menu.** Without
+- **Superseded (2026-11-03): the real frontend does reach the main menu.**
+  `scripts/Start-NormalCampaign.ps1` goes through the stock title screen
+  and menus to New Campaign and Resume Campaign
+  (`normal-20261103-055240-4a66bd6b.log`, `normal-20261103-055747-a8eb0a35.log`;
+  see "Persistent normal campaign flow" above). Those runs differ from the
+  failing ones below in several ways: the isolated settings copy, an explicit
+  signed-in profile (`--selected_user_profile`, `--user_profile_xuid`,
+  `--user_profile_signed_in`), the SDK at `bd227f4`, and Start tapped only
+  while Splash is active. Which of these made the difference is not
+  established. The record of the 2026-11-02 runs follows.
+- **(2026-11-02) The real frontend did not reach the main menu.** Without
   `--auto_start_campaign`, pressing Start on the title screen loads Game
   and then stays black: after one `XamUserGetXUID` the per-frame sign-in
   polling never starts (`run-20261102-212502-frontend.log`). With
@@ -347,11 +357,57 @@ run, for example:
   view). Only occasional frames (tokens 22800, 23400; 18 draws) decode, so
   the native overlay is empty in captures 1-3, 5, 6. Captures 1-3 also
   logged the same stale token 21010 because `latest_camera` keeps the last
-  decoded frame. Fix camera detection first: the six constant dumps there
-  are the data (`analyze_camera_layout.py` on `constants-capture-1.bin`;
-  find the layout the static/instanced wall draws use, e.g. derive VP from
-  WVP and W, or packed 3x4 rows). Then ask the user for one more capture at
-  the same spot.
+  decoded frame. **Fixed (2026-11-03, uncommitted):** those draws carry
+  world-to-clip rows plus the eye (c0-c3 + c4, or c4-c7 + c9);
+  `DecodeXenosViewProjectionCameraConstants` decodes them, and `TargetOf`
+  now ignores stencil bits so coverage still counts static draws. See the
+  plan's "World-to-clip camera layouts". Replaying the six dumps gives one
+  camera per frame in all of them.
+- **Third user survey (2026-11-03, confirms the camera fix live)**:
+  `out/runs/survey-20261103-101421-2316e254`, log
+  `run-20261103-101421-2316e254.log`, built with the fix (uncommitted).
+  Four captures, each with a distinct token: 1 (token 16606, eye
+  (-184.60, 538.76, 523.68), above the town looking down), 2-4 (tokens
+  19899, 20152, 20730, eyes about (-208..-215, 524, 483..490), at the
+  SnowStones walls, the spot where the second survey failed). Replaying the
+  dumps: 264, 140, 75, and 134 draws decoded, each frame one eye plus the
+  near weapon pass; captures 2-4 have **zero** object-layout draws, so the
+  old decoder would have given an empty native layer. The native layer drew
+  in all four. 57 of 61 censuses had a main pass (misses: two at load and
+  two 76-draw frames, tokens 8508 and 10214, probably a menu). The census
+  after capture 1 placed 218 main draws with clip agreement 218/218.
+- **Visual comparison (by eye, not measured):**
+  - Placement matches: native wall tops and outer corners land on the guest
+    walls (capture 4 top edge about y=185, right edge about x=995; capture
+    2 wall top about y=275; capture 1 curved centre wall). The capture-3
+    fallback cylinder sits on the guest's red barrel.
+  - No depth occlusion: native walls run to the bottom of the frame through
+    the ledge the player stands on and hide nearer guest objects (stairs in
+    capture 4, gun, railing). The native layer neither draws terrain nor
+    tests the guest depth, so buried and occluded wall parts show.
+  - **SnowStones texture is wrong**: the guest walls show large,
+    high-contrast rubble stones; the native ones are finer, flatter grey at
+    roughly a third of the stone size (clearest in capture 4). This matches
+    the plan's open item that `BuildingBlocks_Main_SnowStones` (pixel
+    shaders 63 and 751) is drawn as single-layer `Dt_Stonewall_006` on the
+    tiling UV but is probably world-space triplanar like Walkway.
+  - Checker fallbacks remain for unsupported materials/textures (barrels in
+    capture 3, rock/cliff blob in capture 1).
+  - The earlier "native snow top too large and white" concern: on the
+    capture-1 centre wall the white top looks about as wide as the guest's.
+- **Next (recommended):** decode the SnowStones material (triplanar
+  coordinates and layers) and compare against captures 2-4. Native depth
+  occlusion against the guest depth would make overlays easier to read but
+  does not block that.
+- **Checkpoint question during this survey:** no evidence of a save. The
+  log has no `[XContent]` or `PROF_SAVE` lines, but survey launches do not
+  enable `xam_user_profile_trace`, so it could not show one. `PROF_SAVE` on
+  disk was last modified 04:04:44 local, though the 05:56 normal-flow save
+  cycle did not change that time either, so mtime is a weak signal. Survey
+  launches use `--auto_start_campaign`, the path where checkpoint passes
+  were silent before; persistent checkpoints work through
+  `Start-NormalCampaign.ps1`. To check this path, add
+  `-ExtraArguments --xam_user_profile_trace=true`.
 - Capture 4 (token 22755) did draw natively. `2*overlay - guest` recovers
   the native layer (scratch script; noisy where the game moved). The native
   walls cover the same screen region as the guest walls and share the
