@@ -65,6 +65,16 @@ target_include_directories(bfbc2_survey_test PRIVATE src)
 add_executable(bfbc2_intro_skip_test EXCLUDE_FROM_ALL tests/bfbc2_intro_skip_test.cpp)
 target_include_directories(bfbc2_intro_skip_test PRIVATE src)
 
+add_executable(bfbc2_checkpoint_save_gate_test EXCLUDE_FROM_ALL
+    tests/bfbc2_checkpoint_save_gate_test.cpp
+)
+target_include_directories(bfbc2_checkpoint_save_gate_test PRIVATE src)
+
+add_executable(bfbc2_normal_menu_gate_test EXCLUDE_FROM_ALL
+    tests/bfbc2_normal_menu_gate_test.cpp
+)
+target_include_directories(bfbc2_normal_menu_gate_test PRIVATE src)
+
 add_executable(bfbc2_native_renderer_test EXCLUDE_FROM_ALL tests/bfbc2_native_renderer_test.cpp)
 target_include_directories(bfbc2_native_renderer_test PRIVATE src)
 
@@ -129,6 +139,11 @@ target_include_directories(bfbc2_guest_memory_test PRIVATE src)
 add_executable(bfbc2_synthetic_input_test EXCLUDE_FROM_ALL tests/bfbc2_synthetic_input_test.cpp)
 target_link_libraries(bfbc2_synthetic_input_test PRIVATE rex::runtime)
 target_include_directories(bfbc2_synthetic_input_test PRIVATE src)
+
+add_executable(bfbc2_storage_result_lookup_test EXCLUDE_FROM_ALL
+    tests/bfbc2_storage_result_lookup_test.cpp
+)
+target_include_directories(bfbc2_storage_result_lookup_test PRIVATE src)
 
 add_executable(bfbc2_ppc_fpscr_test EXCLUDE_FROM_ALL tests/bfbc2_ppc_fpscr_test.cpp)
 target_link_libraries(bfbc2_ppc_fpscr_test PRIVATE rex::runtime)

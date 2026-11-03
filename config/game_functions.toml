@@ -61,6 +61,9 @@ setjmp_address = 0x82F909B0
 0x82BC7880 = {}
 0x834D6300 = {}
 0x8314BC50 = {}
+0x83152DF0 = {}
+0x83152E00 = {}
+0x83152E10 = {}
 
 # Adjustor thunks in the UI listener table containing 0x82B8E088.
 0x82B8E020 = {}
@@ -147,6 +150,7 @@ setjmp_address = 0x82F909B0
 0x832DDB68 = {}
 0x832DDB80 = {}
 0x832DE070 = {}
+0x8331CF30 = {}
 0x833A8C30 = {}
 0x8345F960 = {}
 0x83488678 = {}

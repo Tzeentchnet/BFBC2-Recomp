@@ -15,19 +15,29 @@ class IntroSkipGate final {
   enum class Timeout { kNone, kIntroNotFound, kSkipUnconfirmed };
 
   bool Arm(std::string_view level, TimePoint now) {
+    if (level == "SP_02") {
+      return ArmScene("CS_11", now);
+    } else if (level == "SP_04") {
+      return ArmScene("CS_26 - Intro", now);
+    }
+    if (phase_ == Phase::kIdle) {
+      phase_ = Phase::kFailed;
+    }
+    return false;
+  }
+
+  bool ArmScene(std::string_view scene, TimePoint now,
+                Clock::duration discovery_timeout = std::chrono::seconds(180)) {
     if (phase_ != Phase::kIdle) {
       return false;
     }
-    if (level == "SP_02") {
-      expected_scene_ = "CS_11";
-    } else if (level == "SP_04") {
-      expected_scene_ = "CS_26 - Intro";
-    } else {
+    if (scene.empty() || discovery_timeout <= Clock::duration::zero()) {
       phase_ = Phase::kFailed;
       return false;
     }
+    expected_scene_ = scene;
     phase_ = Phase::kWaiting;
-    deadline_ = now + std::chrono::seconds(180);
+    deadline_ = now + discovery_timeout;
     return true;
   }
 

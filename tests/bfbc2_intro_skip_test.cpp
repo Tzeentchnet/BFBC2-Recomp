@@ -38,6 +38,13 @@ int main() {
   CHECK(!sp04.TryQueue(1, "CS_11", true, false, 4, UINT32_MAX, start));
   CHECK(sp04.TryQueue(1, "CS_26 - Intro", true, false, 4, UINT32_MAX, start));
 
+  Gate sp01;
+  CHECK(sp01.ArmScene("CS_03", start, 10min));
+  CHECK(sp01.expected_scene() == "CS_03");
+  CHECK(sp01.Expire(start + 9min) == Gate::Timeout::kNone);
+  CHECK(sp01.TryQueue(1, "CS_03", true, false, 4, UINT32_MAX,
+                      start + 9min));
+
   CHECK(gate.Arm("SP_02", start));
   CHECK(gate.expected_scene() == "CS_11");
   CHECK(!gate.TryQueue(1, "CS_12", true, false, 4, UINT32_MAX, start));

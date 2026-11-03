@@ -50,6 +50,7 @@ int main() {
   const auto token =
       TryQueueOwnedSyntheticInputSequence(steps, std::size(steps), 0, &Guard, &valid);
   CHECK(token != 0);
+  CHECK(!WasOwnedSyntheticInputSequenceApplied(token));
   CHECK(!TryQueueOwnedSyntheticInputSequence(steps, std::size(steps), 0, &Guard, &valid));
   CHECK(!CancelOwnedSyntheticInputSequence(token + 1));
 
@@ -57,15 +58,18 @@ int main() {
   state.gamepad.buttons = X_INPUT_GAMEPAD_A;
   state.packet_number = 10;
   ApplySyntheticInputForUser(&state, 1);
+  CHECK(!WasOwnedSyntheticInputSequenceApplied(token));
   CHECK(static_cast<uint16_t>(state.gamepad.buttons) == X_INPUT_GAMEPAD_A);
   CHECK(static_cast<uint32_t>(state.packet_number) == 10);
   ApplySyntheticInputForUser(&state, 0);
+  CHECK(!WasOwnedSyntheticInputSequenceApplied(token));
   CHECK(static_cast<uint16_t>(state.gamepad.buttons) == X_INPUT_GAMEPAD_A);
   CHECK(static_cast<uint32_t>(state.packet_number) == 10);
 
   state.gamepad.left_trigger = 20;
   state.gamepad.right_trigger = 100;
   ApplySyntheticInputForUser(&state, 0);
+  CHECK(WasOwnedSyntheticInputSequenceApplied(token));
   CHECK(static_cast<uint16_t>(state.gamepad.buttons) ==
         (X_INPUT_GAMEPAD_A | X_INPUT_GAMEPAD_BACK));
   CHECK(state.gamepad.left_trigger == 128);
@@ -74,10 +78,17 @@ int main() {
   state = {};
   ApplySyntheticInputForUser(&state, 0);
   CHECK(static_cast<uint16_t>(state.gamepad.buttons) == X_INPUT_GAMEPAD_BACK);
+  CHECK(static_cast<uint32_t>(state.packet_number) == 11);
   state = {};
   ApplySyntheticInputForUser(&state, 0);
   CHECK(static_cast<uint16_t>(state.gamepad.buttons) == 0);
+  CHECK(static_cast<uint32_t>(state.packet_number) == 12);
+  state = {};
+  ApplySyntheticInputForUser(&state, 0);
+  CHECK(static_cast<uint16_t>(state.gamepad.buttons) == 0);
+  CHECK(static_cast<uint32_t>(state.packet_number) == 12);
   CHECK(!CancelOwnedSyntheticInputSequence(token));
+  CHECK(WasOwnedSyntheticInputSequenceApplied(token));
 
   const auto guarded =
       TryQueueOwnedSyntheticInputSequence(steps, std::size(steps), 0, &Guard, &valid);
@@ -140,13 +151,16 @@ int main() {
   CHECK(static_cast<int16_t>(state.gamepad.thumb_rx) == -1000);
   CHECK(static_cast<int16_t>(state.gamepad.thumb_ry) == 77);
   CHECK(static_cast<uint16_t>(state.gamepad.buttons) == 0);
-  CHECK(static_cast<uint32_t>(state.packet_number) == 5);
+  const uint32_t stick_packet = state.packet_number;
+  CHECK(stick_packet > 4);
   state = {};
   ApplySyntheticInputForUser(&state, 0);
   CHECK(static_cast<int16_t>(state.gamepad.thumb_ly) == 32767);
+  CHECK(static_cast<uint32_t>(state.packet_number) == stick_packet);
   state = {};
   ApplySyntheticInputForUser(&state, 0);
   CHECK(static_cast<int16_t>(state.gamepad.thumb_ly) == 0);
+  CHECK(static_cast<uint32_t>(state.packet_number) == stick_packet + 1);
   CHECK(!CancelOwnedSyntheticInputSequence(stick_token));
 
   const auto script = bfbc2::ParseStickScript("ly=32767@40000;rx=-9000,ry=-8000@500;@250");

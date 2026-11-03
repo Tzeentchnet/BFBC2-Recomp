@@ -17,9 +17,12 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -45,8 +48,11 @@
 
 #include "generated/default/bfbc2_recomp_init.h"
 
+#include "bfbc2_checkpoint_save_gate.h"
 #include "bfbc2_guest_memory.h"
 #include "bfbc2_intro_skip.h"
+#include "bfbc2_normal_menu_gate.h"
+#include "bfbc2_storage_result_lookup.h"
 #include "bfbc2_stick_script.h"
 
 REXCVAR_DECLARE(std::string, campaign_level);
@@ -93,6 +99,17 @@ REXCVAR_DEFINE_BOOL(gameplay_memcard_trace, false, "BFBC2/Debug",
 REXCVAR_DEFINE_BOOL(gameplay_save_ui_trace, false, "BFBC2/Debug",
                     "Log the frontend object's save components and flags whenever "
                     "they change (hooks its per-frame update)");
+REXCVAR_DEFINE_STRING(normal_campaign_flow, "off", "BFBC2/Automation",
+                      "Normal Default/Splash/Game frontend flow: off, manual, "
+                      "new_game, or continue");
+REXCVAR_DEFINE_BOOL(normal_campaign_skip_skippable_videos, true, "BFBC2/Automation",
+                    "During a normal automated campaign flow, skip only videos "
+                    "whose guest state reports that they are skippable");
+REXCVAR_DEFINE_BOOL(normal_campaign_drive_to_checkpoint, false, "BFBC2/Automation",
+                    "After entering SP_01 through the normal frontend, drive the "
+                    "bounded first-checkpoint route");
+REXCVAR_DEFINE_STRING(normal_campaign_status_path, "", "BFBC2/Automation",
+                      "Optional JSON status file for the opt-in normal campaign flow");
 REXCVAR_DEFINE_STRING(gameplay_dump_game_image, "", "BFBC2/Debug",
                       "Write Game's loaded image (committed pages from 0x82000000) "
                       "to this file once the frontend exists");
@@ -176,8 +193,20 @@ std::atomic<uint64_t> g_intro_back_value_calls{0};
 std::mutex g_intro_skip_mutex;
 IntroSkipGate g_intro_skip_gate;
 rex::kernel::xam::SyntheticInputToken g_intro_input_token = 0;
+std::atomic<bool> g_normal_checkpoint_monitor_enabled{false};
+std::atomic<bool> g_normal_checkpoint_milestone_seen{false};
+std::atomic<bool> g_normal_cutscene_skip_enabled{false};
 std::mutex g_intro_gamepad_mutex;
-std::map<uint32_t, uint16_t> g_intro_gamepad_buttons;
+struct IntroGamepadSnapshot {
+  uint16_t buttons = 0;
+  int16_t lx = 0;
+  int16_t ly = 0;
+  int16_t rx = 0;
+  int16_t ry = 0;
+
+  bool operator==(const IntroGamepadSnapshot&) const = default;
+};
+std::map<uint32_t, IntroGamepadSnapshot> g_intro_gamepad_snapshots;
 
 struct IntroInputGuardContext {
   uint8_t* base = nullptr;
@@ -498,7 +527,11 @@ void DumpGameImage(rex::Runtime* runtime, const std::string& path) {
 // this+104 and this+16, then creates the storage manager from the string
 // (this+120 holds the result). Traced to learn what the frontend passes.
 constexpr uint32_t kMemCardSetupAddress = 0x833385D0;
-constexpr uint16_t kXInputStart = 0x0010;
+constexpr uint32_t kStorageResultNameLookupAddress = 0x8331CF30;
+constexpr uint32_t kSplashEntryAddress = 0x82DD0000;
+constexpr uint16_t kXInputStart = rex::input::X_INPUT_GAMEPAD_START;
+constexpr uint16_t kXInputA = rex::input::X_INPUT_GAMEPAD_A;
+constexpr uint32_t kMemCardStateOffset = 136;
 PPCFunc* g_memcard_setup = nullptr;
 std::atomic<bool> g_memcard_setup_seen{false};
 std::atomic<bool> g_memcard_taps_allowed{false};
@@ -551,11 +584,99 @@ void TraceMemCardSetup(PPCContext& ctx, uint8_t* base) {
 constexpr uint32_t kFrontendUpdateAddress = 0x82F211B8;
 PPCFunc* g_frontend_update = nullptr;
 
+enum class NormalCampaignFlow {
+  kOff,
+  kManual,
+  kNewGame,
+  kContinue,
+  kInvalid,
+};
+
+NormalCampaignFlow GetNormalCampaignFlow() {
+  const std::string& flow = REXCVAR_GET(normal_campaign_flow);
+  if (flow == "off") {
+    return NormalCampaignFlow::kOff;
+  }
+  if (flow == "manual") {
+    return NormalCampaignFlow::kManual;
+  }
+  if (flow == "new_game") {
+    return NormalCampaignFlow::kNewGame;
+  }
+  if (flow == "continue") {
+    return NormalCampaignFlow::kContinue;
+  }
+  return NormalCampaignFlow::kInvalid;
+}
+
+std::mutex g_normal_campaign_status_mutex;
+
+void WriteNormalCampaignStatus(std::string_view phase, uint32_t frontend = 0,
+                               int32_t storage_user = -1,
+                               std::string_view failure = {},
+                               int32_t memcard_state = -1,
+                               int32_t dialogs = -1) {
+  const std::string& configured_path = REXCVAR_GET(normal_campaign_status_path);
+  if (configured_path.empty()) {
+    return;
+  }
+  std::lock_guard lock(g_normal_campaign_status_mutex);
+  const std::filesystem::path path(configured_path);
+  std::error_code error;
+  if (!path.parent_path().empty()) {
+    std::filesystem::create_directories(path.parent_path(), error);
+    if (error) {
+      REXLOG_ERROR("[NormalFlow] cannot create status directory '{}': {}",
+                   path.parent_path().string(), error.message());
+      return;
+    }
+  }
+  const std::filesystem::path temporary = path.string() + ".tmp";
+  {
+    std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
+    if (!stream) {
+      REXLOG_ERROR("[NormalFlow] cannot write status file '{}'", temporary.string());
+      return;
+    }
+    stream << "{\n"
+           << "  \"schema\": 1,\n"
+           << "  \"phase\": \"" << phase << "\",\n"
+           << "  \"flow\": \"" << REXCVAR_GET(normal_campaign_flow) << "\",\n"
+           << "  \"frontend\": \"" << fmt::format("{:08X}", frontend) << "\",\n"
+           << "  \"storage_user\": " << storage_user << ",\n"
+           << "  \"memcard_state\": " << memcard_state << ",\n"
+           << "  \"dialogs\": " << dialogs << ",\n"
+           << "  \"failure\": \"" << failure << "\"\n"
+           << "}\n";
+    stream.flush();
+    if (!stream) {
+      REXLOG_ERROR("[NormalFlow] cannot flush status file '{}'", temporary.string());
+      return;
+    }
+  }
+#ifdef _WIN32
+  if (!MoveFileExW(temporary.c_str(), path.c_str(),
+                   MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    REXLOG_ERROR("[NormalFlow] cannot publish status file '{}' (error {})",
+                 path.string(), GetLastError());
+    std::filesystem::remove(temporary, error);
+  }
+#else
+  std::filesystem::rename(temporary, path, error);
+  if (error) {
+    REXLOG_ERROR("[NormalFlow] cannot publish status file '{}': {}",
+                 path.string(), error.message());
+    std::filesystem::remove(temporary, error);
+  }
+#endif
+}
+
 void TraceFrontendUpdate(PPCContext& ctx, uint8_t* base) {
   static uint32_t last[12] = {};
   static uint64_t frames = 0;
+  const uint64_t frame = frames++;
   const uint32_t self = ctx.r3.u32;
-  if (frames++ % 30 == 0) {
+  if (frame % 30 == 0) {
     const uint32_t first = REX_LOAD_U32(self + 0x41B28);
     const uint32_t second = REX_LOAD_U32(self + 0x41B2C);
     auto vtable = [base](uint32_t object) { return object ? REX_LOAD_U32(object) : 0u; };
@@ -580,7 +701,7 @@ void TraceFrontendUpdate(PPCContext& ctx, uint8_t* base) {
           "[SaveUi] frame {} frontend 0x{:08X} vtable 0x{:08X} +41B28 0x{:08X} (vt 0x{:08X}) "
           "+41B2C 0x{:08X} (vt 0x{:08X} state {}) +42588 {} numDialogs {} +41B40 0x{:08X} "
           "ui singleton 0x{:08X} storage user {}",
-          frames - 1, now[0], now[1], now[2], now[3], now[4], now[5], int32_t(now[6]), now[7],
+          frame, now[0], now[1], now[2], now[3], now[4], now[5], int32_t(now[6]), now[7],
           int32_t(now[8]), now[9], now[10], int32_t(now[11]));
     }
   }
@@ -713,8 +834,31 @@ void TraceCutsceneInput(PPCContext& ctx, uint8_t* base) {
               action_state
           ? REX_LOAD_U64(action_state + 104)
           : 0;
-  if (REXCVAR_GET(auto_skip_mission_intro) && is_cutscene && event == 31 &&
-      action == 45) {
+  const bool normal_checkpoint_monitor =
+      g_normal_checkpoint_monitor_enabled.load(std::memory_order_relaxed);
+  const bool normal_cutscene_skip =
+      g_normal_cutscene_skip_enabled.load(std::memory_order_relaxed);
+  const bool manage_cutscene_skip =
+      REXCVAR_GET(auto_skip_mission_intro) || normal_cutscene_skip;
+  if ((normal_checkpoint_monitor || manage_cutscene_skip) && is_cutscene &&
+      event == 31 && action == 45) {
+    const uint32_t data = REX_LOAD_U32(object + 12);
+    const uint32_t asset = REX_LOAD_U32(object + 64);
+    const std::string name = ReadCutsceneName(base, asset);
+    const bool skippable = data && REX_LOAD_U8(data + 205) != 0;
+    const bool blocked = REX_LOAD_U8(object + 260) != 0;
+    const uint32_t playback_state = REX_LOAD_U32(object + 68);
+    if (normal_checkpoint_monitor && name == "CS_03" && skippable &&
+        !blocked && playback_state == 4 && state == UINT32_MAX &&
+        !g_normal_checkpoint_milestone_seen.exchange(
+            true, std::memory_order_relaxed)) {
+      REXLOG_INFO(
+          "[NormalFlow] verified SP_01 checkpoint milestone '{}' "
+          "(object 0x{:08X})",
+          name, object);
+    }
+  }
+  if (manage_cutscene_skip && is_cutscene && event == 31 && action == 45) {
     std::lock_guard lock(g_intro_skip_mutex);
     if (g_intro_skip_gate.phase() == IntroSkipGate::Phase::kWaiting) {
       const uint32_t data = REX_LOAD_U32(object + 12);
@@ -733,6 +877,10 @@ void TraceCutsceneInput(PPCContext& ctx, uint8_t* base) {
             steps, std::size(steps), 0, &IsOpeningSceneActive, &g_intro_input_guard);
         if (!g_intro_input_token) {
           g_intro_skip_gate.Cancel();
+          if (normal_cutscene_skip) {
+            g_normal_cutscene_skip_enabled.store(false,
+                                                 std::memory_order_relaxed);
+          }
           REXLOG_ERROR("[IntroSkip] cannot queue Xbox Back: synthetic input is busy");
         } else {
           REXLOG_INFO("[IntroSkip] queued one Xbox Back press for '{}' object=0x{:08X}",
@@ -744,10 +892,14 @@ void TraceCutsceneInput(PPCContext& ctx, uint8_t* base) {
   g_cutscene_input(ctx, base);
   if (is_cutscene) {
     const uint32_t state_after = REX_LOAD_U32(object + 256);
-    if (REXCVAR_GET(auto_skip_mission_intro)) {
+    if (manage_cutscene_skip) {
       std::lock_guard lock(g_intro_skip_mutex);
       if (g_intro_skip_gate.Confirm(object, state, state_after)) {
         CancelIntroInput();
+        if (normal_cutscene_skip) {
+          g_normal_cutscene_skip_enabled.store(false,
+                                               std::memory_order_relaxed);
+        }
         REXLOG_INFO("[IntroSkip] opening skip transition confirmed for object=0x{:08X}",
                     object);
       }
@@ -790,13 +942,23 @@ void TraceIntroGamepadUpdate(PPCContext& ctx, uint8_t* base) {
   if (!REXCVAR_GET(gameplay_intro_trace) || !object) {
     return;
   }
-  const uint16_t buttons = REX_LOAD_U16(object + 16);
+  const IntroGamepadSnapshot current{
+      .buttons = REX_LOAD_U16(object + 16),
+      .lx = static_cast<int16_t>(REX_LOAD_U16(object + 20)),
+      .ly = static_cast<int16_t>(REX_LOAD_U16(object + 22)),
+      .rx = static_cast<int16_t>(REX_LOAD_U16(object + 24)),
+      .ry = static_cast<int16_t>(REX_LOAD_U16(object + 26)),
+  };
   std::lock_guard lock(g_intro_gamepad_mutex);
-  auto& previous = g_intro_gamepad_buttons[object];
-  if (buttons != previous) {
-    REXLOG_INFO("[IntroTrace] gamepad object=0x{:08X} user_slot={} buttons=0x{:04X}->0x{:04X}",
-                object, REX_LOAD_U32(object + 8), previous, buttons);
-    previous = buttons;
+  auto& previous = g_intro_gamepad_snapshots[object];
+  if (current != previous) {
+    REXLOG_INFO(
+        "[IntroTrace] gamepad object=0x{:08X} user_slot={} "
+        "buttons=0x{:04X}->0x{:04X} sticks=({},{} {},{})->({},{} {},{})",
+        object, REX_LOAD_U32(object + 8), previous.buttons, current.buttons,
+        previous.lx, previous.ly, previous.rx, previous.ry, current.lx,
+        current.ly, current.rx, current.ry);
+    previous = current;
   }
 }
 
@@ -2981,12 +3143,13 @@ void PendingGameFunction8331CF30(PPCContext& ctx, uint8_t* base) {
   const uint32_t target = index <= 33 ? REX_LOAD_U32(0x8331CF54 + index * 4) : 0x8331D174;
   const uint32_t lis = REX_LOAD_U32(target);
   const uint32_t addi = REX_LOAD_U32(target + 4);
-  if ((lis & 0xFFFF0000) != 0x3D600000 || (addi & 0xFFFF0000) != 0x386B0000) {
+  const auto decoded = DecodeStorageResultLookupInstructions(lis, addi);
+  if (!decoded) {
     REX_FATAL("0x8331CF30 case 0x{:08X} is not lis/addi ({:08X} {:08X})", target, lis, addi);
     return;
   }
-  ctx.r11.s64 = static_cast<int32_t>((lis & 0xFFFF) << 16);
-  ctx.r3.s64 = ctx.r11.s64 + static_cast<int16_t>(addi & 0xFFFF);
+  ctx.r11.s64 = decoded->r11;
+  ctx.r3.s64 = decoded->r3;
 }
 
 // 0x83053CE0: argument-shifting thunk, tail-branches to 0x834ED090.
@@ -3002,6 +3165,12 @@ void PendingGameFunction83053CE0(PPCContext& ctx, uint8_t* base) {
 // bad sample is simply dropped.
 struct StackSample {
   uint32_t thread_id;
+  uint32_t thread_object;
+  uint32_t sp;
+  uint32_t r3;
+  uint32_t r4;
+  uint32_t r30;
+  uint32_t r31;
   uint32_t frames[7];  // lr, then up to six saved return addresses
 };
 
@@ -3081,6 +3250,12 @@ bool SampleThread(rex::Runtime* runtime, rex::system::XThread* thread, StackSamp
     return false;
   }
   out->thread_id = thread->thread_id();
+  out->thread_object = thread->guest_object();
+  out->sp = sp;
+  out->r3 = ctx->r3.u32;
+  out->r4 = ctx->r4.u32;
+  out->r30 = ctx->r30.u32;
+  out->r31 = ctx->r31.u32;
   out->frames[0] = ctx->lr;
   for (int i = 1; i < 7; ++i) {
     uint32_t next_sp = 0;
@@ -3092,6 +3267,61 @@ bool SampleThread(rex::Runtime* runtime, rex::system::XThread* thread, StackSamp
     sp = next_sp;
   }
   return true;
+}
+
+size_t LogStorageLockWaiters(
+    rex::Runtime* runtime,
+    const std::vector<rex::system::object_ref<rex::system::XThread>>& threads) {
+  constexpr uint32_t kLockWrapperEnterReturn = 0x82BDA7EC;
+  constexpr uint32_t kFrontendLockWrapperReturn = 0x83514920;
+  constexpr uint32_t kStorageWorkerLockWrapperReturn = 0x83516C0C;
+  size_t waiters = 0;
+  for (const auto& thread : threads) {
+    StackSample sample{};
+    if (!SampleThread(runtime, thread.get(), &sample)) {
+      continue;
+    }
+    const bool in_lock_wrapper =
+        sample.frames[0] == kLockWrapperEnterReturn ||
+        std::find(std::begin(sample.frames), std::end(sample.frames),
+                  kFrontendLockWrapperReturn) != std::end(sample.frames) ||
+        std::find(std::begin(sample.frames), std::end(sample.frames),
+                  kStorageWorkerLockWrapperReturn) != std::end(sample.frames);
+    if (!in_lock_wrapper) {
+      continue;
+    }
+
+    const uint32_t critical_section = sample.r31;
+    uint32_t header = 0;
+    uint32_t signal_state = 0;
+    uint32_t lock_count = 0;
+    uint32_t recursion_count = 0;
+    uint32_t owner = 0;
+    uint32_t wrapper_count = 0;
+    uint32_t timeout = 0;
+    const bool readable =
+        critical_section >= 0x1000 &&
+        SafeReadGuestU32(runtime, critical_section, &header) &&
+        SafeReadGuestU32(runtime, critical_section + 4, &signal_state) &&
+        SafeReadGuestU32(runtime, critical_section + 16, &lock_count) &&
+        SafeReadGuestU32(runtime, critical_section + 20, &recursion_count) &&
+        SafeReadGuestU32(runtime, critical_section + 24, &owner) &&
+        SafeReadGuestU32(runtime, critical_section + 32, &wrapper_count) &&
+        SafeReadGuestU32(runtime, sample.r30, &timeout);
+    REXLOG_INFO(
+        "[StorageLock] waiter thread={} object=0x{:08X} sp=0x{:08X} r3=0x{:08X} "
+        "r4=0x{:08X} r30=0x{:08X} r31=0x{:08X} lock=0x{:08X} readable={} "
+        "type={} signal={} lock_count={} recursion={} owner=0x{:08X} wrapper_count={} "
+        "timeout={} stack={:08X} {:08X} {:08X} {:08X} {:08X} {:08X} {:08X}",
+        sample.thread_id, sample.thread_object, sample.sp, sample.r3, sample.r4, sample.r30,
+        sample.r31, critical_section, readable, header >> 24, int32_t(signal_state),
+        int32_t(lock_count), int32_t(recursion_count), owner, int32_t(wrapper_count),
+        int32_t(timeout), sample.frames[0], sample.frames[1], sample.frames[2], sample.frames[3],
+        sample.frames[4], sample.frames[5], sample.frames[6]);
+    ++waiters;
+  }
+  REXLOG_INFO("[StorageLock] captured {} lock-wrapper waiter(s)", waiters);
+  return waiters;
 }
 
 void RunGuestSampler(rex::Runtime* runtime, std::atomic<bool>& stop,
@@ -3219,7 +3449,7 @@ constexpr PendingGameFunction kPendingGameFunctions[] = {
     {0x82EAFC18, &PendingGameFunction82EAFC18}, {0x82EB0558, &PendingGameFunction82EB0558},
     {0x82EB0AC8, &PendingGameFunction82EB0AC8}, {0x82EB2928, &PendingGameFunction82EB2928},
     {0x82EB2940, &PendingGameFunction82EB2940}, {0x83053CC8, &PendingGameFunction83053CC8},
-    {0x83053CE0, &PendingGameFunction83053CE0}, {0x8331CF30, &PendingGameFunction8331CF30},
+    {0x83053CE0, &PendingGameFunction83053CE0},
 };
 
 }  // namespace
@@ -3229,6 +3459,29 @@ GameplayTest::~GameplayTest() {
 }
 
 void GameplayTest::Start(rex::Runtime* runtime, rex::system::XThread* thread) {
+  if (runtime && runtime->function_dispatcher()->GetFunction(kMemCardSetupAddress)) {
+    auto* dispatcher = runtime->function_dispatcher();
+    if (!dispatcher->SetFunction(kStorageResultNameLookupAddress,
+                                 &PendingGameFunction8331CF30)) {
+      REX_FATAL("Cannot register required BFBC2 storage-result lookup 0x{:08X}",
+                kStorageResultNameLookupAddress);
+      return;
+    }
+  }
+  const NormalCampaignFlow normal_flow = GetNormalCampaignFlow();
+  if (normal_flow == NormalCampaignFlow::kInvalid) {
+    REXLOG_ERROR("--normal_campaign_flow must be off, manual, new_game, or continue");
+    return;
+  }
+  const bool observe_normal_frontend = normal_flow != NormalCampaignFlow::kOff;
+  const bool automate_normal_frontend =
+      normal_flow == NormalCampaignFlow::kNewGame ||
+      normal_flow == NormalCampaignFlow::kContinue;
+  g_normal_checkpoint_monitor_enabled.store(false,
+                                             std::memory_order_relaxed);
+  g_normal_checkpoint_milestone_seen.store(false,
+                                            std::memory_order_relaxed);
+  g_normal_cutscene_skip_enabled.store(false, std::memory_order_relaxed);
   if (REXCVAR_GET(guest_sampler) && runtime && !sampler_thread_.joinable()) {
     sampler_thread_ = std::thread([this, runtime]() {
       RunGuestSampler(runtime, stop_requested_, monitor_condition_, monitor_mutex_);
@@ -3244,24 +3497,143 @@ void GameplayTest::Start(rex::Runtime* runtime, rex::system::XThread* thread) {
     }
   }
   if ((REXCVAR_GET(gameplay_memcard_trace) || !REXCVAR_GET(gameplay_call_trace).empty() ||
-       REXCVAR_GET(gameplay_save_ui_trace)) &&
+       REXCVAR_GET(gameplay_save_ui_trace) || observe_normal_frontend) &&
       runtime && !memcard_thread_.joinable()) {
-    memcard_thread_ = std::thread([this, runtime]() {
+    memcard_thread_ = std::thread(
+        [this, runtime, normal_flow, observe_normal_frontend,
+         automate_normal_frontend]() {
       auto wait_or_stop = [this](std::chrono::milliseconds duration) {
         std::unique_lock lock(monitor_mutex_);
         return monitor_condition_.wait_for(lock, duration,
                                            [this]() { return stop_requested_.load(); });
       };
+      auto tap_button = [&](std::string_view category, std::string_view target,
+                            std::string_view button_name, uint16_t button,
+                            bool* applied_out = nullptr) {
+        rex::kernel::xam::SyntheticInputStep hold[16]{};
+        for (auto& entry : hold) {
+          entry.buttons = button;
+          entry.poll_count = UINT32_MAX;
+        }
+        g_memcard_taps_allowed.store(true);
+        const auto token = rex::kernel::xam::TryQueueOwnedSyntheticInputSequence(
+            hold, std::size(hold), 0, &IsStickScriptAllowed,
+            &g_memcard_taps_allowed);
+        const bool stopped = wait_or_stop(std::chrono::milliseconds(250));
+        if (token) {
+          rex::kernel::xam::CancelOwnedSyntheticInputSequence(token);
+        }
+        g_memcard_taps_allowed.store(false);
+        const bool applied =
+            rex::kernel::xam::WasOwnedSyntheticInputSequenceApplied(token);
+        if (applied_out) {
+          *applied_out = applied;
+        }
+        REXLOG_INFO("[{}] tapped {} {} ({})", category, target, button_name,
+                    !token ? "input busy" : applied ? "applied" : "not polled");
+        return stopped;
+      };
+      auto pulse_button = [&](std::string_view category,
+                              std::string_view target,
+                              std::string_view button_name, uint16_t button,
+                              bool* applied_out = nullptr) {
+        const rex::kernel::xam::SyntheticInputStep pulse[] = {
+            {button, 5},
+            {0, 15},
+        };
+        g_memcard_taps_allowed.store(true);
+        const auto token = rex::kernel::xam::TryQueueOwnedSyntheticInputSequence(
+            pulse, std::size(pulse), 0, &IsStickScriptAllowed,
+            &g_memcard_taps_allowed);
+        const bool stopped = wait_or_stop(std::chrono::milliseconds(250));
+        if (token) {
+          rex::kernel::xam::CancelOwnedSyntheticInputSequence(token);
+        }
+        g_memcard_taps_allowed.store(false);
+        const bool applied =
+            rex::kernel::xam::WasOwnedSyntheticInputSequenceApplied(token);
+        if (applied_out) {
+          *applied_out = applied;
+        }
+        REXLOG_INFO("[{}] pulsed {} {} ({})", category, target, button_name,
+                    !token ? "input busy" : applied ? "applied" : "not polled");
+        return stopped;
+      };
+      auto tap_left_stick_y = [&](std::string_view category,
+                                  std::string_view target, int16_t value,
+                                  bool* applied_out = nullptr) {
+        rex::kernel::xam::SyntheticInputStep hold[16]{};
+        for (auto& entry : hold) {
+          entry.poll_count = UINT32_MAX;
+          entry.thumb_ly = value;
+        }
+        g_memcard_taps_allowed.store(true);
+        const auto token = rex::kernel::xam::TryQueueOwnedSyntheticInputSequence(
+            hold, std::size(hold), 0, &IsStickScriptAllowed,
+            &g_memcard_taps_allowed);
+        const bool stopped = wait_or_stop(std::chrono::seconds(1));
+        if (token) {
+          rex::kernel::xam::CancelOwnedSyntheticInputSequence(token);
+        }
+        g_memcard_taps_allowed.store(false);
+        const bool applied =
+            rex::kernel::xam::WasOwnedSyntheticInputSequenceApplied(token);
+        if (applied_out) {
+          *applied_out = applied;
+        }
+        REXLOG_INFO("[{}] tapped {} left stick Y={} ({})", category, target,
+                    value,
+                    !token ? "input busy" : applied ? "applied" : "not polled");
+        return stopped;
+      };
+      auto tap_start = [&](std::string_view category, std::string_view target) {
+        return tap_button(category, target, "Start", kXInputStart);
+      };
       auto* dispatcher = runtime->function_dispatcher();
+      bool announced_splash_skip = false;
+      auto next_splash_tap = std::chrono::steady_clock::now();
       while (!(g_memcard_setup = dispatcher->GetFunction(kMemCardSetupAddress))) {
+        const auto now = std::chrono::steady_clock::now();
+        if (automate_normal_frontend &&
+            REXCVAR_GET(normal_campaign_skip_skippable_videos) &&
+            now >= next_splash_tap &&
+            dispatcher->GetFunction(kSplashEntryAddress)) {
+          next_splash_tap = now + std::chrono::seconds(2);
+          if (!announced_splash_skip) {
+            announced_splash_skip = true;
+            REXLOG_INFO("[NormalFlow] tapping Start only while Splash.xex is active");
+            WriteNormalCampaignStatus("skipping_splash");
+          }
+          if (tap_start("NormalFlow", "Splash")) {
+            return;
+          }
+          continue;
+        }
         if (wait_or_stop(std::chrono::milliseconds(50))) {
           return;
         }
       }
+      if (dispatcher->GetFunction(kStorageResultNameLookupAddress) !=
+              &PendingGameFunction8331CF30 &&
+          !dispatcher->SetFunction(kStorageResultNameLookupAddress,
+                                   &PendingGameFunction8331CF30)) {
+        REX_FATAL("Cannot register required BFBC2 storage-result lookup 0x{:08X}",
+                  kStorageResultNameLookupAddress);
+        return;
+      }
       if (!REXCVAR_GET(gameplay_call_trace).empty()) {
         InstallCallTrace(dispatcher, REXCVAR_GET(gameplay_call_trace));
       }
-      if (REXCVAR_GET(gameplay_save_ui_trace)) {
+      const bool normal_cutscene_hooks =
+          automate_normal_frontend &&
+          (REXCVAR_GET(normal_campaign_skip_skippable_videos) ||
+           REXCVAR_GET(normal_campaign_drive_to_checkpoint));
+      if ((REXCVAR_GET(gameplay_intro_trace) || normal_cutscene_hooks) &&
+          !InstallCutsceneTrace(dispatcher)) {
+        REXLOG_ERROR("Gameplay intro hooks could not be installed");
+        return;
+      }
+      if (REXCVAR_GET(gameplay_save_ui_trace) || observe_normal_frontend) {
         g_frontend_update = dispatcher->GetFunction(kFrontendUpdateAddress);
         if (!g_frontend_update ||
             !dispatcher->SetFunction(kFrontendUpdateAddress, &TraceFrontendUpdate)) {
@@ -3270,7 +3642,7 @@ void GameplayTest::Start(rex::Runtime* runtime, rex::system::XThread* thread) {
           REXLOG_INFO("[SaveUi] hooked frontend update 0x{:08X}", kFrontendUpdateAddress);
         }
       }
-      if (!REXCVAR_GET(gameplay_memcard_trace)) {
+      if (!REXCVAR_GET(gameplay_memcard_trace) && !observe_normal_frontend) {
         return;
       }
       if (!dispatcher->SetFunction(kMemCardSetupAddress, &TraceMemCardSetup)) {
@@ -3354,32 +3726,244 @@ void GameplayTest::Start(rex::Runtime* runtime, rex::system::XThread* thread) {
         }
         return;
       }
-      // Tap Start through the intro movies and the title screen.
+      if (!automate_normal_frontend) {
+        REXLOG_INFO("[NormalFlow] observing the normal frontend without synthetic input");
+        WriteNormalCampaignStatus("observing");
+        return;
+      }
+
+      // The Game title loop is active once this hook exists. Tap Start only
+      // while its memcard setup has not run; the guard cancels each held input
+      // immediately when the observed title state advances.
+      WriteNormalCampaignStatus("waiting_for_title_login");
       for (int tap = 0; tap < 90 && !g_memcard_setup_seen.load(); ++tap) {
         if (wait_or_stop(std::chrono::seconds(2))) {
           return;
         }
-        // The guest polls many times per frame: hold for a time, then cancel.
-        rex::kernel::xam::SyntheticInputStep hold[16]{};
-        for (auto& entry : hold) {
-          entry.buttons = kXInputStart;
-          entry.poll_count = UINT32_MAX;
-        }
-        g_memcard_taps_allowed.store(true);
-        const auto token = rex::kernel::xam::TryQueueOwnedSyntheticInputSequence(
-            hold, std::size(hold), 0, &IsStickScriptAllowed, &g_memcard_taps_allowed);
-        const bool stopped = wait_or_stop(std::chrono::milliseconds(250));
-        if (token) {
-          rex::kernel::xam::CancelOwnedSyntheticInputSequence(token);
-        }
-        g_memcard_taps_allowed.store(false);
-        if (stopped) {
+        if (tap_start("MemCard", "title")) {
           return;
         }
-        REXLOG_INFO("[MemCard] tapped Start ({})", token ? "queued" : "input busy");
       }
       REXLOG_INFO("[MemCard] stopped tapping Start (setup {})",
                   g_memcard_setup_seen.load() ? "seen" : "not seen after 180 s");
+      if (!g_memcard_setup_seen.load()) {
+        REXLOG_ERROR("[NormalFlow] title login did not reach UIMemCard setup");
+        WriteNormalCampaignStatus("failed", 0, -1, "memcard_setup_timeout");
+        return;
+      }
+      auto* memory = runtime->memory();
+      uint32_t frontend =
+          *memory->TranslateVirtual<rex::be<uint32_t>*>(kGameUiSingletonAddress);
+      int32_t storage_user =
+          *memory->TranslateVirtual<rex::be<int32_t>*>(kStorageActiveUserAddress);
+      WriteNormalCampaignStatus("memcard_setup", frontend, storage_user);
+
+      // The frontend's former +0x82B4C "logged in" sentinel remains zero even
+      // after the stock flow reaches the interactive menu. A fresh profile
+      // reaches UIMemCard state 3; a loaded PROF_SAVE settles at state 0 after
+      // a transient dialog. Require the valid state with no dialogs for three
+      // seconds so the loaded-profile path cannot be selected prematurely.
+      bfbc2::NormalMenuReadinessGate menu_ready;
+      int32_t memcard_state = -1;
+      int32_t dialogs = -1;
+      for (int sample = 0; sample < 600; ++sample) {
+        frontend =
+            *memory->TranslateVirtual<rex::be<uint32_t>*>(kGameUiSingletonAddress);
+        storage_user =
+            *memory->TranslateVirtual<rex::be<int32_t>*>(kStorageActiveUserAddress);
+        const uint32_t memcard =
+            frontend ? uint32_t(*memory->TranslateVirtual<rex::be<uint32_t>*>(
+                           frontend + kFrontendMemCardOffset))
+                     : 0;
+        memcard_state =
+            memcard ? int32_t(*memory->TranslateVirtual<rex::be<int32_t>*>(
+                          memcard + kMemCardStateOffset))
+                    : -1;
+        dialogs =
+            frontend ? int32_t(*memory->TranslateVirtual<rex::be<int32_t>*>(
+                           frontend + 0x82C44))
+                     : -1;
+        if (menu_ready.Observe(frontend, storage_user, memcard_state, dialogs)) {
+            REXLOG_INFO(
+                "[NormalFlow] stock frontend menu ready (frontend 0x{:08X}, "
+                "UIMemCard 0x{:08X} state {}, dialogs {}, storage user 0)",
+                frontend, memcard, memcard_state, dialogs);
+            WriteNormalCampaignStatus("main_menu_ready", frontend, storage_user, {},
+                                      memcard_state, dialogs);
+
+            if (normal_flow == NormalCampaignFlow::kContinue) {
+              if (wait_or_stop(std::chrono::seconds(2))) {
+                return;
+              }
+              bool up_applied = false;
+              if (tap_left_stick_y("NormalFlow", "Resume Campaign", INT16_MAX,
+                                   &up_applied)) {
+                return;
+              }
+              if (!up_applied) {
+                WriteNormalCampaignStatus("failed", frontend, storage_user,
+                                          "menu_up_not_applied", memcard_state,
+                                          dialogs);
+                return;
+              }
+              WriteNormalCampaignStatus("resume_campaign_focused", frontend,
+                                        storage_user, {}, memcard_state,
+                                        dialogs);
+              if (wait_or_stop(std::chrono::seconds(5))) {
+                return;
+              }
+              bool select_applied = false;
+              if (pulse_button("NormalFlow", "Resume Campaign", "A", kXInputA,
+                               &select_applied)) {
+                return;
+              }
+              if (!select_applied) {
+                WriteNormalCampaignStatus(
+                    "failed", frontend, storage_user,
+                    "resume_select_not_applied", memcard_state, dialogs);
+                return;
+              }
+              WriteNormalCampaignStatus("resume_campaign_selected", frontend,
+                                        storage_user, {}, memcard_state,
+                                        dialogs);
+              return;
+            }
+
+            bool select_applied = false;
+            if (tap_button("NormalFlow", "New Campaign", "A", kXInputA,
+                           &select_applied)) {
+              return;
+            }
+            if (!select_applied) {
+              WriteNormalCampaignStatus("failed", frontend, storage_user,
+                                        "menu_select_not_applied",
+                                        memcard_state, dialogs);
+              return;
+            }
+            WriteNormalCampaignStatus(
+                "new_campaign_selected",
+                frontend, storage_user, {}, memcard_state, dialogs);
+
+            // This page transition is internal to the UI movie and does not
+            // change the frontend or UIMemCard state. Keep the sequence
+            // bounded and only continue after the first A was applied.
+            if (wait_or_stop(std::chrono::milliseconds(750))) {
+              return;
+            }
+            bool difficulty_applied = false;
+            if (tap_button("NormalFlow", "Normal difficulty", "A", kXInputA,
+                           &difficulty_applied)) {
+              return;
+            }
+            if (!difficulty_applied) {
+              WriteNormalCampaignStatus("failed", frontend, storage_user,
+                                        "difficulty_select_not_applied",
+                                        memcard_state, dialogs);
+              return;
+            }
+            WriteNormalCampaignStatus("normal_difficulty_selected", frontend,
+                                      storage_user, {}, memcard_state, dialogs);
+
+            if (REXCVAR_GET(normal_campaign_skip_skippable_videos)) {
+              std::lock_guard lock(g_intro_skip_mutex);
+              if (!g_intro_skip_gate.ArmScene(
+                      "CS_03", IntroSkipGate::Clock::now(),
+                      std::chrono::minutes(10))) {
+                REXLOG_ERROR(
+                    "[NormalFlow] could not arm the verified CS_03 skip");
+                WriteNormalCampaignStatus(
+                    "failed", frontend, storage_user,
+                    "cutscene_skip_arm_failed", memcard_state, dialogs);
+                return;
+              }
+              g_normal_cutscene_skip_enabled.store(true,
+                                                   std::memory_order_relaxed);
+              REXLOG_INFO(
+                  "[NormalFlow] armed Xbox Back for verified skippable "
+                  "scene 'CS_03'");
+            }
+
+            if (!REXCVAR_GET(normal_campaign_drive_to_checkpoint)) {
+              return;
+            }
+
+            g_normal_checkpoint_monitor_enabled.store(
+                true, std::memory_order_relaxed);
+            REXLOG_INFO(
+                "[NormalFlow] waiting for the verified SP_01 checkpoint "
+                "milestone and following PROF_SAVE cycle");
+            WriteNormalCampaignStatus(
+                "waiting_for_checkpoint_milestone", frontend, storage_user,
+                {}, memcard_state, dialogs);
+            bfbc2::NormalCheckpointSaveGate checkpoint_save;
+            for (int sample = 0; sample < 7200; ++sample) {
+              frontend =
+                  *memory->TranslateVirtual<rex::be<uint32_t>*>(
+                      kGameUiSingletonAddress);
+              const bool frontend_available = frontend != 0;
+              const bool saving =
+                  frontend_available &&
+                  *memory->TranslateVirtual<uint8_t*>(frontend + 0x42588) != 0;
+              const bool checkpoint_milestone =
+                  g_normal_checkpoint_milestone_seen.load(
+                      std::memory_order_relaxed);
+              const auto previous_phase = checkpoint_save.phase();
+              if (checkpoint_save.Observe(frontend_available, saving,
+                                          checkpoint_milestone)) {
+                g_normal_checkpoint_monitor_enabled.store(
+                    false, std::memory_order_relaxed);
+                REXLOG_INFO(
+                    "[NormalFlow] verified first SP_01 checkpoint "
+                    "PROF_SAVE cycle completed");
+                WriteNormalCampaignStatus("checkpoint_saved", frontend,
+                                          storage_user, {}, memcard_state,
+                                          dialogs);
+                return;
+              }
+              if (previous_phase ==
+                      bfbc2::NormalCheckpointSaveGate::Phase::
+                          kWaitingForMilestone &&
+                  checkpoint_save.phase() != previous_phase) {
+                REXLOG_INFO(
+                    "[NormalFlow] verified SP_01 checkpoint milestone "
+                    "observed; waiting for its save cycle");
+                WriteNormalCampaignStatus(
+                    "checkpoint_milestone", frontend, storage_user, {},
+                    memcard_state, dialogs);
+              }
+              if (previous_phase != checkpoint_save.phase() &&
+                  checkpoint_save.phase() ==
+                      bfbc2::NormalCheckpointSaveGate::Phase::
+                          kWaitingForCompletion) {
+                REXLOG_INFO(
+                    "[NormalFlow] first post-start save cycle began");
+                WriteNormalCampaignStatus("checkpoint_saving", frontend,
+                                          storage_user, {}, memcard_state,
+                                          dialogs);
+              }
+              if (wait_or_stop(std::chrono::milliseconds(100))) {
+                return;
+              }
+            }
+            REXLOG_ERROR(
+                "[NormalFlow] verified first SP_01 checkpoint did not save "
+                "within 12 minutes");
+            g_normal_checkpoint_monitor_enabled.store(
+                false, std::memory_order_relaxed);
+            WriteNormalCampaignStatus("failed", frontend, storage_user,
+                                      "checkpoint_save_timeout",
+                                      memcard_state, dialogs);
+            return;
+        }
+        if (wait_or_stop(std::chrono::milliseconds(100))) {
+          return;
+        }
+      }
+      REXLOG_ERROR(
+          "[NormalFlow] UIMemCard setup completed, but the stock frontend menu "
+          "did not become ready within 60 seconds");
+      WriteNormalCampaignStatus("failed", frontend, storage_user,
+                                "main_menu_timeout", memcard_state, dialogs);
     });
   }
   if (!REXCVAR_GET(auto_start_campaign)) {
