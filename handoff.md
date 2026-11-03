@@ -57,14 +57,178 @@ a debug flycam or teleport. Neither works yet; the findings and tooling:
   constructor `sub_83338460`, built by `sub_8333A7B8`), i.e. the menu's
   Press Start/memory-card flow, which `--auto_start_campaign` skips.
   Confirmed at runtime: the instance pointer stays null for 120 s.
-  `auto_start_campaign_storage_user` (default true) polls for the manager
-  and calls slot 4 with user 0 on the guest main thread once it exists;
-  with the manager never created it only logs. **Next:** find the UIMemCard
-  instance and the argument struct of slot 3 (r4: compared with this+104,
-  copies words 0 and 4, uses r4+12), or find where the frontend invokes it
-  (the Press Start handler), and call that path before the campaign
-  starts. Then trace `[XContent]` while the user passes a checkpoint, and
-  find the frontend's Continue routine to load the save.
+- **Manager now created (uncommitted follow-up).** Slot 3's argument is
+  `{name begin, end, capacity; EASTL map at +12}` (map root +24, count +32).
+  It builds the creator descriptor `{allocator this+116, callback
+  0x8331CF30, 0}` and a config that is just `strncpy(name, 66)`, which the
+  manager copies to its +4 as a label. `auto_start_campaign_storage_user`
+  (default true) now, on the guest main thread just before `newSP`, calls
+  the stock factory `sub_8333A7B8`, runs slot 3 with an empty map and the
+  name `auto_start_campaign_storage_name` (default `BFBC2`; the real
+  frontend value is unknown), then slot 4 with user 0. Verified in
+  `run-20261102-202006-b4f85889.log`: manager `0xD97E9A30`, active user
+  -1 -> 0, SP_04 loads and the intro skip still confirms. No `[XContent]`
+  calls in the opening, as expected before a checkpoint.
+  `--gameplay_memcard_trace` hooks slot 3 and logs its argument; without
+  `--auto_start_campaign` it also holds Start every 2 s. With
+  `--skip_splash` the Game frontend stayed black and slot 3 never ran
+  (`run-20261102-201630-10668233.log`), so the frontend's real name is
+  still unknown.
+- **Checkpoint passes are silent above storage too.** Three user runs past
+  the first SP_04 checkpoint (`run-20261102-203447-26afc3f3.log`,
+  `run-20261102-204922-e1a7c7dd.log`, `run-20261102-211215-94397594.log`):
+  no `[XContent]` calls, no virtual call into any of the manager's 21
+  slots (vtable dump in the session) or UIMemCard's listeners, and no
+  message-manager post in category 2 or 3. `--gameplay_call_trace=ADDR,...`
+  (new; `ADDR=2/3` filters on r4) hooks dispatcher-visible calls only;
+  direct `bl` calls between generated functions are invisible to it.
+- **Message system.** `sub_82B7E338` returns the manager at `0x836510A0`
+  (vtable `0x82A0101C`): slot 2 registers a listener for a category, slots 6
+  and 7 post `(category r4, ...)` / `(category r4, message r5)`, and
+  `sub_82B7D1C0` delivers through the listener's slot 1 `(this, category,
+  type, message)`. Category 2 is storage (UIMemCard+100 handles types 0, 2,
+  4, 6, 9 in `sub_8333A800`; it is registered: 3 listeners). The profile
+  manager's handler `sub_82E587B0` takes category 2 results, category 3
+  type 0 data blocks (posted at load from `sub_82D0C0xx`; a flag bit at
+  message+64 makes it post a `PROF_SAVE` request) and category 43 queries.
+- **Frontend commands** (handler `sub_82DE94B8`, names near `newSP` in the
+  strings): `startPressed`, `querySavedGames`, `continueSP`,
+  `startSavedSingleplayer`, `newSP` (`sub_82DCBA60(frontend,
+  atoi(argument))`; the argument lands at request +16; auto start passes
+  1), and a case calling `sub_82DCF548(frontend, string)`, likely the
+  load/continue path. (Superseded by the lazy-device-selection finding
+  below.) **Was next:** the likeliest missing gate is the device
+  selection (and "continue without saving" choice) that `startPressed`
+  drives through UIMemCard; find that case and either run it or call the
+  manager's device-selection path (`sub_83510330`) after setting the user,
+  then retest a checkpoint. Failing that, find ServerSaveEntity's save
+  handler (type info near `0x83CF6BE8`) and the checkpoint gate there
+  (`ServerSettings.DisableCheckpoints` is unset in the settings file).
+- **Other ports' save handling** is summarised in
+  [RecompProjects.md](./docs/RecompProjects.md#save-and-storage-device-survey).
+  MW2's port seeds its memcard device table after init; our SDK's selector
+  and device data already behave as titles expect.
+- **The real frontend does not reach the main menu.** Without
+  `--auto_start_campaign`, pressing Start on the title screen loads Game
+  and then stays black: after one `XamUserGetXUID` the per-frame sign-in
+  polling never starts (`run-20261102-212502-frontend.log`). With
+  `--skip_splash` and no auto start the frontend loop runs (sign-in polling
+  continues) but the screen is black and silent; `--guest_sampler` shows
+  the main thread spinning in `sub_82B5E588`, the D3D GPU-progress poll
+  (reads the ring read-pointer copy via device+10896, 5000 ms timeout),
+  called from `sub_82B5A298` (`run-20261102-212909-skipsplash-sampler.log`).
+  The menu's GPU work never completes. `--guest_sampler` also breaks splash
+  movie playback (EA/Dolby movies replay; `run-20261102-212733-...`), so
+  sample with `--skip_splash`.
+- **Device selection is lazy (static).** `sub_83518690`, run first by all
+  eight storage jobs (vtable-dispatched, no direct callers), compares the
+  device object's device with the global record at `0x83CF1770` and, when
+  none is chosen, calls `sub_83510330(devobj, size at 0x83CF1740, mode)`.
+  That returns 13 while the storage user is -1, calls the selector
+  (`0x82FA3BB0`) until it returns 997, polls the overlapped result, fails on
+  device 0, and reads device data. Only storage-manager code
+  (`sub_8350E5xx`-`sub_8351ACA0`) touches `0x83CF1740`-`0x83CF1800`, so
+  nothing upstream checks for a selected device: preselecting one should not
+  make a checkpoint save start.
+- **Frontend save UI (static).** Command table at `0x82A2D900` (`{name,
+  id}` pairs; dispatcher `sub_82F16AD0` switches on id-12 through
+  `sub_82EFA558`'s map at this+0x41A10): `startPressed` 83, `continueSP`
+  101, `memCardResponse` 109, `changeStorageDevice` 129, `doLastSavePoint`
+  19, `saveSettings` 79, `numDialogs` 128 (stored at this+0x82C44).
+  `sub_82EFAE40` (per-frame) raises `isSavingChanged` from byte
+  this+0x42588 and from `sub_82EE8690` = component(this+0x41B2C) slot 10
+  "saving" while `numDialogs` is 0; it sends `continueWOSaving` when that
+  component's state (+136) is 4 or 7. `PROF_SAVE` users `sub_82EF3400`/
+  `sub_82EF34C8` are profile-settings save/load through this+0x41B40, not
+  checkpoints. **Next:** check at runtime under auto start whether the
+  components at this+0x41B28/+0x41B2C exist (the frontend object is
+  probably the UI singleton at `0x83CA2298`; verify the vtable) and what
+  their state is; then find what drives `doLastSavePoint` and the
+  checkpoint save into that component.
+- **Done: the auto start now runs the frontend's own memcard setup.**
+  `--gameplay_save_ui_trace` (launcher `-TraceSaveUi`, which also enables
+  `--gameplay_memcard_trace`) hooks the frontend update `sub_82F211B8`.
+  It confirmed the frontend is the UI singleton (`0xDE193C90`, vtable
+  `0x82A31038`) and that +0x41B2C was null under auto start
+  (`run-20261102-214131-saveui.log`). The setter is `sub_82F0D120(frontend)`
+  (reached from `sub_82F14878`): unless `Client.IsBeta`, it assigns a factory
+  UIMemCard to +0x41B2C and runs slot 3 with the wide name "BF : Bad Company
+  2" (two variants, chosen by `sub_8331BB10`) and a two-entry map
+  (`SAVEDATA_CPOINT`, `SAVEDATA_PROFILE`). The old hand-built setup (narrow
+  `BFBC2`, empty map, component never attached) and
+  `auto_start_campaign_storage_name` are gone; `CreateStorageManager` now
+  calls `sub_82F0D120` on the singleton. Verified in
+  `run-20261102-214815-117389ac.log`: map count 2, +41B2C = UIMemCard
+  (state -1), storage user 0, SP_04 opening skip confirmed. A checkpoint
+  pass is still to be tested.
+- **Checkpoint still not written with only the memcard setup.** User run
+  `run-20261102-215015-84552629.log`: died and used Restart From Last
+  Checkpoint (works in memory), but no `[XContent]` call, no files, and
+  UIMemCard state stayed -1.
+- **The auto start can run the frontend's `userLogin` handler** (now
+  opt-in, see below)
+  (`sub_82F14878`, this = frontend+0x4196C): memcard setup
+  (`sub_82F0D120`), `Settings/GameSettings` through the profile manager
+  (this+468), flag +0x40C54, `sub_82F11E70` (queues the SAVEDATA_PROFILE
+  request via `sub_833283E0`, size 0x10D000, type 4), `userLogin` event,
+  frontend+0x82B4C = 1. Then `SetStorageUser(0)` on the same thread.
+- **Missing generated function `0x8331CF30`** (the storage manager's creator
+  callback, a storage-result name lookup): codegen split its 34 jump-table
+  targets (`lis r11,0x82AA; addi r3,r11,X; blr` each; default `0x8331D174`)
+  into functions and never emitted the dispatcher, so the first storage job
+  was FATAL (lr `0x8350E018`, `run-20261102-220428-c66b4121.log`). Added as
+  `PendingGameFunction8331CF30`, which decodes the target from the image.
+- **First storage traffic ever** (`run-20261102-220758-5f39685e.log`):
+  `XamShowDeviceSelectorUI` (user 0, type 1, flags 0x200) 15 times, device
+  data for device 1 twice, enumerate saves on device 1, then SIGABRT: the
+  `owning_thread == 0` assert in `RtlEnterCriticalSection` on the storage
+  thread (guest frames unsymbolised), i.e. an uninitialised or corrupted
+  critical section. Before that the profile manager queried
+  `XamUserGetSigninState(user=-1)` (lr `0x82E25880`): it has no signed-in
+  user index. Suspect the skipped `readyToLogin` (command 125) step, which
+  likely records the controller before `userLogin`. Also unexplained: why
+  the selector is called 15 times (the caller retries until 997).
+- **`readyToLogin` (command 125)** only sets frontend+0x82BE1. The per-frame
+  `sub_82DCB740` (frontend from the UI singleton, called from virtual
+  `sub_82DD3AB0`) then signs a user in through `sub_82DC5F88(obj, user)`,
+  either from a pending login (+0x82BE2 set, user at +0x82BE4, signed in)
+  or a button press while the login component (+0x41B28, user at +36) has
+  none. `sub_82DC5F88` gives the profile manager its user
+  (`frontend+0x41B40` -> `sub_82E25A28`), sets the input and login
+  components' user (`sub_8312B950`), notifies `sub_8331BAE0()`, fires the
+  component's login event, clears 0x82BE1 and sets +0x843EC. Setting those
+  flags under auto start did nothing in 10 s (`sub_82DCB740` apparently runs
+  only on the title screen) and disturbed the startup (empty level global,
+  hang), so it was removed. The profile manager still has user -1.
+- **The `userLogin` path deadlocks after the save enumeration**, so it is
+  now opt-in: `--auto_start_campaign_user_login` (default false). The
+  default again calls only `sub_82F0D120` (SP_04 loads and plays,
+  `run-20261102-222931-ebb6c009.log`). With the option on, runs hang
+  (`run-20261102-221419-74de3b95.log`, `-221753-storage-sampler`,
+  `-222158-queuelock`, `-222452-lockwatch`) or abort with the
+  `RtlEnterCriticalSection` assert (`-220758-5f39685e`). Sampler: the main
+  thread (frontend update `0x82EFAF04` -> UIMemCard slot 4 `0x8332DCF4` ->
+  `sub_83515C90` -> `sub_835148B8`) and the storage worker (job
+  `0x83518B24`... -> `sub_83516C60` -> `sub_83516BE0`) both block in
+  `sub_82BDA7C0` (`RtlEnterCriticalSection` wrapper; count at cs+32,
+  leave `sub_82BDA858`). Both lock (queue)+32; the main side's queue is
+  this+144 of `sub_83515C90`'s this, which I assumed is the manager. The
+  `--gameplay_save_ui_trace` watch of manager+0xB0 (that assumption) sees
+  it change right as the worker is in `sub_83511A90` (the
+  `XamContentCreateEnumerator` wrapper: user, device job+8, type 1/3, 1
+  item, handle to a 312-byte stack struct cleared by `sub_83514308`), but
+  the values (device id 1, status 0, abort byte 1) match the device
+  object's fields, so manager+0xB0 is probably the device object and the
+  deadlocked lock is still unidentified. **Next:** get `sub_83515C90`'s
+  `this` and `sub_83516C60`'s r4 at runtime (both are direct calls, so
+  read them from the stack or hook a dispatcher-visible caller), dump that
+  lock while hung, and check who entered it without leaving; also check
+  whether skipping `sub_82DC5F88` (profile manager user -1) is why.
+- **Direct runs crash during the SP_04 load.** Launching the executable
+  without the launcher (default settings, not the isolated copy) crashed
+  twice at `bfbc2_recomp_Game.dll+0x166145E` after looking up
+  `objects\weapons\unlock\ru_scope_reddot_kobra`, before and after the
+  memcard change; launcher runs do not load that asset. Use the launcher.
 - **Level checkpoints exist.** SP_04 has 20 `SaveEntityData` ("Last
   Checkpoint", file `SAVE_4163368501`) and `AlternateSpawnEntityData`
   ("New Player Position").

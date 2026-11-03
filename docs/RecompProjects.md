@@ -412,6 +412,30 @@ Follow-ups that do not change the native rendering plan, in order:
 - ForzaHorizon1-ReImagined is GPL-3.0. Treat its source and patches as
   reference only; port equivalent changes from the MIT Reach originals.
 
+## Save and storage-device survey
+
+Surveyed 2026-11-02 while investigating why BFBC2 checkpoints never save.
+No surveyed port is a Frostbite title, and none needed to unblock a save that
+never reached storage. The shared lesson is that a title saves only after its
+own memory-card code has a storage device on record, and that choice is
+normally made in the Press Start flow.
+
+| Project | Finding |
+|---|---|
+| [MW2 recompiled](https://github.com/PaulCombal/mw2-recompiled/blob/HEAD/docs/saves.md) | The memcard code keeps one device word per controller; zero means "nobody chose" and puts the selector in front of the player. The console remembers the choice in the profile, so the port hooks `Memcard_InitializeSystem` and fills empty entries with device 1. `XamShowDeviceSelectorUI` must return `ERROR_IO_PENDING`; any other result, success included, is "the player refused". The title refuses to save if `XamContentGetDeviceData` reports too little free space. Create-always and truncate must empty the package first. |
+| [SSF2T HD Remix](https://github.com/saulob/ssf2t-hd-remix-recompiled/blob/HEAD/docs/save-and-achievements.md) | No project code: the stock frontend calls the device selector, and ReXGlue's content manager handles the rest. |
+| [Ridge Racer 6](https://github.com/Sirhalo23/RidgeRacer6-Recompilation/blob/HEAD/docs/SDK-NOTES.md) | ReXGlue answers an open of a missing package with `ERROR_PATH_NOT_FOUND`; RR6 accepts only `ERROR_FUNCTION_FAILED` (0x65B) as "no save yet" and treats anything else as a broken device. |
+| [DPRecomp](https://github.com/LittleBitUA/DPRecomp/blob/HEAD/docs/CHANGELOG.md) | The save routine treats every error except "device not connected" and "write protected" as "not finished yet" and polls forever. |
+| Dead Rising 2 (`docs/gotchas.md`) | The storage-device-selector path ran only in captures whose drive went through the frontend. |
+| Skate 3, Army of Two, Forza Horizon | No save gating work: Army of Two's content-manager changes overlay DLC files; Forza Horizon's work is its own encrypted save format. |
+
+BFBC2's SDK already writes device 1 from the selector, returns
+`ERROR_IO_PENDING` through `xeXamDispatchHeadless`, and reports 3 GB free on
+the dummy hard disk. The RR6 error-code mismatch may matter once BFBC2 reaches
+storage. Unlike MW2, BFBC2 selects a device lazily inside each storage
+operation, so preselecting one does not by itself make a save start; see the
+[handoff](../handoff.md).
+
 ## Next survey
 
 The next project survey should test these conclusions against another Xbox 360
