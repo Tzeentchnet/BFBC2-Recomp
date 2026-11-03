@@ -67,7 +67,18 @@ Recent commits: `4dcecfa` (draw-coverage oracle), `d1f9777` (shared-signature
 policy and strict `static` mode), `7cb62ea` (material gate), `4a099ca`
 (shader-container parsing and the layered-material decode), and the commit
 after `f043472` (layered material rendering). The latest session added
-one SDK patch (synthetic stick input, below).
+one SDK patch (synthetic stick input, below). On 2026-11-03, `a632d64`
+added the world-to-clip camera decode (see part 3).
+
+**Build note (2026-11-03):** if every debug build recompiles the whole SDK
+(about 220 steps) and ninja prints `warning: premature end of file;
+recovering`, `.ninja_deps` in `out/build/win-amd64-debug` is damaged: each
+load drops every record after the damage, so no build's records persist
+(`ninja -t deps <obj>` shows `STALE`). Fix: back up `.ninja_deps` and
+`.ninja_log`, run `ninja -t recompact` in the build directory, and build
+once more. The likely cause is a ninja process killed mid-write, so run
+long builds in the background rather than under a short tool timeout.
+`Re-running CMake` under `ninja -n` is a dry-run artifact, not the cause.
 
 ### Latest session, part 4: checkpoints and flycam/teleport (in progress)
 
