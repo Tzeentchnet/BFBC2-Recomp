@@ -12,23 +12,30 @@ executable:
 .\out\build\win-amd64-debug\bfbc2_launcher.exe
 ```
 
-The launcher provides:
+The launcher is divided into four tabs:
 
-- The extracted game folder. The selected folder must contain `Default.xex`.
-- Automatic, Direct3D 12, or Vulkan graphics backend selection.
-- Base resolution, internal render scale, fullscreen mode, and display monitor.
-- Vertical synchronization.
-- XInput or SDL controller input.
-- Mouse-and-keyboard mode and relative mouse capture.
-- Audio device buffer size.
+- **General:** the extracted game folder. The selected folder must contain
+  `Default.xex`.
+- **Graphics:** Automatic, Direct3D 12, or Vulkan backend selection; base
+  resolution; internal render scale; anisotropic filtering override;
+  post-process AA; fullscreen and monitor selection; vertical synchronization;
+  native guest 2x MSAA handling; local texture overrides; and the FPS counter.
+- **Input & Audio:** XInput or SDL controller input, mouse-and-keyboard mode,
+  relative mouse capture, and audio device buffer size.
+- **Developer:** one-shot launch behavior described below.
 
-The launcher saves these values to `bfbc2_recomp.toml` beside
+The launcher saves the values from General, Graphics, and Input & Audio to
+`bfbc2_recomp.toml` beside
 `bfbc2_recomp.exe`, then starts that executable. It preserves unrelated TOML
 keys so advanced settings can coexist with the curated launcher options. The
 file is replaced atomically to avoid leaving a partially written
 configuration.
 
-For a normal launch, the launcher also passes
+Resolve readback is intentionally not exposed. The launcher always passes
+`--readback_resolve=fast`; disabling resolve readback makes SP_01's 3D scene
+nearly black while text and HUD overlays remain visible.
+
+For a normal launch, the launcher passes
 `--normal_frontend_settings=true`, `--readback_resolve=fast`, and a
 one-second-flush `bfbc2_recomp.log` beside the executable. The persistent log
 preserves the final runtime diagnostics if startup fails. The game reads a
@@ -40,6 +47,32 @@ without it, the 3D scene is nearly black while text and HUD overlays remain
 visible. A missing settings file is treated as an empty file; unreadable or
 malformed files cause startup to fail with a diagnostic.
 
+### One-shot Developer launches
+
+Developer choices are read only when **Launch Game** is selected. **Save
+Settings** ignores them, and they are never written to
+`bfbc2_recomp.toml`.
+
+The launch modes are:
+
+- **Normal frontend:** the complete `Default.xex -> Splash.xex -> Game.xex`
+  startup path.
+- **Skip Splash:** loads `Game.xex` directly, then presents the normal
+  frontend.
+- **Direct campaign map:** loads one of the validated `SP_01` through `SP_04`
+  maps directly through the stock single-player startup path.
+
+Direct-map launches use a private, read-only, in-memory copy of
+`XenonGameSettings.cfg`. The copy disables menu loading and selects the
+requested client and server level. Comments, unrelated settings, line endings,
+and any UTF-8 byte-order mark are preserved; the source file is never changed.
+Automatic mission-intro skip is currently supported only for `SP_02` and
+`SP_04`, so the control is disabled for `SP_01` and `SP_03`.
+
+**Force windowed** overrides fullscreen for that launch only. Native renderer
+`diagnostic`, `overlay`, and `static` modes are also one-shot and are primarily
+meaningful on Direct3D 12; Vulkan yields those modes to emulation.
+
 Renderer, resolution, fullscreen, monitor, controller-backend, and
 audio-buffer changes require a new launch. Vertical synchronization and the
 mouse-and-keyboard options also appear in the launcher so their initial values
@@ -48,8 +81,10 @@ later.
 
 Command-line arguments override saved configuration values. The deterministic
 test scripts continue to pass explicit arguments and use isolated game-setting
-snapshots where required. An explicit `--gameplay_test_settings_root` takes
-precedence over `--normal_frontend_settings` for diagnostic launches.
+snapshots where required. `--gameplay_test_settings_root`,
+`--normal_frontend_settings`, and `--direct_campaign_settings_level` are
+mutually exclusive; combining them fails explicitly instead of silently
+choosing one settings source.
 
 ## In-game menu
 

@@ -59,6 +59,13 @@ bool IsFrontendOverride(std::string_view line) {
                      });
 }
 
+bool IsDirectCampaignLevel(std::string_view campaign_level) {
+  constexpr std::array<std::string_view, 4> kCampaignLevels = {
+      "SP_01", "SP_02", "SP_03", "SP_04"};
+  return std::find(kCampaignLevels.begin(), kCampaignLevels.end(),
+                   campaign_level) != kCampaignLevels.end();
+}
+
 bool ReadSourceSettings(const std::filesystem::path& game_data_root,
                         std::string& source, std::string& error) {
   std::error_code filesystem_error;
@@ -212,10 +219,9 @@ class SettingsDevice final : public rex::filesystem::Device {
   std::unique_ptr<SettingsEntry> root_;
 };
 
-}  // namespace
-
-bool BuildNormalFrontendSettings(std::string_view source, std::string& settings,
-                                 std::string& error) {
+bool BuildSettingsOverlay(std::string_view source,
+                          std::span<const std::string_view> directives,
+                          std::string& settings, std::string& error) {
   error.clear();
   if (source.find('\0') != std::string_view::npos) {
     error = "XenonGameSettings.cfg contains null bytes";
@@ -244,9 +250,66 @@ bool BuildNormalFrontendSettings(std::string_view source, std::string& settings,
       result.back() != '\n') {
     result.append("\r\n");
   }
-  result.append("Client.LoadMenu true\r\n");
+  for (std::string_view directive : directives) {
+    result.append(directive);
+    result.append("\r\n");
+  }
   settings = std::move(result);
   return true;
+}
+
+bool MountSettingsOverlay(rex::filesystem::VirtualFileSystem& file_system,
+                          std::string settings, std::string& error) {
+  std::string existing_target;
+  if (file_system.FindSymbolicLink(kGameSettingsPath, existing_target)) {
+    error = "A game-settings VFS alias is already registered";
+    return false;
+  }
+
+  auto device = std::make_unique<SettingsDevice>(std::move(settings));
+  auto* device_pointer = device.get();
+  if (!device->Initialize() || !file_system.RegisterDevice(std::move(device))) {
+    error = "Cannot register the in-memory settings device";
+    return false;
+  }
+  if (!file_system.RegisterSymbolicLink(kGameSettingsPath, kMountedSettingsPath)) {
+    file_system.UnregisterDevice(kSettingsDevice);
+    error = "Cannot register the in-memory settings alias";
+    return false;
+  }
+  const auto* entry = file_system.ResolvePath("game:\\XenonGameSettings.cfg");
+  if (!entry || entry->device() != device_pointer) {
+    file_system.UnregisterSymbolicLink(kGameSettingsPath);
+    file_system.UnregisterDevice(kSettingsDevice);
+    error = "The in-memory settings alias did not resolve to its device";
+    return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+bool BuildNormalFrontendSettings(std::string_view source, std::string& settings,
+                                 std::string& error) {
+  constexpr std::array<std::string_view, 1> kDirectives = {
+      "Client.LoadMenu true"};
+  return BuildSettingsOverlay(source, kDirectives, settings, error);
+}
+
+bool BuildDirectCampaignSettings(std::string_view source,
+                                 std::string_view campaign_level,
+                                 std::string& settings, std::string& error) {
+  if (!IsDirectCampaignLevel(campaign_level)) {
+    error = "Direct campaign level must be SP_01, SP_02, SP_03, or SP_04";
+    return false;
+  }
+  const std::string client_level =
+      "Client.Level Levels/" + std::string(campaign_level);
+  const std::string server_level =
+      "Server.Level Levels/" + std::string(campaign_level);
+  const std::array<std::string_view, 3> directives = {
+      "Client.LoadMenu false", client_level, server_level};
+  return BuildSettingsOverlay(source, directives, settings, error);
 }
 
 bool MountNormalFrontendSettings(rex::filesystem::VirtualFileSystem& file_system,
@@ -259,32 +322,21 @@ bool MountNormalFrontendSettings(rex::filesystem::VirtualFileSystem& file_system
       !BuildNormalFrontendSettings(source, settings, error)) {
     return false;
   }
+  return MountSettingsOverlay(file_system, std::move(settings), error);
+}
 
-  std::string existing_target;
-  if (file_system.FindSymbolicLink(kGameSettingsPath, existing_target)) {
-    error = "A game-settings VFS alias is already registered";
+bool MountDirectCampaignSettings(
+    rex::filesystem::VirtualFileSystem& file_system,
+    const std::filesystem::path& game_data_root,
+    std::string_view campaign_level, std::string& error) {
+  error.clear();
+  std::string source;
+  std::string settings;
+  if (!ReadSourceSettings(game_data_root, source, error) ||
+      !BuildDirectCampaignSettings(source, campaign_level, settings, error)) {
     return false;
   }
-
-  auto device = std::make_unique<SettingsDevice>(std::move(settings));
-  auto* device_pointer = device.get();
-  if (!device->Initialize() || !file_system.RegisterDevice(std::move(device))) {
-    error = "Cannot register the normal frontend settings device";
-    return false;
-  }
-  if (!file_system.RegisterSymbolicLink(kGameSettingsPath, kMountedSettingsPath)) {
-    file_system.UnregisterDevice(kSettingsDevice);
-    error = "Cannot register the normal frontend settings alias";
-    return false;
-  }
-  const auto* entry = file_system.ResolvePath("game:\\XenonGameSettings.cfg");
-  if (!entry || entry->device() != device_pointer) {
-    file_system.UnregisterSymbolicLink(kGameSettingsPath);
-    file_system.UnregisterDevice(kSettingsDevice);
-    error = "The normal frontend settings alias did not resolve to its device";
-    return false;
-  }
-  return true;
+  return MountSettingsOverlay(file_system, std::move(settings), error);
 }
 
 }  // namespace bfbc2

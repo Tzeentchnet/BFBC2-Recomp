@@ -48,10 +48,18 @@ Start the player-facing launcher:
 
 The batch file starts
 `.\out\build\win-amd64-debug\bfbc2_launcher.exe`. Choose the extracted game
-folder containing `Default.xex`, configure the startup options, and select
-**Launch Game**. Settings are saved in `bfbc2_recomp.toml` beside the
-executable. Renderer, resolution, fullscreen, display, input-backend, and
-audio-buffer changes are applied on the next launch.
+folder containing `Default.xex`, configure the General, Graphics, and Input &
+Audio tabs, and select **Launch Game**. Settings are saved in
+`bfbc2_recomp.toml` beside the executable. The Graphics tab includes backend,
+resolution, render scale, texture filtering, post-process AA, native guest 2x
+MSAA, local texture overrides, fullscreen/display, vertical sync, and FPS
+counter controls.
+
+The Developer tab provides one-shot Normal frontend, Skip Splash, and direct
+`SP_01` through `SP_04` launches. It can skip supported `SP_02`/`SP_04`
+mission intros, force a window, or enable native-renderer diagnostic modes.
+Developer choices are not saved. Direct-map settings are overlaid in memory
+without changing `game\XenonGameSettings.cfg`.
 
 The launcher uses a menu-enabled, in-memory copy of `XenonGameSettings.cfg`.
 It removes any test-level overrides from that copy without changing the

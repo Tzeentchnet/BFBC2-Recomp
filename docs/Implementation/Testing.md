@@ -27,8 +27,9 @@ Unlike the direct Game test, this keeps the stock
 `Default.xex -> Splash.xex -> Game.xex` startup and drives the real frontend.
 The player-facing launcher enables the same menu settings using an in-memory
 copy; it does not change `game\XenonGameSettings.cfg`. Direct manual launches
-can request this behavior with `--normal_frontend_settings`. An explicit
-`--gameplay_test_settings_root` remains authoritative.
+can request this behavior with `--normal_frontend_settings`.
+`--gameplay_test_settings_root`, `--normal_frontend_settings`, and
+`--direct_campaign_settings_level` must not be combined.
 
 The player-facing launcher and `Start-NormalCampaign.ps1` also select
 `--readback_resolve=fast`. SP_01 requires resolve readback for its scene
@@ -94,6 +95,37 @@ By default, the launcher skips Splash and sends Xbox Back only while the SP_01
 does not skip the unskippable `ZodiacDriver` scene. Use
 `-KeepSkippableVideos` to preserve both Splash and `CS_03`.
 `-DriveToFirstCheckpoint` is valid only with `-Flow new_game`.
+
+## Launcher Developer modes
+
+The native launcher's **Developer** tab provides one-shot controls without
+persisting them to `bfbc2_recomp.toml`:
+
+- **Normal frontend** keeps the complete Splash and frontend sequence.
+- **Skip Splash** opens the normal frontend without running `Splash.xex`.
+- **Direct campaign map** starts validated map `SP_01`, `SP_02`, `SP_03`, or
+  `SP_04` through the stock single-player startup path.
+- **Automatically skip supported intro** is available for `SP_02` and `SP_04`.
+- **Force windowed** and native renderer `diagnostic`, `overlay`, or `static`
+  mode affect only the current launch.
+
+Direct-map mode transforms `XenonGameSettings.cfg` in memory and leaves the
+source file unchanged. Its command-line equivalent for an SP_02 test is:
+
+```powershell
+.\out\build\win-amd64-debug\bfbc2_recomp.exe `
+  --direct_campaign_settings_level=SP_02 `
+  --campaign_level=SP_02 `
+  --skip_splash `
+  --auto_start_campaign `
+  --auto_skip_mission_intro `
+  --readback_resolve=fast `
+  --no-fullscreen
+```
+
+The Developer tab is intended for interactive checks. Continue using
+`Start-GameplayTest.ps1` for deterministic automation, isolated physical
+settings snapshots, timeouts, traces, and scripted input.
 
 ## Repeatable mission-2 test
 

@@ -75,6 +75,14 @@ int main() {
       "Client.LoadMenuExtra false\n"
       "Test.Other caf\xE9\r\n"
       "Client.LoadMenu true\r\n";
+  const std::string direct_expected =
+      "\xEF\xBB\xBF"
+      "# Client.LoadMenu false\r\n"
+      "Client.LoadMenuExtra false\n"
+      "Test.Other caf\xE9\r\n"
+      "Client.LoadMenu false\r\n"
+      "Client.Level Levels/SP_04\r\n"
+      "Server.Level Levels/SP_04\r\n";
 
   std::string settings;
   std::string error;
@@ -87,6 +95,16 @@ int main() {
   CHECK(settings == "\xEF\xBB\xBF" "Client.LoadMenu true\r\n");
   CHECK(bfbc2::BuildNormalFrontendSettings("Client.LoadMenu", settings, error));
   CHECK(settings == "Client.LoadMenu true\r\n");
+  CHECK(bfbc2::BuildDirectCampaignSettings(source, "SP_04", settings, error));
+  CHECK(settings == direct_expected);
+  CHECK(bfbc2::BuildDirectCampaignSettings("", "SP_01", settings, error));
+  CHECK(settings ==
+        "Client.LoadMenu false\r\nClient.Level Levels/SP_01\r\n"
+        "Server.Level Levels/SP_01\r\n");
+  CHECK(!bfbc2::BuildDirectCampaignSettings(source, "SP_05", settings, error));
+  CHECK(!error.empty());
+  CHECK(!bfbc2::BuildDirectCampaignSettings(std::string("a\0b", 3), "SP_02",
+                                            settings, error));
   CHECK(!bfbc2::BuildNormalFrontendSettings(std::string("a\0b", 3), settings,
                                             error));
   CHECK(!error.empty());
@@ -157,6 +175,22 @@ int main() {
   CHECK(!bfbc2::MountNormalFrontendSettings(file_system, game_root, error));
   CHECK(!error.empty());
   CHECK(file_system.ResolvePath("game:\\XenonGameSettings.cfg") == entry);
+
+  rex::filesystem::VirtualFileSystem direct_file_system;
+  auto direct_host_device =
+      std::make_unique<rex::filesystem::HostPathDevice>(
+          "\\Device\\Harddisk0\\Partition1", game_root, true);
+  CHECK(direct_host_device->Initialize());
+  CHECK(direct_file_system.RegisterDevice(std::move(direct_host_device)));
+  CHECK(direct_file_system.RegisterSymbolicLink(
+      "game:", "\\Device\\Harddisk0\\Partition1"));
+  CHECK(bfbc2::MountDirectCampaignSettings(direct_file_system, game_root,
+                                           "SP_04", error));
+  auto* direct_entry =
+      direct_file_system.ResolvePath("game:\\XenonGameSettings.cfg");
+  CHECK(direct_entry != nullptr);
+  CHECK(direct_entry->size() == direct_expected.size());
+  CHECK(ReadFile(settings_path) == source);
 
   const auto empty_root = temporary.path() / "empty";
   std::filesystem::create_directories(empty_root);

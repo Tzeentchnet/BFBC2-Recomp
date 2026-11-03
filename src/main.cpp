@@ -43,6 +43,9 @@ REXCVAR_DEFINE_STRING(gameplay_test_settings_root, "", "BFBC2/Debug",
                       "Directory containing the isolated gameplay-test XenonGameSettings.cfg");
 REXCVAR_DEFINE_BOOL(normal_frontend_settings, false, "BFBC2",
                     "Use a menu-enabled in-memory copy of XenonGameSettings.cfg");
+REXCVAR_DEFINE_STRING(
+    direct_campaign_settings_level, "", "BFBC2/Debug",
+    "Use an in-memory XenonGameSettings.cfg that loads SP_01 through SP_04 directly");
 
 namespace {
 
@@ -154,13 +157,25 @@ struct AbortDiagnostics {
 } // namespace
 
 void Bfbc2RecompApp::OnPostLoadXexImage() {
+  const std::string settings_root = REXCVAR_GET(gameplay_test_settings_root);
+  const bool normal_frontend = REXCVAR_GET(normal_frontend_settings);
+  const std::string direct_campaign =
+      REXCVAR_GET(direct_campaign_settings_level);
+  const unsigned settings_modes = static_cast<unsigned>(!settings_root.empty()) +
+                                  static_cast<unsigned>(normal_frontend) +
+                                  static_cast<unsigned>(!direct_campaign.empty());
+  if (settings_modes > 1) {
+    REX_FATAL("Gameplay-test, normal-frontend, and direct-campaign settings "
+              "overlays are mutually exclusive");
+    return;
+  }
+
   if (!RegisterGameplayTestSettings(*runtime())) {
     REX_FATAL("Cannot register isolated gameplay-test settings");
     return;
   }
 
-  if (REXCVAR_GET(normal_frontend_settings) &&
-      REXCVAR_GET(gameplay_test_settings_root).empty()) {
+  if (normal_frontend) {
     auto* file_system = runtime()->file_system();
     std::string error;
     if (!file_system ||
@@ -170,9 +185,27 @@ void Bfbc2RecompApp::OnPostLoadXexImage() {
       return;
     }
     REXLOG_INFO("Using a menu-enabled in-memory copy of XenonGameSettings.cfg");
+  } else if (!direct_campaign.empty()) {
+    auto* file_system = runtime()->file_system();
+    std::string error;
+    if (!file_system ||
+        !bfbc2::MountDirectCampaignSettings(
+            *file_system, runtime()->game_data_root(), direct_campaign, error)) {
+      REX_FATAL("Cannot use direct-campaign settings: {}",
+                file_system ? error : "VFS is unavailable");
+      return;
+    }
+    REXLOG_INFO("Using an in-memory XenonGameSettings.cfg for '{}'",
+                direct_campaign);
   }
 
   const std::string campaign_level = REXCVAR_GET(campaign_level);
+  if (!direct_campaign.empty() && campaign_level != direct_campaign) {
+    REX_FATAL("--campaign_level must match --direct_campaign_settings_level "
+              "(got '{}' and '{}')",
+              campaign_level, direct_campaign);
+    return;
+  }
   if (!campaign_level.empty()) {
     if (campaign_level.size() != 5) {
       REX_FATAL("--campaign_level must look like SP_02 (got '{}')", campaign_level);

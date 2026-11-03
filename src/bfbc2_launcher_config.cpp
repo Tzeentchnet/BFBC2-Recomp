@@ -119,10 +119,68 @@ LauncherSettings DefaultLauncherSettings(
 }
 
 std::wstring BuildGameLaunchCommandLine(
-    const std::filesystem::path& game_executable) {
-  return L"\"" + game_executable.wstring() +
-         L"\" --normal_frontend_settings=true --readback_resolve=fast"
-         L" --log_file=bfbc2_recomp.log --log_flush_interval=1";
+    const std::filesystem::path& game_executable,
+    const LauncherLaunchOptions& options) {
+  const auto wide = [](std::string_view value) {
+    return std::wstring(value.begin(), value.end());
+  };
+  std::wstring command_line = L"\"" + game_executable.wstring() + L"\"";
+  switch (options.mode) {
+    case LauncherMode::kNormal:
+      command_line += L" --normal_frontend_settings=true";
+      break;
+    case LauncherMode::kSkipSplash:
+      command_line +=
+          L" --normal_frontend_settings=true --skip_splash=true";
+      break;
+    case LauncherMode::kDirectMap:
+      command_line += L" --direct_campaign_settings_level=" +
+                      wide(options.campaign_level) +
+                      L" --skip_splash=true --auto_start_campaign=true"
+                      L" --campaign_level=" +
+                      wide(options.campaign_level);
+      if (options.skip_supported_intro) {
+        command_line += L" --auto_skip_mission_intro=true";
+      }
+      break;
+  }
+  command_line +=
+      L" --readback_resolve=fast"
+      L" --log_file=bfbc2_recomp.log --log_flush_interval=1";
+  if (options.force_windowed) {
+    command_line += L" --no-fullscreen";
+  }
+  if (options.native_render_mode != "off") {
+    command_line += L" --bfbc2_native_render_mode=" +
+                    wide(options.native_render_mode) +
+                    L" --no-native_render_suppress_emulated_draws";
+  }
+  return command_line;
+}
+
+bool ValidateLauncherLaunchOptions(const LauncherLaunchOptions& options,
+                                   std::string& error) {
+  error.clear();
+  constexpr std::array<std::string_view, 4> kCampaignLevels = {
+      "SP_01", "SP_02", "SP_03", "SP_04"};
+  constexpr std::array<std::string_view, 4> kNativeRenderModes = {
+      "off", "diagnostic", "overlay", "static"};
+  if (options.mode == LauncherMode::kDirectMap &&
+      !Contains(kCampaignLevels, std::string_view(options.campaign_level))) {
+    error = "Direct-map level must be SP_01, SP_02, SP_03, or SP_04.";
+    return false;
+  }
+  if (options.mode != LauncherMode::kDirectMap &&
+      options.skip_supported_intro) {
+    error = "Mission intro control requires Direct map launch mode.";
+    return false;
+  }
+  if (!Contains(kNativeRenderModes,
+                std::string_view(options.native_render_mode))) {
+    error = "Unknown native renderer mode: " + options.native_render_mode;
+    return false;
+  }
+  return true;
 }
 
 bool LoadLauncherSettings(const std::filesystem::path& config_path,
@@ -152,12 +210,20 @@ bool LoadLauncherSettings(const std::filesystem::path& config_path,
 
   std::string game_data_root = settings.game_data_root.string();
   int64_t resolution_scale = settings.resolution_scale;
+  int64_t anisotropic_override = settings.anisotropic_override;
   int64_t monitor = settings.monitor;
   int64_t audio_device_sample_frames = settings.audio_device_sample_frames;
   if (!ReadValue(config, "game_data_root", game_data_root, error) ||
       !ReadValue(config, "gpu_backend", settings.gpu_backend, error) ||
       !ReadValue(config, "resolution", settings.resolution, error) ||
       !ReadValue(config, "resolution_scale", resolution_scale, error) ||
+      !ReadValue(config, "anisotropic_override", anisotropic_override, error) ||
+      !ReadValue(config, "swap_post_effect", settings.swap_post_effect, error) ||
+      !ReadValue(config, "native_2x_msaa", settings.native_2x_msaa, error) ||
+      !ReadValue(config, "texture_overrides", settings.texture_overrides,
+                 error) ||
+      !ReadValue(config, "show_fps_counter", settings.show_fps_counter,
+                 error) ||
       !ReadValue(config, "fullscreen", settings.fullscreen, error) ||
       !ReadValue(config, "monitor", monitor, error) ||
       !ReadValue(config, "vsync", settings.vsync, error) ||
@@ -172,6 +238,7 @@ bool LoadLauncherSettings(const std::filesystem::path& config_path,
 
   settings.game_data_root = game_data_root;
   settings.resolution_scale = static_cast<int>(resolution_scale);
+  settings.anisotropic_override = static_cast<int>(anisotropic_override);
   settings.monitor = static_cast<int>(monitor);
   settings.audio_device_sample_frames =
       static_cast<int>(audio_device_sample_frames);
@@ -185,6 +252,8 @@ bool ValidateLauncherSettings(const LauncherSettings& settings,
       "auto", "d3d12", "vulkan"};
   constexpr std::array<std::string_view, 4> kResolutions = {
       "720p", "1080p", "1440p", "4k"};
+  constexpr std::array<std::string_view, 3> kSwapPostEffects = {
+      "none", "fxaa", "fxaa_extreme"};
   constexpr std::array<std::string_view, 2> kInputBackends = {"xinput", "sdl"};
   constexpr std::array<int, 4> kAudioBuffers = {0, 512, 1024, 2048};
 
@@ -210,6 +279,17 @@ bool ValidateLauncherSettings(const LauncherSettings& settings,
   }
   if (settings.resolution_scale < 1 || settings.resolution_scale > 3) {
     error = "Internal resolution scale must be between 1x and 3x.";
+    return false;
+  }
+  if (settings.anisotropic_override < -1 ||
+      settings.anisotropic_override > 5) {
+    error = "Texture filtering override must be Default, Off, or 1x through 16x.";
+    return false;
+  }
+  if (!Contains(kSwapPostEffects,
+                std::string_view(settings.swap_post_effect))) {
+    error = "Unknown post-process antialiasing mode: " +
+            settings.swap_post_effect;
     return false;
   }
   if (settings.monitor < 0 || settings.monitor > 4) {
@@ -261,6 +341,12 @@ bool SaveLauncherSettings(const std::filesystem::path& config_path,
                           settings.resolution_scale);
   config.insert_or_assign("draw_resolution_scale_y",
                           settings.resolution_scale);
+  config.insert_or_assign("anisotropic_override",
+                          settings.anisotropic_override);
+  config.insert_or_assign("swap_post_effect", settings.swap_post_effect);
+  config.insert_or_assign("native_2x_msaa", settings.native_2x_msaa);
+  config.insert_or_assign("texture_overrides", settings.texture_overrides);
+  config.insert_or_assign("show_fps_counter", settings.show_fps_counter);
   config.insert_or_assign("fullscreen", settings.fullscreen);
   config.insert_or_assign("monitor", settings.monitor);
   config.insert_or_assign("vsync", settings.vsync);
