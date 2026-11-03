@@ -70,6 +70,28 @@ run, for example:
   groups are near (-153, 504, 473), (-150, 500, 455), (-181, 510, 478), and
   (-210, 520, 505), about 200 m south-west of the user's spot. Next survey
   target: `-165,507,480`.
+- **Second user survey** (`out/runs/survey-20261102-185333-551b8a88`,
+  log `run-20261102-185333-551b8a88.log`, 6 captures at (-208..-210, 524,
+  483..490), right at the SnowStones walls). The guest images show the
+  walls clearly (rubble stone, white snow ledge on top, one horizontal
+  band). **New blocker: main-pass camera detection fails in this area.**
+  Most censuses log `main=-1 basis=none`; no draw group has a camera because
+  no main-target draw carries the per-object layout with a view matrix in
+  `c8-c11` (capture 1 dump: 344 main-target draws, 33 match W/WVP, 0 have a
+  view). Only occasional frames (tokens 22800, 23400; 18 draws) decode, so
+  the native overlay is empty in captures 1-3, 5, 6. Captures 1-3 also
+  logged the same stale token 21010 because `latest_camera` keeps the last
+  decoded frame. Fix camera detection first: the six constant dumps there
+  are the data (`analyze_camera_layout.py` on `constants-capture-1.bin`;
+  find the layout the static/instanced wall draws use, e.g. derive VP from
+  WVP and W, or packed 3x4 rows). Then ask the user for one more capture at
+  the same spot.
+- Capture 4 (token 22755) did draw natively. `2*overlay - guest` recovers
+  the native layer (scratch script; noisy where the game moved). The native
+  walls cover the same screen region as the guest walls and share the
+  grey-stone/white-snow palette, but the native top surface looks larger
+  and whiter than the guest's thin ledge, so placement height or the
+  Walkway snow blend may be off. Not yet a verification.
 - Verified end to end by an automated SP_04 session
   (`run-20261102-184028-a2cdf43c.log`): F7 cycled all three views, F8 wrote
   the dump (2001 draws) and three distinct screenshots, the window closed
