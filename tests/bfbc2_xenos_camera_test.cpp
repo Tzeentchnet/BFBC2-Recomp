@@ -235,6 +235,133 @@ bool RunObjectLayout() {
   return true;
 }
 
+void StoreEye(std::array<uint32_t, 2048> &constants, uint32_t constant,
+              const std::array<float, 3> &eye) {
+  for (size_t component = 0; component < eye.size(); ++component) {
+    constants[constant * 4 + component] =
+        std::bit_cast<uint32_t>(eye[component]);
+  }
+}
+
+bool RunViewProjectionLayout() {
+  const ObjectLayout layout = MakeObjectLayout();
+  const Matrix4 clip = Multiply(layout.projection, layout.view);
+  std::array<uint32_t, 2048> constants{};
+  CHECK(!bfbc2::DecodeXenosViewProjectionCameraConstants(constants));
+  CHECK(!bfbc2::DecodeXenosViewProjectionCameraConstants(
+      std::span<const uint32_t>(constants).first(36)));
+
+  // c0-c3 world-to-clip, c4 eye.
+  StoreMatrix(constants, 0, clip);
+  StoreEye(constants, 4, layout.eye);
+  auto candidate = bfbc2::DecodeXenosViewProjectionCameraConstants(constants);
+  CHECK(candidate.has_value());
+  CHECK(NearlyEqual(candidate->camera_to_world[12], layout.eye[0]));
+  CHECK(NearlyEqual(candidate->camera_to_world[13], layout.eye[1]));
+  CHECK(NearlyEqual(candidate->camera_to_world[14], layout.eye[2]));
+  CHECK(candidate->guest_eye == layout.eye);
+  for (size_t i = 0; i < 16; ++i) {
+    CHECK(NearlyEqual(candidate->camera.view[i], Transpose(layout.view)[i]));
+  }
+  CHECK(NearlyEqual(candidate->camera.projection[0], 1.3547f));
+  CHECK(NearlyEqual(candidate->camera.projection[5], 2.4083f));
+  CHECK(candidate->camera.projection[14] == -bfbc2::kNativeCameraNear);
+
+  // The object layout of the same camera decodes to the same camera.
+  StoreObjectLayout(constants, layout);
+  const auto object = bfbc2::DecodeXenosObjectCameraConstants(constants);
+  CHECK(object.has_value());
+  CHECK(object->guest_eye == candidate->guest_eye);
+  for (size_t i = 0; i < 16; ++i) {
+    CHECK(std::abs(object->camera.view_projection[i] -
+                   candidate->camera.view_projection[i]) < 1.0e-3f);
+  }
+
+  // c0-c3 translation, c4-c7 world-to-clip, c8 unrelated, c9 eye.
+  constants.fill(0);
+  StoreMatrix(constants, 0,
+              {1.0f, 0.0f, 0.0f, -224.0f, 0.0f, 1.0f, 0.0f, 523.0f,
+               0.0f, 0.0f, 1.0f, 496.0f, 0.0f, 0.0f, 0.0f, 1.0f});
+  StoreMatrix(constants, 4, clip);
+  constants[8 * 4] = std::bit_cast<uint32_t>(78.0f);
+  StoreEye(constants, 9, layout.eye);
+  candidate = bfbc2::DecodeXenosViewProjectionCameraConstants(constants);
+  CHECK(candidate.has_value());
+  CHECK(NearlyEqual(candidate->camera_to_world[13], layout.eye[1]));
+
+  // Rows from the SP_04 survey dump (capture 1, VS BA255752A90AEE0E).
+  constants.fill(0);
+  StoreMatrix(constants, 0,
+              {-1.286383032798767f, -7.391961389657808e-07f,
+               -0.42461320757865906f, -63.18876647949219f,
+               0.02395590767264366f, 2.4070541858673096f,
+               -0.07257959246635437f, -1220.3505859375f,
+               -0.31396064162254333f, 0.031804751604795456f,
+               0.9511565566062927f, -569.2965698242188f,
+               -0.31329068541526794f, 0.03173688426613808f,
+               0.9491268396377563f, -546.7417602539062f});
+  StoreEye(constants, 4, {-210.5435333251953f, 523.8304443359375f,
+                          489.034423828125f});
+  candidate = bfbc2::DecodeXenosViewProjectionCameraConstants(constants);
+  CHECK(candidate.has_value());
+  CHECK(std::abs(candidate->camera_to_world[12] + 210.5435f) < 0.05f);
+  CHECK(std::abs(candidate->camera_to_world[13] - 523.8304f) < 0.05f);
+  CHECK(std::abs(candidate->camera_to_world[14] - 489.0344f) < 0.05f);
+
+  // A translated object's world-to-clip splits into a camera relative to the
+  // object, which does not match the eye constant.
+  Matrix4 translation = {1.0f, 0.0f, 0.0f, 12.0f, 0.0f, 1.0f, 0.0f, -3.0f,
+                         0.0f, 0.0f, 1.0f, 7.0f,  0.0f, 0.0f, 0.0f, 1.0f};
+  constants.fill(0);
+  StoreMatrix(constants, 0, Multiply(clip, translation));
+  StoreEye(constants, 4, layout.eye);
+  CHECK(!bfbc2::DecodeXenosViewProjectionCameraConstants(constants));
+
+  // Camera-relative world-to-clip (no translation) with a zero eye constant.
+  constants.fill(0);
+  Matrix4 relative = clip;
+  relative[3] = relative[7] = relative[11] = relative[15] = 0.0f;
+  StoreMatrix(constants, 0, relative);
+  StoreMatrix(constants, 4, Multiply(clip, translation));
+  constants[8 * 4 + 3] = std::bit_cast<uint32_t>(1.0f);
+  CHECK(!bfbc2::DecodeXenosViewProjectionCameraConstants(constants));
+  // ... and with the zero eye in c4, where its split eye would match.
+  constants.fill(0);
+  StoreMatrix(constants, 0, relative);
+  CHECK(!bfbc2::DecodeXenosViewProjectionCameraConstants(constants));
+
+  constants.fill(0);
+  StoreMatrix(constants, 0, clip);
+  StoreEye(constants, 4, {layout.eye[0], layout.eye[1] + 0.5f, layout.eye[2]});
+  CHECK(!bfbc2::DecodeXenosViewProjectionCameraConstants(constants));
+
+  ObjectLayout off_axis = layout;
+  off_axis.projection[2] = 0.1f;
+  constants.fill(0);
+  StoreMatrix(constants, 0, Multiply(off_axis.projection, off_axis.view));
+  StoreEye(constants, 4, layout.eye);
+  CHECK(!bfbc2::DecodeXenosViewProjectionCameraConstants(constants));
+
+  ObjectLayout depth_skew = layout;
+  depth_skew.projection[8] = 0.2f;
+  constants.fill(0);
+  StoreMatrix(constants, 0, Multiply(depth_skew.projection, depth_skew.view));
+  StoreEye(constants, 4, layout.eye);
+  CHECK(!bfbc2::DecodeXenosViewProjectionCameraConstants(constants));
+
+  ObjectLayout mirrored = layout;
+  for (size_t column = 0; column < 4; ++column) {
+    mirrored.view[column] = -mirrored.view[column];
+  }
+  constants.fill(0);
+  StoreMatrix(constants, 0, Multiply(mirrored.projection, mirrored.view));
+  StoreEye(constants, 4, layout.eye);
+  CHECK(!bfbc2::DecodeXenosViewProjectionCameraConstants(constants));
+  return true;
+}
+
 } // namespace
 
-int main() { return Run() && RunObjectLayout() ? 0 : 1; }
+int main() {
+  return Run() && RunObjectLayout() && RunViewProjectionLayout() ? 0 : 1;
+}

@@ -179,6 +179,116 @@ bool HasAffineLastRow(const Matrix4 &value) {
          std::abs(value[15] - 1.0f) < 1.0e-4f;
 }
 
+std::optional<std::array<float, 3>> LoadEye(std::span<const uint32_t> constants,
+                                            uint32_t constant) {
+  std::array<float, 3> eye{};
+  for (size_t component = 0; component < eye.size(); ++component) {
+    eye[component] =
+        std::bit_cast<float>(constants[constant * 4 + component]);
+    if (!std::isfinite(eye[component]) || std::abs(eye[component]) >= 1.0e8f) {
+      return std::nullopt;
+    }
+  }
+  return eye;
+}
+
+// Builds the native camera from a guest world-to-view matrix (rows applied to
+// column vectors) and the guest's x/y projection scales.
+XenosCameraCandidate MakeNativeCamera(const Matrix4 &view, float x_scale,
+                                      float y_scale,
+                                      const std::array<float, 3> &guest_eye) {
+  XenosCameraCandidate result;
+  result.guest_eye = guest_eye;
+  result.camera.view = Transpose(view);
+  result.camera_to_world = InvertOrthonormalAffine(result.camera.view);
+  result.camera.projection = {
+      x_scale, 0.0f, 0.0f, 0.0f,
+      0.0f, y_scale, 0.0f, 0.0f,
+      0.0f, 0.0f, -1.0f, -1.0f,
+      0.0f, 0.0f, -kNativeCameraNear, 0.0f,
+  };
+  result.camera.view_projection =
+      Multiply(result.camera.view, result.camera.projection);
+  return result;
+}
+
+// Splits a world-to-clip matrix (rows applied to column vectors) into a
+// right-handed rigid view and an on-axis perspective whose clip w is -view z,
+// then requires the view's eye to equal the eye constant. Object-to-clip
+// matrices of translated objects also split cleanly, but their eye is
+// relative to the object and never matches.
+std::optional<XenosCameraCandidate>
+DecodeViewProjectionWithEye(std::span<const uint32_t> constants,
+                            uint32_t view_projection_constant,
+                            uint32_t eye_constant) {
+  const Matrix4 clip = LoadMatrix(constants, view_projection_constant);
+  const auto eye = LoadEye(constants, eye_constant);
+  if (!IsFiniteMatrix(clip) || !eye) {
+    return std::nullopt;
+  }
+  // Unused constants are zero, so a zero eye verifies nothing: camera-relative
+  // world-to-clip matrices have no translation and would match it.
+  if ((*eye)[0] == 0.0f && (*eye)[1] == 0.0f && (*eye)[2] == 0.0f) {
+    return std::nullopt;
+  }
+  constexpr float kTolerance = 1.0e-3f;
+  const float x_scale = Length3(clip, 0);
+  const float y_scale = Length3(clip, 1);
+  if (!(x_scale > 1.0e-3f) || !(y_scale > 1.0e-3f) ||
+      std::abs(Length3(clip, 3) - 1.0f) > kTolerance) {
+    return std::nullopt;
+  }
+  Matrix4 view{};
+  for (size_t column = 0; column < 4; ++column) {
+    view[column] = clip[column] / x_scale;
+    view[4 + column] = clip[4 + column] / y_scale;
+    view[8 + column] = -clip[12 + column];
+  }
+  view[15] = 1.0f;
+  for (size_t row = 0; row < 3; ++row) {
+    if (std::abs(Length3(view, row) - 1.0f) > kTolerance) {
+      return std::nullopt;
+    }
+  }
+  if (std::abs(Dot3(view, 0, 1)) > kTolerance ||
+      std::abs(Dot3(view, 0, 2)) > kTolerance ||
+      std::abs(Dot3(view, 1, 2)) > kTolerance) {
+    return std::nullopt;
+  }
+  // Right-handed: x cross y points along z.
+  const float handedness =
+      (view[1] * view[6] - view[2] * view[5]) * view[8] +
+      (view[2] * view[4] - view[0] * view[6]) * view[9] +
+      (view[0] * view[5] - view[1] * view[4]) * view[10];
+  if (!(handedness > 0.0f)) {
+    return std::nullopt;
+  }
+  // Clip z may mix in only view z and a constant.
+  const float depth_scale = clip[8] * view[8] + clip[9] * view[9] +
+                            clip[10] * view[10];
+  const float depth_tolerance =
+      kTolerance * std::max(1.0f, std::abs(depth_scale));
+  for (size_t column = 0; column < 3; ++column) {
+    if (std::abs(clip[8 + column] - depth_scale * view[8 + column]) >
+        depth_tolerance) {
+      return std::nullopt;
+    }
+  }
+
+  // eye = -R^T t for view rows [R t].
+  const float eye_scale = std::max(
+      {1.0f, std::abs((*eye)[0]), std::abs((*eye)[1]), std::abs((*eye)[2])});
+  for (size_t column = 0; column < 3; ++column) {
+    const float derived = -(view[column] * view[3] +
+                            view[4 + column] * view[7] +
+                            view[8 + column] * view[11]);
+    if (std::abs(derived - (*eye)[column]) > 1.0e-4f * eye_scale) {
+      return std::nullopt;
+    }
+  }
+  return MakeNativeCamera(view, x_scale, y_scale, *eye);
+}
+
 } // namespace
 
 std::optional<XenosCameraCandidate>
@@ -294,18 +404,24 @@ DecodeXenosObjectCameraConstants(std::span<const uint32_t> constants) {
     return std::nullopt;
   }
 
-  XenosCameraCandidate result;
-  result.camera_to_world = camera_to_world;
-  result.camera.view = view_rows;
-  result.camera.projection = {
-      x_scale, 0.0f, 0.0f, 0.0f,
-      0.0f, y_scale, 0.0f, 0.0f,
-      0.0f, 0.0f, -1.0f, -1.0f,
-      0.0f, 0.0f, -kNativeCameraNear, 0.0f,
-  };
-  result.camera.view_projection =
-      Multiply(result.camera.view, result.camera.projection);
-  return result;
+  return MakeNativeCamera(view, x_scale, y_scale, eye);
+}
+
+std::optional<XenosCameraCandidate>
+DecodeXenosViewProjectionCameraConstants(std::span<const uint32_t> constants) {
+  constexpr uint32_t kFirstLayoutClip = 0;
+  constexpr uint32_t kFirstLayoutEye = 4;
+  constexpr uint32_t kSecondLayoutClip = 4;
+  constexpr uint32_t kSecondLayoutEye = 9;
+  if (constants.size() < (kSecondLayoutEye + 1) * 4) {
+    return std::nullopt;
+  }
+  if (auto camera = DecodeViewProjectionWithEye(constants, kFirstLayoutClip,
+                                                kFirstLayoutEye)) {
+    return camera;
+  }
+  return DecodeViewProjectionWithEye(constants, kSecondLayoutClip,
+                                     kSecondLayoutEye);
 }
 
 } // namespace bfbc2

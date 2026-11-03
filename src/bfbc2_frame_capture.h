@@ -102,6 +102,7 @@ private:
   bool first_complete_frame_logged_ = false;
   bool first_draw_logged_ = false;
   bool first_object_camera_logged_ = false;
+  bool first_view_projection_camera_logged_ = false;
   bool first_block_camera_logged_ = false;
   uint32_t census_interval_ = 0;
   uint32_t census_change_logs_ = 0;

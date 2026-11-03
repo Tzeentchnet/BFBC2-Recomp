@@ -631,6 +631,49 @@ matched through the group havok asset's `Enums` array. SP_04 then resolves
 5 decoded subsets, like SP_02. The SP_04 opening (`CS_26 - Intro`) is
 skipped automatically; its helicopter ride has not yet shown the walls.
 
+### World-to-clip camera layouts
+
+At the SP_04 SnowStones walls (survey `survey-20261102-185333-551b8a88`)
+most frames had no main pass, because no main-target draw used the per-object
+layout (c8-c11 view, c12 eye). A search of every register window in the six
+dumps for a matrix that splits into the capture-4 projection and a rigid
+view found two more layouts, both carrying world-to-clip rows and the eye:
+
+| Layout | World-to-clip | Eye | Example vertex shaders |
+| --- | --- | --- | --- |
+| A | c0-c3 | c4.xyz | `BA255752A90AEE0E`, `774B76EF88B3F90A`, `8D409C5AC74EBA62` |
+| B | c4-c7 (c0-c3 a translation, c8 = 78) | c9.xyz | `AFC60441E8A3DB1F`, `40F9BEF0C3D3E737` |
+
+The same eye is also in c257-c259. Object-to-clip rows of translated
+objects split into a rigid view too, but their eye is relative to the
+object and appears in no register. So
+`DecodeXenosViewProjectionCameraConstants` splits the rows (x/y scales from
+rows 0-1, view z from -row 3, row 2 limited to view z plus a constant,
+right-handed) and requires the split eye to equal the eye constant within
+1e-4 relative. True matches agree within 1e-7. Every non-match is off by
+at least 1.0. A zero eye constant is rejected: camera-relative draws (VS
+`1B3661449FBDE057`, no translation) would otherwise match it. The eye bits
+are identical in layouts A, B, and the object layout, so the census camera
+identity is now the eye words, the x/y scales, and the forward axis
+(1e-3). All three layouts share one group.
+
+Replaying the six dumps through the decoders: captures 1-3, 5, and 6 went
+from 0 decoded main-target draws to 72-273, each frame with one world
+camera plus the near weapon pass (x scale 2.0993). Capture 4 decodes 18
+object-layout and 168 world-to-clip draws with the same eye.
+
+With the camera decoded, the largest camera group in the SP_04 helicopter
+ride became the terrain pass (VS `3AF26F1C38732B57`, `RB_DEPTHCONTROL`
+`00708667`), whose depth control differs from the static models'
+(`00700766`) only in stencil bits. Coverage then counted no static draws as
+main. `TargetOf` now ignores stencil state (keeps z enable, z write, and
+zfunc), so both count. Run `run-20261103-094309-c8386d11.log` against the
+pre-change `run-20261102-180823-0572b927.log`: every census after the skip
+has a main pass (before, about half had `main=-1`), with clip agreement
+128/128, 92/92, 19/19, and 27/27. During the load (token 713) the guest
+draws with a parked camera at (9999, 9999, 9999). That eye is in the
+constants, so it is a real guest camera, not a false decode.
+
 ### SDK reproducibility
 
 The renderer originally required SDK commit `f0facd0`. That commit was not on

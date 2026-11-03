@@ -45,7 +45,6 @@ namespace {
 constexpr char kGameSha256[] =
     "d42a913aeb1ae6ff1251d7b4913c8bba046426912a8a9c058f43bd0ec8d27b31";
 constexpr size_t kFirstCameraWord = 188 * 4;
-constexpr size_t kObjectViewWord = 8 * 4;
 constexpr uint32_t kMaximumCensusChangeLogs = 32;
 // Dump layout: a 4-word file header ('BFCD', version, record words, record
 // count), then fixed-size records of kDumpHeaderWords followed by all 512
@@ -63,11 +62,17 @@ constexpr uint32_t kIndexFormatInt16 = 0;
 std::mutex g_frame_boundary_mutex;
 FrameCapture *g_active_capture = nullptr;
 
-// The render-target part of a pass key, ignoring the camera, so census logs
-// can report when the main pass moves to another target.
+// RB_DEPTHCONTROL z_enable, z_write_enable, and zfunc; the rest is stencil.
+constexpr uint32_t kDepthTestControlBits = 0x76;
+
+// The render-target part of a pass key, ignoring the camera and stencil
+// state, so census logs can report when the main pass moves to another target
+// and coverage counts every draw of the main pass. In SP_04 the terrain writes
+// stencil and the static models do not, but both are the main scene.
 PassKey TargetOf(const PassKey &key) {
   PassKey target = key;
   target.camera_hash = 0;
+  target.depth_control &= kDepthTestControlBits;
   return target;
 }
 
@@ -193,6 +198,7 @@ void FrameCapture::Shutdown() {
   first_complete_frame_logged_ = false;
   first_draw_logged_ = false;
   first_object_camera_logged_ = false;
+  first_view_projection_camera_logged_ = false;
   first_block_camera_logged_ = false;
   census_interval_ = 0;
   census_change_logs_ = 0;
@@ -269,18 +275,37 @@ void FrameCapture::OnGuestDraw(
         observation.shader_float_constants,
         size_t(observation.shader_float_constant_count) * 4);
     camera = DecodeXenosObjectCameraConstants(constants);
+    const bool object_layout = camera.has_value();
+    if (!camera) {
+      camera = DecodeXenosViewProjectionCameraConstants(constants);
+    }
     if (camera) {
-      // Identify the camera by its raw view and eye words plus the x/y
-      // projection scales, so draws that differ only in depth mapping or
-      // object transform share one census group.
-      std::array<uint32_t, 22> identity{};
-      std::copy_n(constants.begin() + kObjectViewWord, 20, identity.begin());
-      identity[20] =
+      // Identify the camera by its raw eye words, x/y projection scales, and
+      // forward axis, so draws that differ only in depth mapping, object
+      // transform, or constant layout share one census group.
+      std::array<uint32_t, 8> identity{};
+      for (size_t i = 0; i < 3; ++i) {
+        identity[i] = std::bit_cast<uint32_t>(camera->guest_eye[i]);
+        identity[5 + i] = uint32_t(
+            std::lround(camera->camera_to_world[8 + i] * 1.0e3f));
+      }
+      identity[3] =
           uint32_t(std::lround(camera->camera.projection[0] * 1.0e4f));
-      identity[21] =
+      identity[4] =
           uint32_t(std::lround(camera->camera.projection[5] * 1.0e4f));
       camera_hash = HashCameraConstants(identity.data(), identity.size());
-      if (!first_object_camera_logged_) {
+      if (!object_layout && !first_view_projection_camera_logged_) {
+        REXLOG_INFO(
+            "BFBC2 decoded a world-to-clip camera from Xenos c0-c9 at "
+            "position ({:.3f}, {:.3f}, {:.3f}), projection scale "
+            "({:.4f}, {:.4f}), surface pitch {}, {} indices",
+            camera->camera_to_world[12], camera->camera_to_world[13],
+            camera->camera_to_world[14], camera->camera.projection[0],
+            camera->camera.projection[5], observation.surface_pitch,
+            observation.index_count);
+        first_view_projection_camera_logged_ = true;
+      }
+      if (object_layout && !first_object_camera_logged_) {
         REXLOG_INFO(
             "BFBC2 decoded a per-object camera from Xenos c0-c12 at "
             "position ({:.3f}, {:.3f}, {:.3f}), projection scale "
