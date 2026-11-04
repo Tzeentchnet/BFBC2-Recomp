@@ -14,14 +14,25 @@ item changes, and delete items here once they are done.
   `57143cb7` (MIT, implementation source), PGR4-ReGPU `f9ee9401` (operational
   reference only), FH1-ReImagined PR 622 (GPL-3.0, behavioral reference only;
   do not copy code).
-- R1 is done except for the ARM64/Linux rejection check (item 1 below).
+- R1 is done. The ARM64/Linux rejection check is deferred (see Deferred).
   `BFBC2_ENABLE_REGPU` (default off) in
   [cmake/bfbc2_regpu.cmake](./cmake/bfbc2_regpu.cmake) fetches ReGPU and the
   FidelityFX FSR 1 headers into `<build>/_deps`. `regpu_linkcheck` links in
   Debug and RelWithDebInfo. Setup is in
   [SdkSetup.md](./docs/Implementation/SdkSetup.md#optional-regpu-build).
   Results are under R1 in the plan.
-- No adapter code, SDK patch, or ReGPU script exists yet.
+- R2 is done except for a manual shutdown and overlay check (item 1).
+  The SDK is re-pinned to the public `7eb0faf`; `Initialize-Sdk.ps1`
+  applies every patch there, including
+  `rexglue-graphics-system-abstraction.patch`. D3D12 and Vulkan SP_02
+  launches against it are unchanged. Results are under R2 in the plan.
+- R3 is done. `Start-ReGPUTest.ps1` runs SP_02 under ReGPU through the intro
+  skip with 0 skipped draws in Debug and RelWithDebInfo; graceful close and
+  forced terminate pass. Results are under R3 in the plan. The one visible
+  defect (scene in the top-left of the frame only) was a 4x-MSAA clear of a
+  1x half-resolution target. It is fixed by
+  `patches/regpu-foreign-1x-msaa-view.patch`, which the build applies to the
+  fetched ReGPU checkout (see R4 in the plan).
 - To build with ReGPU, use a separate build directory
   (`-B out/build/regpu-debug -DBFBC2_ENABLE_REGPU=ON`) with LLVM's `bin` and
   the Windows SDK's `fxc` folder on `PATH`.
@@ -34,9 +45,15 @@ item changes, and delete items here once they are done.
   - the D3DX shader-container and microcode parser in
     `src/bfbc2_shader_database.{h,cpp}`;
   - the pass census in `src/bfbc2_pass_census.{h,cpp}`.
+- The R0 memory-export census is done: no draw on the census routes
+  exports, and no shader in any level's shader database can (results under
+  R0 in the plan). Tools: `--memexport_census=true`
+  (`rexglue-memexport-census.patch`) and
+  `scripts/research/memexport_scan.py`. ReGPU's own count
+  (`regpu-memexport-draw-count.patch`) is also 0 on SP_02.
 - Missing tooling that the plan depends on: guest-state digest,
-  presented-frame digest, frame-time percentile reporting, per-thread CPU
-  reporting, and a memory-export (`eA`/`eM`) census.
+  presented-frame digest, frame-time percentile reporting, and per-thread
+  CPU reporting.
 
 ## Rules for every item
 
@@ -48,6 +65,11 @@ item changes, and delete items here once they are done.
 - Never commit game-derived shaders, captures, or pipeline data.
 - SDK changes go through a patch in `patches/` applied by
   `scripts/Initialize-Sdk.ps1`, never as untracked submodule edits.
+- ReGPU changes go through a `patches/regpu-*.patch`, which the build
+  applies to the fetched checkout (`cmake/bfbc2_regpu_patch.cmake`). Keep each
+  one generic and switchable (a `REGPU_NO_*` A/B switch) so it can go upstream.
+  Edits made directly in `<build>/_deps/regpu-src` are lost on the next patch
+  step.
 - A dropped draw, failed shader, missing memory export, or placeholder counts
   as a failure until it is classified in the plan.
 - Record adapter, driver, preset, and ReGPU revision with every result.
@@ -63,39 +85,42 @@ census must be finished before the R4 gate is evaluated.
 
 ## Next (in order)
 
-R1 is done apart from item 1. Next, take R2 (the SDK patch, on the critical
-path to R3), and run R0 measurements in the gaps between SDK builds.
+R1-R3 are done apart from item 1's manual check. R4's lifecycle work, the
+frame-defect fix, and the export-count comparison are done (results under
+R4 in the plan). The R0 memory-export census is done, so nothing from R0
+blocks the R4 gate now. The gate is evaluated in item 3.
 
-### 1. R1 leftover: verify the non-AMD64 rejection
-
-- [ ] On an ARM64 Windows host, configure a `win-arm64-*` preset with
-      `-DBFBC2_ENABLE_REGPU=ON` and confirm the `BFBC2_ENABLE_REGPU is
-      supported only on Windows AMD64` error. On a Linux host, do the same
-      with a `linux-*` preset. (On an x64 Windows host, the ARM64 preset fails
-      in CMake's compiler check before the project's own check runs.)
-- [ ] **Done when:** both messages are recorded under R1 in the plan.
-
-### 2. R2: SDK graphics-system abstraction patch
+### 1. R2: SDK graphics-system abstraction patch
 
 Create `patches/rexglue-graphics-system-abstraction.patch`. See the plan's
 "ReXGlue abstraction work".
 
-- [ ] Add ring setup, read-pointer writeback, interrupt callback, and shader
+- [x] Add ring setup, read-pointer writeback, interrupt callback, and shader
       storage operations to `IGraphicsSystem`; implement them in the existing
       `GraphicsSystem`.
-- [ ] Make `xboxkrnl_video.cpp` call the interface instead of casting to
+- [x] Make `xboxkrnl_video.cpp` call the interface instead of casting to
       `GraphicsSystem`.
-- [ ] Remove or guard (checked `dynamic_cast` or interface method) the
+- [x] Remove or guard (checked `dynamic_cast` or interface method) the
       concrete casts in `ReXApp` for provider, presenter, overlays, and
       shader-cache setup.
-- [ ] Define `has_presentation()` / `SetupPresentation` for a graphics system
+- [x] Define `has_presentation()` / `SetupPresentation` for a graphics system
       with no ReXGlue provider or presenter. Injection already works through
       `ReXApp::OnPreSetup` replacing `RuntimeConfig::graphics`; do not add a
       new injection point. No ReGPU types in the SDK.
-- [ ] Add focused SDK tests with a minimal fake `IGraphicsSystem`.
-- [ ] Add the patch to `scripts/Initialize-Sdk.ps1` in the right order
+- [x] Add focused SDK tests with a minimal fake `IGraphicsSystem`.
+- [x] Add the patch to `scripts/Initialize-Sdk.ps1` in the right order
       relative to `rexglue-primary-ringbuffer-handoff.patch` and the other
       graphics patches.
+- [x] Rebuild `win-amd64-debug` against the patched SDK, then run one
+      deterministic `Start-GameplayTest.ps1 -Level SP_02` launch each with
+      `-GpuBackend d3d12` and `-GpuBackend vulkan`.
+- [x] Fix `Initialize-Sdk.ps1` on the local pin: the submodule is re-pinned
+      to the public `7eb0faf`, the pin's unpatched audio and `xam_input`
+      changes are now patches, and the script applies the whole series.
+- [ ] Check graceful shutdown and the overlays on both backends: launch
+      normally, open and close the overlays, close the window, and confirm
+      a clean exit with no abort report. The scripted launches end by killing
+      the process at the timeout, so they don't test this.
 - [ ] **Done when:** no unchecked cast from an injected `IGraphicsSystem` to
       `GraphicsSystem` remains on the ReGPU-reachable path; D3D12 and Vulkan
       startup, overlays, shader storage, and shutdown are unchanged (existing
@@ -103,7 +128,7 @@ Create `patches/rexglue-graphics-system-abstraction.patch`. See the plan's
       reapplying all patches to a clean pinned SDK succeeds. If the full SDK
       rebuilds every time, run `ninja -t recompact`.
 
-### 3. R0: oracle and measurement baseline (parallel, outside time-box)
+### 2. R0: oracle and measurement baseline (parallel, outside time-box)
 
 - [ ] Define the measurement profile as a separate mode or script, not by
       changing `Start-GameplayTest.ps1` defaults: no present limiter
@@ -124,9 +149,12 @@ Create `patches/rexglue-graphics-system-abstraction.patch`. See the plan's
       in RelWithDebInfo. Report run-to-run noise for every timing field.
 - [ ] Capture the full-screen resolve sequence, fences, queries, and CPU
       reads of resolved ranges (start from `-TraceGpuFrameAfterIntroSeconds`).
-- [ ] Memory-export census on ReXGlue: per shader, count draws with
+- [x] Memory-export census on ReXGlue: per shader, count draws with
       `eA`/`eM` exports, find the destination ranges, and trace whether the CPU
-      or a later draw reads them. **Must finish before the R4 gate.**
+      or a later draw reads them. Result: 0 exporting draws on D3D12 and
+      Vulkan SP_02 and on the D3D12 normal sequence (frontend through SP_01),
+      and 0 exporting shaders across all 34 shader databases. CPU reads were
+      not traced because there are no exports to trace.
 - [ ] Record visible defects of the ReXGlue baseline.
 - [ ] **Done when:** repeat runs give identical guest-state digests at the
       checkpoints, or the nondeterminism is characterized and a tolerance is
@@ -135,74 +163,31 @@ Create `patches/rexglue-graphics-system-abstraction.patch`. See the plan's
       evidence that none exists; captures support a first writeback policy and
       scene-boundary hypothesis. Then re-estimate R0's effort in the plan.
 
-### 4. R3: BFBC2 ReGPU host adapter
+### 3. R4: executable and ring lifecycle (ten-day gate)
 
-Needs R1 and R2. Follow the plan's "Host adapter contract" table exactly.
-
-- [ ] Add `src/bfbc2_regpu_graphics_system.{h,cpp}` implementing
-      `IGraphicsSystem`: memory (`virtual_membase`, `SystemHeapAlloc`,
-      64 KiB physical heap, `physicalSection = nullptr`), `XHostThread` with
-      `PPCContext`, PCR, `ExecuteInterrupt` dispatch, interrupt-lock callbacks
-      as no-ops that call `XThread::SetActiveCpu(cpu)`, register MMIO,
-      refresh rate from `VdQueryVideoMode`, window handle, and cache root.
-- [ ] Register MMIO `0x7FC80000-0x7FC8FFFF` to `regpu::driver`
-      `ReadRegister`/`WriteRegister`.
-- [ ] Route `VdSetGraphicsInterruptCallback`, `VdInitializeRingBuffer`, and
-      `VdEnableRingBufferRPtrWriteBack` through the interface.
-- [ ] Call `regpu::Start` from `SetupGuestGpu`, after the host window exists.
-      Base config: `enhance=false`, `msaa=1`, `aspectW=aspectH=0`,
-      `upscaler=Off`, default `uploadRingMB`.
-- [ ] Cache root: `cache/regpu/<ReGPU revision>/<title id>/`; never shared
-      with ReXGlue.
-- [ ] Add `src/bfbc2_regpu_settings.{h,cpp}` and
-      `tests/bfbc2_regpu_settings_test.cpp`: `bfbc2_gpu_system=rexglue|regpu`,
-      default `rexglue`; reject `regpu` when not compiled and reject Vulkan.
-- [ ] Add `scripts/Start-ReGPUTest.ps1`: selects ReGPU without touching saved
-      player settings, clears all ambient `REGPU_*` variables, sets only named
-      switches, and requires an explicit switch for `REGPU_DEBUG`. Do not
-      expose ReGPU in the launcher (that is R10).
-- [ ] When ReGPU is selected, skip native-renderer, draw-observer, and
-      texture-override registration with an explicit log line.
-- [ ] Log once: active renderer, ReGPU revision, adapter, driver, output
-      size, and every `REGPU_*` switch in effect.
-- [ ] Shutdown gate: an adapter flag set when shutdown begins that makes
-      `guestCall` and new guest-thread work logged no-ops. Log that ReGPU has
-      no stop-and-join API.
-- [ ] After the first `driver::SetRefreshRate`, reinstall a `std::terminate`
-      handler that writes BFBC2's abort report (see `src/main.cpp`) and
-      appends ReGPU's `currentStack`.
-- [ ] Enable only the diagnostic callbacks (`onSwap`, `slowFrame`,
-      `logThreadStacks`, `currentStack`, `cpuUsage`). Leave
-      `resolveWriteback`, `rewriteShader`, `onDraw`, `clearBeforeDraw`,
-      `staticShaders`, and `pipelineSeed` unset.
-- [ ] Link `regpu` into `bfbc2_recomp` only when `BFBC2_ENABLE_REGPU` is on,
-      and build the full executable in both `regpu-*` build directories (R1
-      built only `regpu_linkcheck`).
-- [ ] Copy `d3dcompiler_47.dll` (ReGPU's `REGPU_D3DCOMPILER` cache path)
-      beside `bfbc2_recomp.exe` in ReGPU builds only. Packaging is decided in
-      R10.
-- [ ] Log callback and allocation failures with size, alignment, and address
-      class. Initialization failure is fatal for the launch; no fallback to
-      ReXGlue after guest execution starts.
-- [ ] **Done when:** ReGPU starts on the existing host window and receives
-      MMIO and ring traffic; Default.xex reaches its first swap with no device
-      error or silent draw skip; closing saves caches, makes no guest call after
-      shutdown begins, and adds no new unhandled exception; a forced
-      `std::terminate` still writes the abort report.
-
-### 5. R4: executable and ring lifecycle (ten-day gate)
-
-- [ ] Run Default.xex -> Splash.xex -> Game.xex in the normal sequence.
-- [ ] Log and verify each ring base, size, read/write pointer, generation, and
-      interrupt-callback transition. ReXGlue's handoff patch does not apply to
-      ReGPU; verify ReGPU's own reset on the real Splash-to-Game handoff.
-- [ ] Verify guest vblank pacing and read-pointer writeback.
-- [ ] Add a hang watchdog reporting the last ring packet, wait reason,
-      callback, and renderer state; include `slowFrame` and
-      `logThreadStacks` output.
-- [ ] Run the title screen, the loading transition, and the deterministic
+- [x] Run Default.xex -> Splash.xex -> Game.xex in the normal sequence:
+      `Start-ReGPUTest.ps1 -NormalSequence` runs `Start-NormalCampaign.ps1
+      -Flow new_game` (Start tapped on Splash, new SP_01 campaign, throwaway
+      profile).
+- [x] Log and verify each ring base, size, read/write pointer, generation, and
+      interrupt-callback transition, including ReGPU's reset on the real
+      Splash-to-Game handoff.
+- [x] Verify guest vblank pacing and read-pointer writeback.
+- [x] Hang watchdog: ReGPU's own watchdog calls the adapter's
+      `logThreadStacks`, which adds a `hang report` line (ring, pointers,
+      writeback, callback) to the thread stacks and `LogState`.
+- [x] Run the title screen, the loading transition, and the deterministic
       SP_02 launch.
-- [ ] Compare ReGPU's memory-export counts on the route with the R0 census.
+- [x] Classify the one skipped frontend draw (a line list, primitive 2) and
+      the `VdPersistDisplay` allocation error. Both are in the plan under R4.
+- [x] Fix the scene filling only the top-left of the frame (R3). The
+      resolve and present rectangles were correct. The cause was a 4x-view
+      clear of the 1x 640x360 atmosphere target, fixed by a ReGPU patch.
+      Debug and RelWithDebInfo SP_02 frames now match ReXGlue's coverage.
+- [x] Compare ReGPU's memory-export counts on the route with the R0 census.
+      `regpu-memexport-draw-count.patch` logs ReGPU's count: 0 in 8,400
+      SP_02 frames, matching the census. ReGPU does not detect pixel-shader
+      exports at all (none exist in BFBC2).
 - [ ] **Gate (by the deadline above):** one stable, correctly presented SP_02
       gameplay frame; Splash-to-Game ring replacement with no stale packets;
       R0 census shows no required export consumer and ReGPU's counts match it;
@@ -220,6 +205,8 @@ before them is done.
   2,767 SP_02 `Single.res` shader containers (reuse the shader-database
   parser; commit no game data), draw/resolve count comparison with the oracle,
   full texture hashing first, narrowest traced `resolveWriteback` policy,
+  the stronger far-scene haze seen in ReXGlue's SP_02 frame (R4, "Frame
+  defect"),
   per-level export census, validation of title through SP_02 and shutdown.
 - **R6 performance**: five runs per backend under the R0 profile; pass needs
   at least 15% less GPU-emulation CPU and 10% better p99 than the best
@@ -234,6 +221,20 @@ before them is done.
 - **R10 hardening**, if approved: real stop-and-join, plugin decision,
   launcher Developer-tab exposure, `REGPU_DEBUG` policy, hardware matrix,
   packaging and `d3dcompiler_47.dll` decision.
+
+## Deferred
+
+### R1: verify the non-AMD64 rejection
+
+Deferred on 2026-11-03: no ARM64 Windows or Linux host is in use. It does
+not block any gate.
+
+- [ ] On an ARM64 Windows host, configure a `win-arm64-*` preset with
+      `-DBFBC2_ENABLE_REGPU=ON` and confirm the `BFBC2_ENABLE_REGPU is
+      supported only on Windows AMD64` error. On a Linux host, do the same
+      with a `linux-*` preset. (On an x64 Windows host, the ARM64 preset fails
+      in CMake's compiler check before the project's own check runs.)
+- [ ] **Done when:** both messages are recorded under R1 in the plan.
 
 ## Not ReGPU work
 

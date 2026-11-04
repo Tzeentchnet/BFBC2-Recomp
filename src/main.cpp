@@ -18,8 +18,6 @@
 #endif
 #include <windows.h>
 #include <crtdbg.h>
-#include <dbghelp.h>
-#pragma comment(lib, "dbghelp.lib")
 #endif
 
 #include <rex/cvar.h>
@@ -31,8 +29,15 @@
 #include "generated/default/bfbc2_recomp_init.h"
 
 #include "bfbc2_frontend_settings.h"
+#ifdef _WIN32
+#include "bfbc2_host_diagnostics.h"
+#endif
 #include "bfbc2_package_manifest.h"
 #include "bfbc2_recomp_app.h"
+#include "bfbc2_regpu_settings.h"
+#if BFBC2_HAS_REGPU
+#include "bfbc2_regpu_graphics_system.h"
+#endif
 
 REXCVAR_DEFINE_STRING(campaign_level, "", "BFBC2/Debug",
                       "Start this single-player level instead of SP_01, e.g. SP_02 "
@@ -46,8 +51,17 @@ REXCVAR_DEFINE_BOOL(normal_frontend_settings, false, "BFBC2",
 REXCVAR_DEFINE_STRING(
     direct_campaign_settings_level, "", "BFBC2/Debug",
     "Use an in-memory XenonGameSettings.cfg that loads SP_01 through SP_04 directly");
+REXCVAR_DEFINE_STRING(bfbc2_gpu_system, "rexglue", "BFBC2/Debug",
+                      "Graphics system: rexglue (default) or regpu (experimental; needs a "
+                      "BFBC2_ENABLE_REGPU build and Direct3D 12)");
 
 namespace {
+
+#if BFBC2_HAS_REGPU
+constexpr bool kReGpuCompiled = true;
+#else
+constexpr bool kReGpuCompiled = false;
+#endif
 
 constexpr uint32_t kLauncherModulePathAddress = 0x82000670;
 constexpr char kSplashModulePath[] = "GAME:\\splash";
@@ -97,35 +111,7 @@ bool RegisterGameplayTestSettings(rex::Runtime& runtime) {
 }
 
 #ifdef _WIN32
-// Diagnostics for silent exit code 3 (std::abort / CRT assert / terminate).
-// Writes directly to a file because the ReXGlue logger may be unavailable or
-// rotated at the point of failure.
-void WriteAbortReport(const char *reason, const char *detail) {
-  FILE *file = nullptr;
-  if (fopen_s(&file, "bfbc2_abort_report.txt", "a") != 0 || !file) {
-    return;
-  }
-  std::fprintf(file, "=== %s ===\n%s\n", reason, detail ? detail : "");
-  void *frames[48] = {};
-  USHORT count = CaptureStackBackTrace(0, 48, frames, nullptr);
-  HANDLE process = GetCurrentProcess();
-  SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
-  SymInitialize(process, nullptr, TRUE);
-  alignas(SYMBOL_INFO) char buffer[sizeof(SYMBOL_INFO) + 256] = {};
-  auto *symbol = reinterpret_cast<SYMBOL_INFO *>(buffer);
-  symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
-  symbol->MaxNameLen = 255;
-  for (USHORT i = 0; i < count; ++i) {
-    DWORD64 displacement = 0;
-    const char *name = SymFromAddr(process, reinterpret_cast<DWORD64>(frames[i]),
-                                   &displacement, symbol)
-                           ? symbol->Name
-                           : "?";
-    std::fprintf(file, "  #%02u %p %s+0x%llx\n", i, frames[i], name,
-                 static_cast<unsigned long long>(displacement));
-  }
-  std::fclose(file);
-}
+using bfbc2::WriteAbortReport;
 
 void AbortSignalHandler(int) {
   WriteAbortReport("SIGABRT", nullptr);
@@ -155,6 +141,31 @@ struct AbortDiagnostics {
 #endif
 
 } // namespace
+
+void Bfbc2RecompApp::OnPreSetup(rex::RuntimeConfig &config) {
+  const std::string gpu_system = REXCVAR_GET(bfbc2_gpu_system);
+  const std::string gpu_backend = rex::cvar::Query<std::string>("gpu_backend");
+  const std::string native_render_mode =
+      rex::cvar::Query<std::string>("bfbc2_native_render_mode");
+  std::string error;
+  const auto system = bfbc2::ResolveGpuSystem(
+      {gpu_system, gpu_backend, native_render_mode, kReGpuCompiled}, error);
+  if (!system) {
+    REX_FATAL("{}", error);
+    return;
+  }
+  gpu_system_ = *system;
+  if (gpu_system_ != bfbc2::GpuSystem::kReGpu) {
+    return;
+  }
+#if BFBC2_HAS_REGPU
+  config.graphics = std::make_unique<bfbc2::ReGpuGraphicsSystem>();
+  REXLOG_INFO("bfbc2_gpu_system=regpu: ReGPU {} replaces the ReXGlue graphics system",
+              bfbc2::ReGpuRevision());
+#else
+  (void)config;
+#endif
+}
 
 void Bfbc2RecompApp::OnPostLoadXexImage() {
   const std::string settings_root = REXCVAR_GET(gameplay_test_settings_root);
@@ -223,7 +234,11 @@ void Bfbc2RecompApp::OnPostLoadXexImage() {
     return;
   }
 
-  if (!native_renderer_.Start(*runtime(), package_view_)) {
+  if (gpu_system_ == bfbc2::GpuSystem::kReGpu) {
+    REXLOG_INFO("ReGPU selected: the BFBC2 native renderer, draw observers, and texture "
+                "overrides are not registered; they hook ReXGlue's command processor and "
+                "texture cache, which do not run under ReGPU");
+  } else if (!native_renderer_.Start(*runtime(), package_view_)) {
     REX_FATAL("Cannot initialize the BFBC2 native renderer");
     return;
   }
@@ -275,6 +290,15 @@ void Bfbc2RecompApp::OnCreateDialogs(rex::ui::ImGuiDrawer *drawer) {
 }
 
 void Bfbc2RecompApp::OnShutdown() {
+#if BFBC2_HAS_REGPU
+  // Before the window goes away: ReGPU saves its caches while its device and
+  // swap chain still have a window.
+  if (auto *regpu = runtime() ? dynamic_cast<bfbc2::ReGpuGraphicsSystem *>(
+                                    runtime()->graphics_system())
+                              : nullptr) {
+    regpu->BeginShutdown();
+  }
+#endif
   rex::ui::UnregisterBind("bind_bfbc2_runtime_settings");
   runtime_settings_dialog_.reset();
   survey_dialog_.reset();

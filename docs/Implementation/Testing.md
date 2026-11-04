@@ -474,6 +474,14 @@ with `bfbc2_fbrb_test.exe <overlay.fbrb> --extract-entry
 Levels/SP_02/shaders/Single.res <output>`. On SP_02 it parses all 2,767
 shader containers and 6,628 vertex elements and reports `12650 program
 texture slots are sampler registers, 89 are not sampled`.
+
+`python -I scripts\research\memexport_scan.py <Single.res>...` reports any
+shader that can write a memory export (`eA`/`eM`) and exits 1 if one does.
+`bfbc2_fbrb_test.exe game\dist --find-entry shaders/single.res` lists every
+shader database to extract. Keep the extracted files out of the repository.
+For the runtime counterpart, pass `-ExtraArguments '--memexport_census=true'`
+to `Start-GameplayTest.ps1` and read the `memexport census` lines in the run
+log.
 `bfbc2_static_scene_test.exe
 <merged-level-00.fbrb>` validates the effective SP_02 cache overlay printed by
 the launcher and emits the per-subset material census. An optional second

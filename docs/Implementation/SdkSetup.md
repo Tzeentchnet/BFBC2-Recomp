@@ -108,6 +108,10 @@ Additional prerequisites when it is on:
   ReGPU `57143cb7` and a sparse checkout of the FidelityFX SDK v2.4.0 FSR 1
   headers (about 1 MB) into `<build>/_deps`. To use an existing FidelityFX
   tree, set `BFBC2_REGPU_FFX` to its `Kits/FidelityFX` folder.
+- The ReGPU checkout in `<build>/_deps/regpu-src` belongs to the build. Its
+  patch step resets it to the pin and applies every `patches/regpu-*.patch`
+  in name order, so edits made there are lost. Change ReGPU through a patch;
+  adding or editing one triggers the step on the next build.
 - At run time, ReGPU compiles translated shaders through Microsoft's
   `d3dcompiler_47.dll` and loads it from beside the executable first. The
   Windows SDK ships a redistributable copy in `Redist\D3D\x64`.

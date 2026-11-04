@@ -37,6 +37,10 @@ $SdkImmediateDrawerPatch = Join-Path $RepoRoot "patches\rexglue-immediate-drawer
 $SdkRelativeMousePatch = Join-Path $RepoRoot "patches\rexglue-relative-mouse-input.patch"
 $SdkRuntimeSettingsPatch = Join-Path $RepoRoot "patches\rexglue-runtime-settings-lifecycle.patch"
 $SdkXContentTracePatch = Join-Path $RepoRoot "patches\rexglue-xcontent-trace.patch"
+$SdkSilentAudioPacingPatch = Join-Path $RepoRoot "patches\rexglue-silent-audio-pacing.patch"
+$SdkSyntheticInputPacketNumbersPatch = Join-Path $RepoRoot "patches\rexglue-synthetic-input-packet-numbers.patch"
+$SdkGraphicsSystemAbstractionPatch = Join-Path $RepoRoot "patches\rexglue-graphics-system-abstraction.patch"
+$SdkMemExportCensusPatch = Join-Path $RepoRoot "patches\rexglue-memexport-census.patch"
 
 function Invoke-Git {
     param([string[]]$Arguments)
@@ -205,6 +209,26 @@ Apply-GitPatch `
     -Repository $SdkPath `
     -PatchPath $SdkXContentTracePatch `
     -Description "ReXGlue XContent and storage-device trace"
+
+Apply-GitPatch `
+    -Repository $SdkPath `
+    -PatchPath $SdkSilentAudioPacingPatch `
+    -Description "ReXGlue silent audio driver frame pacing"
+
+Apply-GitPatch `
+    -Repository $SdkPath `
+    -PatchPath $SdkSyntheticInputPacketNumbersPatch `
+    -Description "ReXGlue synthetic input packet numbers"
+
+Apply-GitPatch `
+    -Repository $SdkPath `
+    -PatchPath $SdkGraphicsSystemAbstractionPatch `
+    -Description "ReXGlue graphics-system abstraction"
+
+Apply-GitPatch `
+    -Repository $SdkPath `
+    -PatchPath $SdkMemExportCensusPatch `
+    -Description "ReXGlue memory-export census"
 
 $moduleLines = & git -C $SdkPath config -f .gitmodules --get-regexp "^submodule\..*\.path$"
 if ($LASTEXITCODE -ne 0) {

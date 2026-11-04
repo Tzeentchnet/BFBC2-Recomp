@@ -40,6 +40,7 @@ set(BFBC2_RECOMP_SOURCES
     src/bfbc2_native_renderer.cpp
     src/bfbc2_package_manifest.cpp
     src/bfbc2_pass_census.cpp
+    src/bfbc2_regpu_settings.cpp
     src/bfbc2_scene_snapshot.cpp
     src/bfbc2_settings_dialog.cpp
     src/bfbc2_static_scene.cpp
@@ -47,6 +48,9 @@ set(BFBC2_RECOMP_SOURCES
     src/bfbc2_xenos_camera.cpp
     src/main.cpp
 )
+if(WIN32)
+    list(APPEND BFBC2_RECOMP_SOURCES src/bfbc2_host_diagnostics.cpp)
+endif()
 
 if(WIN32)
     add_executable(bfbc2_recomp WIN32 ${BFBC2_RECOMP_SOURCES})
@@ -56,6 +60,23 @@ endif()
 
 rexglue_setup_target(bfbc2_recomp)
 target_link_libraries(bfbc2_recomp PRIVATE bfbc2_formats)
+
+if(BFBC2_ENABLE_REGPU)
+    target_sources(bfbc2_recomp PRIVATE src/bfbc2_regpu_graphics_system.cpp)
+    target_link_libraries(bfbc2_recomp PRIVATE regpu dxgi)
+    target_compile_definitions(bfbc2_recomp PRIVATE
+        BFBC2_HAS_REGPU=1
+        BFBC2_REGPU_REVISION="${BFBC2_REGPU_REVISION}"
+    )
+    # ReGPU loads d3dcompiler_47.dll from beside the executable first (its
+    # REGPU_D3DCOMPILER cache path). Packaging is decided in R10.
+    if(BFBC2_REGPU_D3DCOMPILER)
+        add_custom_command(TARGET bfbc2_recomp POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${BFBC2_REGPU_D3DCOMPILER}" "$<TARGET_FILE_DIR:bfbc2_recomp>"
+        )
+    endif()
+endif()
 
 if(WIN32)
     add_executable(bfbc2_launcher WIN32
@@ -84,6 +105,12 @@ endif()
 
 add_executable(bfbc2_survey_test EXCLUDE_FROM_ALL tests/bfbc2_survey_test.cpp)
 target_include_directories(bfbc2_survey_test PRIVATE src)
+
+add_executable(bfbc2_regpu_settings_test EXCLUDE_FROM_ALL
+    tests/bfbc2_regpu_settings_test.cpp
+    src/bfbc2_regpu_settings.cpp
+)
+target_include_directories(bfbc2_regpu_settings_test PRIVATE src)
 
 add_executable(bfbc2_intro_skip_test EXCLUDE_FROM_ALL tests/bfbc2_intro_skip_test.cpp)
 target_include_directories(bfbc2_intro_skip_test PRIVATE src)

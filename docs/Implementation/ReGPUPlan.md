@@ -461,6 +461,50 @@ Gate:
 - Captures contain enough information to define the first ReGPU writeback and
   scene-boundary hypotheses.
 
+R0 progress (2026-11-03). Memory-export census done; the other R0 tasks
+are open.
+
+- Census tooling. With `--memexport_census=true`,
+  [rexglue-memexport-census.patch](../../patches/rexglue-memexport-census.patch)
+  (default off; D3D12 and Vulkan) records every draw after shader analysis,
+  before any later step that can drop it. For each draw whose vertex or pixel
+  shader writes `eM`, it logs the shader pair and the destination ranges from
+  the stream constants. It also keeps those ranges and flags any later draw
+  whose vertex fetches, index buffer, or texture fetches (base and mips)
+  overlap one, with the consumer shader and how many draws and swaps later
+  it read. Every 600 swaps it logs the window and total counts, including
+  how many distinct vertex and pixel shaders were analysed. A full table
+  is logged every 3,000 swaps and at shutdown. CPU reads of exported ranges
+  are not traced, because no export was found to trace. Draws dropped
+  before `IssueDraw` (viz-query survey draws with `kill_pix_post_hi_z`) are
+  not counted. ReXGlue drops those draws too, exports included.
+- Static scan. [memexport_scan.py](../../scripts/research/memexport_scan.py)
+  checks every vertex and pixel shader in a `Single.res` for an
+  `alloc export` (memory) control-flow instruction or an ALU export to `eA`
+  or `eM0-4`, using the control-flow bound of ReXGlue's analysis. As a
+  decoder check, every vertex shader must have a position alloc and every
+  pixel shader a colour alloc. Over all 34 shader databases in the game
+  (every SP and MP level plus `Scenes/UIBackground`; SP_02 has 845 vertex
+  and 1,922 pixel shaders, the 2,767 containers of R5's census): **0
+  exporting shaders**, and the decoder check found no shader without its
+  alloc.
+- Runtime, ReXGlue (win-amd64-debug, NVIDIA GeForce RTX 5070, driver
+  32.0.16.1742, default `Start-GameplayTest.ps1` profile):
+  - D3D12 SP_02 (`run-20261103-204740-b3442e64`, CS_11 skip, 300 s):
+    8,400 swaps, about 19.5 million draws, **0 exporting draws**.
+  - Vulkan SP_02 (`run-20261103-211252-0987b5b0`, 300 s): 8,400 swaps,
+    about 13.8 million draws by swap 6,000, 198 distinct vertex and 361
+    distinct pixel shaders analysed, **0 exporting draws**.
+  - D3D12 normal sequence (`normal-20261103-205642-eb2fb4b8`,
+    `Start-NormalCampaign.ps1 -Flow new_game`, 420 s): Splash, the
+    frontend, new campaign, the SP_01 load, the CS_03 skip, and SP_01
+    gameplay. 12,000 swaps, about 27 million draws, **0 exporting draws**.
+- Result. BFBC2 issues no memory exports on the census routes, and no
+  shader in any level's shader database can write one. So no exporting
+  shader exists, and none has a consumer. The static scan does not cover
+  shaders built into the executables. The runtime census covers those
+  only on the routes above, and R5 repeats it on each validated level.
+
 ### R1. Pin dependencies and prove the isolated build
 
 Tasks:
@@ -499,7 +543,9 @@ The R1-R4 time-box started with R1 on 2026-11-03 and ends after
   under `_deps`.
 - The ARM64 and Linux rejections are implemented but unverified. On this x64
   host, x64 Clang fails CMake's compiler check for `win-arm64-*` before the
-  project runs, and Linux presets do not configure on Windows.
+  project runs, and Linux presets do not configure on Windows. Verifying them
+  was deferred on 2026-11-03 until an ARM64 Windows or Linux host is used;
+  it does not block any gate.
 - `fxc` must be on `PATH`, because ReGPU's embed script calls it by name. The
   configure step checks this and names the newest Windows SDK copy it finds.
 
@@ -518,6 +564,59 @@ Gate:
   remains on the ReGPU-reachable path.
 - Existing D3D12 and Vulkan tests and deterministic launches remain unchanged.
 - Reapplying all SDK patches to the pinned clean SDK succeeds.
+
+R2 progress (2026-11-03, Clang 23.1.3; SDK pin `f2523cf`, re-pinned to
+`7eb0faf` below).
+
+- [rexglue-graphics-system-abstraction.patch](../../patches/rexglue-graphics-system-abstraction.patch)
+  adds `InitializeRingBuffer`, `EnableReadPointerWriteBack`,
+  `SetInterruptCallback`, and `InitializeShaderStorage` to `IGraphicsSystem`
+  as pure virtual methods, plus `provider()` and `presenter()` getters that
+  return null by default. `GraphicsSystem` marks its existing methods
+  `override`. The `static_cast`s in `xboxkrnl_video.cpp` (three) and
+  `ReXApp` (three) are gone. No other SDK cast to `GraphicsSystem` remains;
+  BFBC2's two in `bfbc2_gameplay_test.cpp` are checked `dynamic_cast`s.
+  `trace_dump` and `trace_viewer` are not on the ReGPU path.
+- `tests/unit/system/graphics_interface_test.cpp` injects a fake system with
+  no provider or presenter: 4 test cases, 31 assertions pass.
+- The rest of the SDK unit suite has failures outside this patch: 11 failed
+  cases in codegen templates, migration scan, and cvar config, and the
+  `[dispatcher]` tests hold a static `Memory`, so any later test that builds
+  a `Memory` trips `assert_zero(active_memory_)` in `xmemory.cpp` and blocks
+  on the CRT assert dialog. Run the suite as `"~[dispatcher]"` and
+  `"[dispatcher]"` separately.
+- Game launches against the patched SDK (pin `f2523cf` plus this patch,
+  `win-amd64-debug`, default `Start-GameplayTest.ps1` profile, `-Level SP_02
+  -TimeoutSeconds 150`): D3D12 (`run-20261103-182824-9bffeac5`) and Vulkan
+  (`run-20261103-183110-f0439bb4`) both initialized shader storage,
+  confirmed the CS_11 intro skip, and presented a steady 33.33 ms cadence
+  until the timeout, which is how this script ends a run. The only error line,
+  `GetProcAddress(001): ordinal out of bounds`, also appears in pre-patch
+  runs. Another BFBC2 instance ran during the Vulkan launch, so its loading
+  cadence is not a timing result. Graceful shutdown was not exercised (the
+  script kills the process at timeout).
+- SDK pin. `Initialize-Sdk.ps1` threw on `f2523cf` because that pin already
+  committed the patch series, and later patches rewrite hunks of
+  `rexglue-owned-synthetic-input.patch`, `rexglue-synthetic-stick-input.patch`,
+  and `rexglue-graphics-memory-and-readback.patch`, so neither the forward nor
+  the reverse check passes. The pin and its parents `adac1ef` and `bd227f4`
+  were also not on the fork's remote, and its nested `imgui` and `sdl3`
+  gitlinks pointed at local-only commits. Corrected on 2026-11-03, as for
+  `f0facd0` in the
+  [native-rendering plan](./NativeRenderingPlan.md#sdk-reproducibility):
+  - The pin's changes that no patch reproduced are now
+    [rexglue-silent-audio-pacing.patch](../../patches/rexglue-silent-audio-pacing.patch)
+    and
+    [rexglue-synthetic-input-packet-numbers.patch](../../patches/rexglue-synthetic-input-packet-numbers.patch),
+    applied after the XContent trace patch.
+  - `7eb0faf` plus the full series, including the abstraction patch, matches
+    `f2523cf` plus the abstraction patch for every SDK file.
+  - The submodule is re-pinned to the public `7eb0faf`. The local SDK
+    checkout keeps `f2523cf` on branch `bfbc2-baked-f2523cf`.
+  - `Initialize-Sdk.ps1` applies every patch on `7eb0faf` with exit code 0.
+  - `win-amd64-debug` rebuilt on the re-pinned SDK
+    (`rexglue-v0.8.2.94-dev.g7eb0faf`); a D3D12 SP_02 smoke launch
+    (`run-20261103-183651-e134a314`) matched the earlier D3D12 run.
 
 ### R3. Implement the BFBC2 ReGPU host adapter
 
@@ -547,6 +646,91 @@ Gate:
   stop API remains explicitly logged.
 - A forced `std::terminate` still writes BFBC2's abort report.
 
+R3 progress (2026-11-03; ReGPU `57143cb7`, SDK `7eb0faf` plus patches,
+`out/build/regpu-debug` Debug, NVIDIA GeForce RTX 5070, driver
+32.0.16.1742, 1280x720 windowed, vsync off, frame cap 30 from the
+`Start-GameplayTest.ps1` present limiter, guest refresh 60 Hz, no `REGPU_*`
+switches except `REGPU_LOG_DIR`).
+
+- Adapter: [bfbc2_regpu_graphics_system.cpp](../../src/bfbc2_regpu_graphics_system.cpp)
+  follows the host adapter contract. Host threads are `XHostThread`s;
+  `guestCall` checks that the `PPCContext` belongs to the calling thread's
+  `ThreadState` before `ExecuteInterrupt`. Physical allocations use the
+  64 KiB physical heap and virtual ones `SystemHeapAlloc`.
+  `bfbc2_gpu_system` is resolved in `OnPreSetup` by
+  [bfbc2_regpu_settings.cpp](../../src/bfbc2_regpu_settings.cpp), which
+  rejects ReGPU when not compiled, with `gpu_backend=vulkan`, and with a
+  native-renderer mode other than `off`.
+  [Start-ReGPUTest.ps1](../../scripts/Start-ReGPUTest.ps1) wraps
+  `Start-GameplayTest.ps1`.
+- Cache directory: ReGPU fixes `Config::userDir` at `regpu::Start`, before
+  the module and its title ID load, so the adapter uses BFBC2's title ID
+  (`454108A8`) and `InitializeShaderStorage` checks the real one (it matched).
+- Terminate handler: ReGPU installs its own `std::terminate` logger lazily
+  from the command processor, after `SetRefreshRate`. The adapter installs
+  its handler after `SetRefreshRate` and reinstalls it on any `onSwap` that
+  finds it replaced (seen once per run, at the first frame).
+- Shutdown: `Bfbc2RecompApp::OnShutdown` closes the gate and calls
+  `regpu::SaveCaches` before the window is destroyed. After that, the first
+  `currentPcr` call (the first guest-memory access of an interrupt
+  dispatch) parks its thread, `guestCall`, `alloc`, and `createThread`
+  become logged no-ops, and the thread objects are never released.
+- SP_02 (`--skip_splash`): Game.xex set the interrupt callback, ring
+  (`1FB212C0`, 32 KiB), and read-pointer writeback, presented its first
+  frame 0.4 s later, and passed the CS_11 intro skip. ReGPU's log reports
+  0 skipped draws at every 600-frame mark (frame 2400: 2,496 draws, 784
+  shaders, 611 pipelines). The cold run
+  (`run-20261103-185819-a382e63b`) compiled shaders in the background and
+  took 107 s for its first 600 frames; with warm caches
+  (`run-20261103-190112-2f8c924e`), 600 frames took 21 s.
+- Visible defect (screenshot at 100 s, warm run): the scene fills only the
+  top-left ~75% of the frame, and a flat pale band covers the right and
+  bottom. Fixed in R4: a 4x-MSAA clear of a 1x half-resolution target (see
+  R4, "Frame defect").
+- Graceful close (`WM_CLOSE` at 100 s, `run-20261103-190112-2f8c924e`): the
+  gate closed after 2,777 frames, the caches were saved (`pipelines.bin`
+  152 MB, `pipelines.manifest`, `shadercache/`), the vblank interrupt thread
+  parked on its next dispatch, and the process exited with code 0 and no
+  abort report. The one error line,
+  `BaseHeap::Release failed because address is not a region start`, also
+  appears in earlier ReXGlue-only runs.
+- Forced terminate (`-ForceTerminateAfterFrames 300`,
+  `run-20261103-190326-a3de50f3`): exit code 3; `bfbc2_abort_report.txt`
+  got a `std::terminate` entry with the ReGPU revision and `currentStack`,
+  then the SIGABRT entry.
+- Normal sequence (`-NormalSequence`, `run-20261103-190350-28c70b7b`):
+  Default.xex makes no `Vd*` calls; Splash.xex set up the ring and presented
+  from 2.8 s with 0 skipped draws. It stayed on the attract video for 150 s
+  because the script does not press Start on the title screen, so the
+  Splash-to-Game handoff was not reached. R4 needs a Start press there.
+- Default build (`win-amd64-debug`, ReGPU off): no ReGPU fetch or DLL copy;
+  `--bfbc2_gpu_system=regpu` stops in `OnPreSetup` with "needs a build
+  configured with -DBFBC2_ENABLE_REGPU=ON".
+- RelWithDebInfo (`out/build/regpu-relwithdebinfo`, same profile,
+  `run-20261103-191507-ba569756`, warm caches): the full executable builds
+  and links. SP_02 passed the CS_11 intro skip and held the 30 fps cap from
+  the first 600-frame mark (frame 600 at 21.9 s, frame 4200 at 141.9 s) with
+  0 skipped draws at every mark (about 2,500 draws, 809 shaders, 614
+  pipelines, 291 textures at frame 4200). The startup line
+  `OpenExistingHeapFromFileMapping failed 80070057; trying the view address`
+  appears in every ReGPU run, Debug included, and ReGPU falls back to the
+  view address.
+- ReXGlue after the abort-report move out of `main.cpp`
+  (`win-amd64-debug`, default `Start-GameplayTest.ps1` profile, `-Level SP_02
+  -TimeoutSeconds 150`): D3D12 (`run-20261103-190842-6a391ff5`) and Vulkan
+  (`run-20261103-191140-b210f06f`) both initialized shader storage, confirmed
+  the CS_11 intro skip, and presented a 33.3-33.4 ms cadence until the
+  timeout, as in R2. The D3D12 run overlapped the RelWithDebInfo build, so its
+  jitter is not a timing result. The Vulkan run logged 304
+  `TryGetPipelineCreationArgumentsForDescription failed:
+  {vertex,pixel}_shader_not_found` errors, all within 4 ms during the
+  pipeline-storage preload, then `Created 174 graphics pipelines from Vulkan
+  storage (174 requested)`; none came after the preload. The cause is stale
+  storage, not this change: the pipeline file (`454108A8.fbo.vk.xpso`)
+  references shaders missing from `454108A8.xsh`, which were written by the
+  two overlapping R2 Vulkan launches (see R2) and killed at timeout. The
+  missing pipelines are recreated on demand.
+
 ### R4. Prove the executable and ring-buffer lifecycle
 
 Tasks:
@@ -571,6 +755,141 @@ Ten-day continuation gate:
 
 If this gate fails at the end of ten working days, park ReGPU and retain the
 logs as research evidence.
+
+R4 progress (2026-11-03, day 1; ReGPU `57143cb7`, SDK `7eb0faf` plus
+patches, `out/build/regpu-debug` Debug, NVIDIA GeForce RTX 5070, driver
+32.0.16.1742, 1280x720 windowed, vsync off, frame cap 30, guest refresh
+60 Hz, no `REGPU_*` switches except `REGPU_LOG_DIR` unless named).
+
+- Normal sequence. `Start-ReGPUTest.ps1 -NormalSequence` now runs
+  `Start-NormalCampaign.ps1 -Flow new_game`. It taps Start only while
+  Splash.xex is active, picks New Campaign and Normal, and skips SP_01's
+  opening CS_03 once it is reported skippable. Saves go to a throwaway
+  profile in the run's `regpu-*` folder. `-DriveToFirstCheckpoint` passes
+  through. Runs: `normal-20261103-191933-18d84c30` (cold SP_01 caches, 300 s)
+  and `normal-20261103-193026-b5406889` (420 s). Both went through the title
+  screen, frontend, difficulty select, the frontend-to-SP_01 load, and the
+  CS_03 skip. SP_01 gameplay then held 30 fps with about 3,800 draws a frame
+  and 0 skipped from frame 7200 to the timeout (frame 10800).
+- Ring lifecycle. The adapter now logs every `Vd*` transition with its
+  previous value, and its own ring generation. On each new ring it checks
+  that ReGPU zeroed `CP_RB_RPTR` and `CP_RB_WPTR`. On the first swap after
+  each ring it checks that both pointers lie inside the new ring, and calls
+  `regpu::LogState`. In `normal-20261103-193026-b5406889`:
+  - Ring #1 (Splash): callback `82E28190`/`40101980`, ring `1FC9D000`
+    (8,192 dwords), writeback `1FC9C03C`. First swap: rptr 34, wptr 67,
+    writeback 34.
+  - Splash cleared the callback (`00000000`), then Game set `82B5A4F0`/
+    `D7031700`, ring `1FB212C0`, and writeback `1FCA603C`.
+  - Ring #1 was drained when it was replaced after 683 swaps: rptr = wptr =
+    writeback = 77.
+  - Ring #2 started at rptr = wptr = 0. Its first swap (#684 overall, 6 ms
+    later) had rptr 28, wptr 55, writeback 28, and Game's callback. No
+    pointer left the new ring. ReGPU's "last packet" is the packet it is
+    executing, in an indirect buffer outside the ring, so it does not show
+    which ring is in use.
+  - With no packet in flight, ReGPU's generation check (a packet that spans
+    the replacement is dropped and its `rptr` is not carried over) was not
+    exercised.
+- Vblank pacing and writeback. The adapter counts guest interrupt dispatches
+  by source and logs their rates every 600 swaps. SP_02
+  (`run-20261103-194321-ae3ccbee`): after the first window (cold start and
+  intro, 28.0 fps), every window read 30.0 fps, 60.0 Hz vblank, and 90.0 Hz
+  command-processor interrupts. Interrupts raised and handled matched in
+  every `LogState`. The read-pointer writeback equaled `CP_RB_RPTR` at every
+  check (34, 77, 28, 12, 28).
+- Hang watchdog. ReGPU's own watchdog (`hang: no VdSwap for 10 s`, and
+  `hang: waiting 20 s on shader`) calls the adapter's `logThreadStacks`. That
+  now logs a `hang report` line with the ring generation, base, size,
+  pointers, writeback, interrupt callback and data, and swap count. It then
+  logs every thread's stack, then `regpu::LogState` (last packet, wait
+  reason, interrupts, draws). `slowFrame` is logged for the first 20 slow
+  frames and every 100th after that; none fired in these runs. Both runs hit
+  "no swap for 10 s" once or twice during the frontend-to-SP_01 load (rptr
+  and wptr advancing, waiting on nothing), and the cold run also hit "20 s on
+  shader". Swaps resumed each time, so these are slow loads, not hangs.
+- Deterministic SP_02 launch (`run-20261103-194321-ae3ccbee`): CS_11 intro
+  skip, 0 skipped draws through frame 4200.
+- Skipped draw, classified (`REGPU_LOG_SKIPS=1`,
+  `regpu-20261103-193758-d943e0bc`; `REGPU_TRACE_DRAWS=1200`,
+  `regpu-20261103-194044-963c4773`). Exactly one draw per frame was skipped,
+  in frames 940-1539 (about 20 s, in the frontend after Game loads): a line
+  list (primitive 2, 8 indices, `vs 29dbcfe3c8ff629d ps 73e288fd1a235eb9`,
+  full-screen scissor). ReGPU's index expansion has no line primitives. The
+  same shader pair also issues an empty triangle list in that frame. What
+  the four lines draw is not yet known; that belongs to R5. No other skips in
+  any R4 run.
+- `VdPersistDisplay` allocation, classified. In both normal-sequence runs,
+  each title's startup logs `BaseHeap::AllocFixed failed to alloc range from
+  host` / `PhysicalHeap::Alloc unable to pin physical memory`, then
+  `MmFreePhysicalMemory type=0x1 addr=0x0` and `BaseHeap::Release: Attempt to
+  free 0!`. These come right after Splash's and Game's ring setup.
+  ReXGlue's `VdPersistDisplay` commits a 64-byte `kMemoryProtectNoAccess`
+  block in the 16 KiB physical heap for the title to free. The failure
+  appears only after ReGPU has opened its D3D12 heap over the 512 MB guest
+  physical view (`OpenExistingHeapFromAddress1`). It is absent in direct
+  SP_02 runs, where Game's call comes before that mapping, and absent in
+  every ReXGlue run. The export still returns 1 with a null pointer, and the
+  guest's free of 0 only logs. Classified as harmless. The cause is inferred
+  from timing and call order, not traced to a `GetLastError` code. If it
+  needs silencing, an SDK patch could allocate that block read-write.
+- Frame defect, fixed (`regpu-20261103-195921-af2fd8d2` before,
+  `regpu-20261103-200419-41ef20fe` after, `regpu-20261103-201029-549ea6dd`
+  A/B; each a warm SP_02 run with `REGPU_CAPTURE_AT=90`, which writes
+  `frame.png`, every resolve, and the frame's draw trace).
+  - Resolve and present rectangles are not the cause. All 29 resolves of the
+    traced frame have full-surface guest rectangles, and ReGPU maps each 1:1
+    (scale 1.000). The frontbuffer resolve is 1280x720 to `1F488000`, the
+    address in that frame's `VdSwap` packet. ReGPU presents only a
+    frontbuffer resolved at exactly 1280x720, and it ignores the packet's
+    width and height. The guest command stream is the same on both backends,
+    so ReXGlue receives the same rectangles. Its presenter uses the
+    packet's address and its 1280x720 size.
+  - The depth resolve covers the whole frame, and the weapon and HUD draw
+    everywhere. Only the far scene was replaced, by the 640x360
+    half-resolution atmosphere target (EDRAM colour base `5A0`, surface
+    `0A000280`, depth `710`). Its colour resolve (`0BC38000` in that run) was
+    black in the top-left 320x176 and stale everywhere else.
+  - Cause: the game clears that target in two texture-less rectangle-list
+    draws (`prim 8`, `vte 300`, colour mask F, blend `00010001`). The first
+    is a 1x strip, rows 352-360 at pitch 640. The second is (0,0)-(320,176)
+    through a 4x view of the same base (surface `05020140`: pitch 320, MSAA
+    4x), which covers the same EDRAM samples as 640x352 at 1x. ReGPU scales
+    such rectangles from the view's layout to the surface's
+    (`ForeignNativeMsaa`), but only when the surface itself is MSAA. Its
+    other 1x case requires colour mask 0, for depth clears. So the 4x clear
+    covered one quarter. ReXGlue's EDRAM emulation is sample-accurate across
+    views and is not affected.
+  - Fix: [`patches/regpu-foreign-1x-msaa-view.patch`](../../patches/regpu-foreign-1x-msaa-view.patch)
+    also maps an MSAA view onto a 1x surface. `REGPU_NO_FOREIGN_1X=1` turns
+    it off for A/B. With the fix, the target is fully cleared and the
+    scene covers the whole frame (frame 2690: 2,499 draws, 0 skipped). With
+    the switch on, the quarter-frame defect returns. RelWithDebInfo
+    (`regpu-20261103-201303-7b81eca0`) is also correct (frame 2701, 0
+    skipped). ReGPU patches are applied
+    to the fetched checkout by `cmake/bfbc2_regpu_patch.cmake`, as
+    FetchContent's patch step. It resets the checkout to the pin and applies
+    every `patches/regpu-*.patch` in name order, and it reruns when a patch
+    changes. An existing build directory picks the patch up on its next
+    configure. The fix is generic, not BFBC2-specific, and is a candidate
+    for upstream.
+  - ReXGlue D3D12 oracle (`run-20261103-200656-82b241ae`, same profile, client
+    area at 100 s): the same view and coverage. ReXGlue's image has
+    stronger haze over the far scene. That is not a pixel comparison: the
+    window size and frame differ. Classify it in R5 against the R0 digests.
+- Memory-export counts compared with the R0 census.
+  [`patches/regpu-memexport-draw-count.patch`](../../patches/regpu-memexport-draw-count.patch)
+  counts draws whose vertex shader ReGPU flags as memory-exporting
+  (`info.memExport`: an ALU write to `eA` or `eM0-4`; ReGPU drops those
+  writes). It logs the first such draw, and every 600 frames the total,
+  zero included, with the number of distinct exporting shaders. It only
+  logs, so it has no A/B switch. On the deterministic SP_02 launch
+  (`regpu-20261103-210712-f300c557`, Debug, 300 s): 8,400 frames, about
+  2,500 draws a frame, 0 skipped, **0 memory-exporting draws**, which
+  matches the R0 census. ReGPU does not flag pixel-shader exports at all.
+  Its translator ignores export registers above 3 in pixel shaders. The R0
+  census and static scan found none, so this does not matter for BFBC2,
+  but it is a generic gap to report upstream.
 
 ### R5. Establish BFBC2 rendering correctness
 

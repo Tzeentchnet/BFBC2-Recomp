@@ -9,6 +9,7 @@
 #include "bfbc2_gameplay_test.h"
 #include "bfbc2_native_renderer.h"
 #include "bfbc2_package_manifest.h"
+#include "bfbc2_regpu_settings.h"
 #include "bfbc2_settings_dialog.h"
 #include "bfbc2_survey.h"
 
@@ -26,12 +27,14 @@ public:
     xex_image = "game:\\Default.xex";
   }
 
+  void OnPreSetup(rex::RuntimeConfig &config) override;
   void OnPostLoadXexImage() override;
   void OnPostLaunchModule(rex::system::XThread *thread) override;
   void OnCreateDialogs(rex::ui::ImGuiDrawer *drawer) override;
   void OnShutdown() override;
 
 private:
+  bfbc2::GpuSystem gpu_system_ = bfbc2::GpuSystem::kReXGlue;
   bfbc2::EffectivePackageView package_view_;
   bfbc2::NativeRenderSystem native_renderer_;
   bfbc2::GameplayTest gameplay_test_;

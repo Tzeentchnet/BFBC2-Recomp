@@ -215,6 +215,7 @@ Do that before filing anything.
 | --- | --- | --- |
 | Native-render observers | Issue now; PR after the API settles | Skate SDK fork |
 | Primary ring-buffer module handoff | PR | Fork, then official SDK if applicable |
+| Graphics-system abstraction | Keep local until ReGPU R4; then PR | Fork |
 | VFS longest-prefix symbolic links | PR | Fork, then official SDK if applicable |
 | VFS status codes | PR, adapted | Fork, then official SDK if applicable |
 | VFS full-path alias precedence | Issue first | Fork |
@@ -233,6 +234,21 @@ hit the generic primary-ringbuffer assertion.
 The patch also makes command-processor callback queuing thread-safe and logs
 the packet header and ring offsets if a complete packet still fails. These are
 generic command-processor lifecycle fixes rather than BFBC2-specific behavior.
+
+### Graphics-system abstraction
+
+[rexglue-graphics-system-abstraction.patch](../patches/rexglue-graphics-system-abstraction.patch)
+lets a title inject an `IGraphicsSystem` that is not a ReXGlue
+`GraphicsSystem` (the ReGPU spike; see the
+[plan](./Implementation/ReGPUPlan.md#rexglue-abstraction-work)). It moves ring
+setup, read-pointer writeback, the interrupt callback, and shader storage onto
+the interface, adds `provider()` and `presenter()` getters that return null by
+default, and removes the unchecked `static_cast`s in `xboxkrnl_video.cpp` and
+`ReXApp`. `GraphicsSystem` already implemented every method, so the stock
+D3D12 and Vulkan paths are unchanged. A unit test injects a fake system.
+
+This is a generic SDK change with no ReGPU types. It is a PR candidate for the
+fork once the ReGPU spike passes its R4 gate; until then, keep it local.
 
 ### Native-render frame and draw observers
 
@@ -310,9 +326,33 @@ support BFBC2's exact package aliases and archive overlays; see
   parent device. This changes lookup precedence for every title that
   registers such aliases. Discuss it in an issue before proposing it.
 
+### Patches recovered from SDK pin `f2523cf`
+
+The SDK pin `f2523cf` (2026-11-03) carried two changes that no patch
+reproduced. They were extracted on 2026-11-03 so that `7eb0faf` plus the
+patch series matches the pin; see the
+[R2 notes](./Implementation/ReGPUPlan.md#r2-generalize-the-rexglue-graphics-system-boundary).
+Neither has been assessed for upstream yet.
+
+- [rexglue-silent-audio-pacing.patch](../patches/rexglue-silent-audio-pacing.patch)
+  makes the silent audio driver release the guest's frame semaphore from a
+  consumer thread at a 5.33 ms cadence, not immediately from `SubmitFrame`,
+  and lets `SDLAudioSystem::DestroyDriver` delete a non-SDL driver.
+- [rexglue-synthetic-input-packet-numbers.patch](../patches/rexglue-synthetic-input-packet-numbers.patch)
+  advances the synthetic input packet number only when the injected state
+  changes, keeps it at or above the physical packet number, and adds
+  `WasOwnedSyntheticInputSequenceApplied`.
+
 ### Local diagnostics
 
 The `.hpd` read-position field folded into
 [rexglue-handle-table-and-io-diagnostics.patch](../patches/rexglue-handle-table-and-io-diagnostics.patch)
 is BFBC2 investigation logging and should stay local. The handle-table
 allocation change in the same patch was not assessed in this pass.
+
+[rexglue-memexport-census.patch](../patches/rexglue-memexport-census.patch)
+adds the default-off `--memexport_census` log (exporting draws, their
+destination ranges, and later draws that fetch from them) and a public
+`TextureCache::GetFetchConstantGuestRanges` helper. It is generic, but it was
+written for the ReGPU R0 census, so keep it local unless another title needs
+it.

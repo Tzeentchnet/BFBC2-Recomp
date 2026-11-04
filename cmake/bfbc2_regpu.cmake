@@ -53,6 +53,17 @@ if(NOT BFBC2_REGPU_FXC)
         "and build.${_bfbc2_fxc_hint}")
 endif()
 
+# Microsoft's redistributable shader compiler, copied beside bfbc2_recomp.exe
+# (ReGPU loads it from there before the system copy).
+find_file(BFBC2_REGPU_D3DCOMPILER d3dcompiler_47.dll
+    PATHS "$ENV{ProgramFiles\(x86\)}/Windows Kits/10/Redist/D3D/x64"
+    NO_DEFAULT_PATH)
+if(NOT BFBC2_REGPU_D3DCOMPILER)
+    message(WARNING
+        "No Windows SDK Redist/D3D/x64/d3dcompiler_47.dll; ReGPU falls back to the "
+        "system copy. Set BFBC2_REGPU_D3DCOMPILER to the DLL to copy it.")
+endif()
+
 find_package(Git REQUIRED)
 
 set(BFBC2_REGPU_FFX "" CACHE PATH
@@ -94,10 +105,28 @@ if(NOT EXISTS "${_bfbc2_ffx_kit}/upscalers/fsr3/include/gpu/fsr1/ffx_fsr1.h")
     message(FATAL_ERROR "No FSR 1 headers under ${_bfbc2_ffx_kit}.")
 endif()
 
+# BFBC2's changes to the pinned ReGPU, applied in name order to the fetched
+# checkout by bfbc2_regpu_patch.cmake. Each one is recorded in the plan.
+file(GLOB _bfbc2_regpu_patches CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/patches/regpu-*.patch")
+list(SORT _bfbc2_regpu_patches)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_bfbc2_regpu_patches})
+set(_bfbc2_regpu_patch_stamp "")
+foreach(_patch IN LISTS _bfbc2_regpu_patches)
+    file(SHA256 "${_patch}" _hash)
+    string(APPEND _bfbc2_regpu_patch_stamp "${_hash}")
+endforeach()
+string(SHA256 _bfbc2_regpu_patch_stamp "${_bfbc2_regpu_patch_stamp}")
+string(REPLACE ";" "|" _bfbc2_regpu_patch_list "${_bfbc2_regpu_patches}")
+
 include(FetchContent)
 FetchContent_Declare(regpu
     GIT_REPOSITORY "${BFBC2_REGPU_REPOSITORY}"
     GIT_TAG "${BFBC2_REGPU_REVISION}"
+    PATCH_COMMAND "${CMAKE_COMMAND}"
+        "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
+        "-DPATCHES=${_bfbc2_regpu_patch_list}"
+        "-DSTAMP=${_bfbc2_regpu_patch_stamp}"
+        -P "${CMAKE_CURRENT_LIST_DIR}/bfbc2_regpu_patch.cmake"
 )
 
 # ReGPU reads these before declaring its own cache entries (CMP0077, CMP0126).
