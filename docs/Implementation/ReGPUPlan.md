@@ -698,10 +698,11 @@ gate, resolve/CPU-read captures, and the baseline defect list remain open.
     frontend, new campaign, the SP_01 load, the CS_03 skip, and SP_01
     gameplay. 12,000 swaps, about 27 million draws, **0 exporting draws**.
 - Result. BFBC2 issues no memory exports on the census routes, and no
-  shader in any level's shader database can write one. So no exporting
-  shader exists, and none has a consumer. The static scan does not cover
-  shaders built into the executables. The runtime census covers those
-  only on the routes above, and R5 repeats it on each validated level.
+  shader in any level's shader database can write one. No exporting shader
+  was found, so there is no consumer to name. The static scan does not
+  cover shaders built into the executables. The runtime census covers
+  those only on the routes above, and R5 repeats it on each validated
+  level.
 
 ### R1. Pin dependencies and prove the isolated build
 
@@ -1090,9 +1091,13 @@ patches, `out/build/regpu-debug` Debug, NVIDIA GeForce RTX 5070, driver
   but it is a generic gap to report upstream.
 - Continuation gate decision (2026-11-03, day 1): **pass**. The fixed
   4x-view/1x-surface clear produces a stable, full-frame SP_02 scene with no
-  skipped draws; Splash's drained ring is replaced by Game's zeroed ring
-  without a stale pointer or packet; and ReGPU's zero exporting draws match
-  the completed R0 census. The stronger ReXGlue haze and the frontend-only
+  skipped draws; Splash's ring, drained when it was replaced, gives way to
+  Game's zeroed ring with no stale pointer; and ReGPU's zero exporting draws
+  on SP_02 match the completed R0 census. Two parts were not exercised.
+  With no packet in flight at the handoff, ReGPU's drop of a packet that
+  spans the replacement was not tested. ReGPU's export count was compared
+  only on SP_02, not on the census's normal-sequence route. R5 covers both
+  (see below). The stronger ReXGlue haze and the frontend-only
   line-list skip are named R5 cases. The classified `VdPersistDisplay`
   allocation log does not affect the guest or the presented SP_02 frame.
   R5 must not begin until the remaining R0 repeat baselines, reporting,
@@ -1116,7 +1121,17 @@ Tasks:
   `resolveWriteback` policy. Immediate writeback requires proof that the guest
   cannot tolerate deferred data.
 - Extend the R0 memory-export census to every validated level; stop the
-  experiment if a required export cannot be implemented correctly.
+  experiment if a required export cannot be implemented correctly. Compare
+  ReGPU's export count (`regpu-memexport-draw-count.patch`) with the census
+  on the normal sequence too, not only SP_02.
+- Exercise a ring replacement with a packet in flight, or show from the
+  guest's `VdInitializeRingBuffer` call order that BFBC2 always drains the
+  ring first. The R4 handoff was drained, so ReGPU's drop of a spanning
+  packet was not tested.
+- Explain the D3D12 draw-count spread before using draw counts as a gate:
+  across the five R0 runs, D3D12 drew 22.8-26.4 million draws (about 15%)
+  against Vulkan's 24.9-25.1 million. The counter rolls over once per guest
+  swap, so the spread is real behavior, not double counting.
 - Add exact, revision-gated shader rewrites only after a failing shader and
   the intended console behavior are both established.
 - Validate title, menus, loading, SP_01, SP_02, first-person weapon, HUD,
@@ -1162,6 +1177,24 @@ Continuation gate:
   regression above 3%. Each difference must exceed the measured run-to-run
   noise.
 - No accepted optimization changes frame/state digests or paired captures.
+
+What the R0 baseline means for this gate (2026-11-04 audit):
+
+- The median cannot show a renderer change. BFBC2 paces itself at 30 fps,
+  so under the uncapped R0 profile the median frame was 33.3 ms on both
+  backends (CV 0.15-0.36%). The 3% median check only catches a backend
+  that falls below 30 fps.
+- The p99 check is near the noise floor. Across five runs, p99 had a CV of
+  9.2% on D3D12 and 14.0% on Vulkan, so a 10% gain is about one standard
+  deviation. Five runs per backend are unlikely to show it above noise.
+  Before R6 starts, either raise the run count until the 10% difference is
+  resolvable, or measure p99 over the route only, after loading.
+- So the CPU criterion is the one that can decide this gate. Total
+  GPU-emulation CPU (CV 8.1-9.5% on the command processor) has room for a
+  15% difference to clear noise. Report it per frame as well as in total.
+- Frame times and CPU in the R0 report start at process launch and include
+  startup, the intro skip, and loading. Peak memory is the highest of
+  samples taken every 120 swaps, not a true peak.
 
 If ReGPU does not clear this gate, keep the measured generic optimizations as
 ReXGlue research and do not maintain a second backend.

@@ -180,7 +180,7 @@ index e11f529..f793059 100644
      pipeline/texture/extent.cpp
      pipeline/texture/util.cpp
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index 77b8c76..cd2a1f1 100644
+index 77b8c76..f26c24a 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
 @@ -107,6 +107,11 @@ REXCVAR_DEFINE_BOOL(readback_memexport, false, "GPU",
@@ -195,17 +195,19 @@ index 77b8c76..cd2a1f1 100644
  REXCVAR_DEFINE_BOOL(readback_memexport_fast, true, "GPU",
                      "Use fast double-buffered memexport readback when possible, with "
                      "automatic fallback to full synchronous readback")
-@@ -203,6 +208,9 @@ bool CommandProcessor::Initialize() {
- 
- void CommandProcessor::Shutdown() {
-   EndTracing();
+@@ -208,6 +213,11 @@ void CommandProcessor::Shutdown() {
+   write_ptr_index_event_->Set();
+   worker_thread_->Wait(0, 0, 0, nullptr);
+   worker_thread_.reset();
++
++  // After the join: the census is updated only on the worker thread.
 +  if (memexport_census_) {
 +    memexport_census_->LogSummary("shutdown");
 +  }
+ }
  
-   worker_running_ = false;
-   write_ptr_index_event_->Set();
-@@ -1228,6 +1236,9 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, ui
+ void CommandProcessor::InitializeShaderStorage(const std::filesystem::path& cache_root,
+@@ -1228,6 +1238,9 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, ui
    swap_observation.frontbuffer_width = frontbuffer_width;
    swap_observation.frontbuffer_height = frontbuffer_height;
    NotifyGuestCommandSwap(swap_observation);
@@ -215,7 +217,7 @@ index 77b8c76..cd2a1f1 100644
  
    {
      PROFILE_SCOPE_COUNTER(kCpuSwapUs);
-@@ -1654,6 +1665,22 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* re
+@@ -1654,6 +1667,22 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* re
    return true;
  }
  
@@ -574,10 +576,10 @@ index ae97831..fdc6465 100644
                                                  TextureKey& key_out, uint8_t* swizzled_signs_out) {
    // Reset the key and the signedness.
 diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
-index 91bdc6d..1262949 100644
+index b838192..db46c94 100644
 --- a/src/graphics/vulkan/command_processor.cpp
 +++ b/src/graphics/vulkan/command_processor.cpp
-@@ -4196,6 +4196,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+@@ -4197,6 +4197,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
      }
      draw_util::AddMemExportRanges(regs, *pixel_shader, memexport_ranges_);
    }

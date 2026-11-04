@@ -34,8 +34,10 @@ item changes, and delete items here once they are done.
   `patches/regpu-foreign-1x-msaa-view.patch`, which the build applies to the
   fetched ReGPU checkout (see R4 in the plan).
 - The R4 continuation gate passes. ReGPU presents stable SP_02 gameplay,
-  replaces Splash's ring with Game's without stale packets, and reports the
-  same zero memory-export draws as the R0 census. R5 remains blocked on the
+  replaces Splash's drained ring with Game's with no stale pointer, and
+  reports the same zero memory-export draws on SP_02 as the R0 census. A
+  replacement with a packet in flight and ReGPU's export count on the normal
+  sequence were not tested; both are R5 tasks in the plan. R5 remains blocked on the
   unfinished normalized digest/visual tolerance, captures, and baseline
   defect list.
 - To build with ReGPU, use a separate build directory
@@ -88,6 +90,8 @@ item changes, and delete items here once they are done.
 - ReGPU changes go through a `patches/regpu-*.patch`, which the build
   applies to the fetched checkout (`cmake/bfbc2_regpu_patch.cmake`). Keep each
   one generic and switchable (a `REGPU_NO_*` A/B switch) so it can go upstream.
+  A patch that only adds logging and changes no rendering or timing needs no
+  switch; say so in the plan (as for `regpu-memexport-draw-count.patch`).
   Edits made directly in `<build>/_deps/regpu-src` are lost on the next patch
   step.
 - A dropped draw, failed shader, missing memory export, or placeholder counts
@@ -221,8 +225,9 @@ Create `patches/rexglue-graphics-system-abstraction.patch`. See the plan's
 Each phase's tasks and gate are in the plan. Expand them here when the phase
 before them is done.
 
-- **R5 correctness** (needs the remaining R0 repeat digest baselines and
-  baseline): translator census of the
+- **R5 correctness** (needs the rest of R0: normalized digest fields with a
+  measured tolerance, the resolve captures, and the baseline defect list):
+  translator census of the
   2,767 SP_02 `Single.res` shader containers (reuse the shader-database
   parser; commit no game data), draw/resolve count comparison with the oracle,
   full texture hashing first, narrowest traced `resolveWriteback` policy,
@@ -233,7 +238,9 @@ before them is done.
   at least 15% less GPU-emulation CPU and 10% better p99 than the best
   ReXGlue backend, no median regression above 3%, all above noise. If it
   fails, keep generic findings as ReXGlue research and stop maintaining
-  ReGPU.
+  ReGPU. Read the plan's R6 note on the R0 baseline first: the 30 fps game
+  pacing hides renderer gains in the median, five runs cannot resolve a
+  10% p99 gain, so the CPU criterion decides the gate.
 - **R7 warm-up**: BFBC2-only static shader list and pipeline manifest, atomic
   revisioned caches, `bootScreen` progress UI.
 - **R8 FSR 1**, then **R9 FSR 3/DLSS super resolution** (explicit BFBC2
