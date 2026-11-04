@@ -31,8 +31,8 @@ The approved experiment is therefore:
    selection, both off by default.
 3. Time-box host integration (R1-R4) and the first stable SP_02 gameplay frame
    to ten working days. The R0 baseline runs in parallel, outside the
-   time-box, because it builds digest and census tooling that does not yet
-   exist.
+   time-box, because it builds the digest/census tooling and baselines needed
+   by later gates.
 4. Continue only when correctness and measured performance gates pass.
 5. Evaluate spatial and temporal upscaling only after base rendering parity.
 
@@ -434,8 +434,7 @@ Tasks:
 - Define a fixed SP_02 input route with a stick script after the confirmed
   intro skip, rather than manual play.
 - Add a guest-state digest over a named set of tracked guest state at fixed
-  swap indices, plus a presented-frame digest. Neither exists in the current
-  tooling.
+  swap indices, plus a presented-frame digest.
 - Run the route at least five times per ReXGlue backend in RelWithDebInfo.
   Report run-to-run noise for every timing field.
 - Record adapter and driver, output size, frame count, median/p95/p99 frame
@@ -461,8 +460,123 @@ Gate:
 - Captures contain enough information to define the first ReGPU writeback and
   scene-boundary hypotheses.
 
-R0 progress (2026-11-03). Memory-export census done; the other R0 tasks
-are open.
+R0 progress (2026-11-03). The measurement profile, fixed route, digest and
+measurement-report tooling, and memory-export census are done. Repeat runs,
+resolve/CPU-read captures, and the baseline defect list remain open.
+
+- Measurement profile and route. `Start-GameplayTest.ps1
+  -MeasurementProfile -GpuBackend d3d12|vulkan` is the ReXGlue entry point;
+  `Start-ReGPUTest.ps1 -MeasurementProfile` applies the same profile to
+  ReGPU. Unless an executable/build directory is explicit, both select their
+  RelWithDebInfo build. Normal `Start-GameplayTest.ps1` defaults are unchanged.
+  The profile fixes:
+  - windowed SP_02 with the confirmed one-shot intro skip;
+  - vsync off, no D3D12 present limiter, no
+    `vblank_no_vsync_use_present_limiter`, and host-clock vblank pacing;
+  - ReXGlue's normal no-vsync guest cadence of 1,000 Hz, matched under ReGPU
+    with the opt-in `bfbc2_regpu_guest_vblank_hz=1000` override (the ReGPU
+    frame cap is effectively off at 1,000);
+  - `resolution_scale=1` and both per-axis scales pinned to 1, native rendering
+    off, texture overrides off, `readback_resolve=fast`, and mouse/keyboard
+    input off.
+  Profile-managed cvars and route settings cannot be replaced through
+  `-ExtraArguments`; ambient `REX_*` values for those cvars are rejected
+  because the runtime applies environment values after command-line values.
+- The committed route starts three seconds after the confirmed skip. It holds
+  full forward for 8 seconds, settles for 2 seconds, then uses the calibrated
+  right-yaw and downward-pitch pulses from the native-rendering survey:
+  `ly=32767@8000;@2000;rx=24000@300;@1500;rx=24000@300;@1500;rx=24000@300;@1500;rx=24000@300;@1500;rx=24000@200;@1500;ry=-24000@300;@1500;ry=-24000@300;@1500;ry=-24000@300;@1500;ry=-24000@200;@1500`.
+  No manual input or connected controller input belongs in a measurement run.
+  The required five-run ReXGlue baselines have not been collected yet.
+
+- Measurement reporting. Every profile run owns a unique
+  `out/runs/measurement-<run-id>.json` report with schema
+  `bfbc2-measurement-report-v1`. The runtime writes it atomically at startup
+  and every digest checkpoint. Startup and intermediate reports have
+  `complete:false`; swap 9000 has `complete:true`. The launcher enables the
+  D3D12 and Vulkan GPU timestamp buckets, allows 420 seconds by default, and
+  stops only the launched process after reading the complete final report.
+  A natural exit without a complete report, invalid JSON, or a timeout is an
+  error.
+
+  Every metric object has `status:"ok"` and its value fields, or
+  `status:"missing"` and a reason. Available zero counts remain valid zeroes;
+  unavailable values are never represented as zero. The report contains:
+  - backend, final/current swap, wall time, observed output dimensions,
+    adapter names, and driver versions;
+  - guest `VdSwap` frame count and median/p95/p99 wall-frame milliseconds.
+    The first frame establishes the clock baseline, so a complete 9000-swap
+    run normally has 8999 timing samples. Percentiles use linear
+    interpolation between ordered samples;
+  - cumulative Windows kernel-plus-user CPU seconds and average wall-time
+    percent for the command processor, its matching worker threads, and the
+    structurally identified main guest thread, with per-thread details;
+  - mean ReXGlue command-processor GPU milliseconds and the number of
+    completed timestamp samples, plus cumulative draw and render-target
+    resolve counts;
+  - observed texture-upload and deferred-buffer-copy bytes. Total upload
+    traffic remains explicitly `missing` because ReXGlue has no counter for
+    shared-memory upload bytes; and
+  - peak per-process DXGI local and non-local usage, reported as dedicated
+    and shared bytes and summed over enumerated adapters.
+
+  ReGPU exposes no command-swap performance-counter observer through the
+  current adapter API. Its GPU time, draw, resolve, and upload metrics
+  therefore carry explicit missing reasons, while frame timing, thread CPU,
+  output, adapter/driver, and DXGI memory remain available. A worker role is
+  also missing when no matching worker thread is observed rather than being
+  reported as zero CPU.
+
+  Debug plumbing checks populated ReXGlue D3D12 GPU/draw/resolve metrics at
+  swap 120 (`run-20261103-222127-010c9790`) and command/game-thread CPU at
+  swap 30 (`run-20261103-222353-c65b5029`). ReGPU populated CPU and memory
+  and marked its unexposed counters missing
+  (`run-20261103-222623-b9ac00e9`). Vulkan's startup query results had not
+  drained by swap 120, but a swap-600 run produced 74 GPU timestamp samples
+  and exercised every ReXGlue report field with its intended status
+  (`run-20261103-223038-4ee4c475`). These are plumbing checks, not the
+  required RelWithDebInfo five-run baselines.
+
+- Digest tooling. The profile enables `bfbc2_measurement_digest`, fixes
+  `bfbc2_measurement_digest_checkpoints=3000,6000,9000`, and leaves
+  `native_render_force_resolve_readback_max_length=0` except when the digest
+  service arms it internally. The authoritative backend-neutral boundary is
+  `VdSwap`, after its 64-dword packet is complete. A versioned byte stream
+  contains:
+  - the swap index, command-buffer address, frontbuffer-fetch address,
+    frontbuffer address, dimensions, and format;
+  - the 256-byte `VdSwap` packet and 24-byte frontbuffer-fetch header, which
+    identify the submitted GPU boundary and displayed surface;
+  - the 16-byte campaign-level string, which proves the same mission is
+    active;
+  - the Game UI singleton pointer and first 128 object bytes, which capture
+    the stable gameplay/UI root while detecting allocation-layout drift; and
+  - the simulation-clock singleton pointer and first 128 object bytes, which
+    capture named temporal state rather than a host timestamp.
+  Integers have an explicit serialization order; raw guest ranges retain
+  their guest bytes. An unreadable range or null singleton reports the
+  guest-state digest as `missing` with its named reason, never as zero-filled
+  state.
+
+  On ReXGlue, one swap before each checkpoint the service requests up to
+  4 MiB of synchronous resolve readback. At the command-swap observer it
+  hashes the raw synchronized 1280x720 8888 frontbuffer source
+  (3,686,400 bytes), not a PNG, window capture, or post-composition image, and
+  immediately restores the readback limit to zero. Guest and command swap
+  indices must match. ReGPU currently has no equivalent post-resolve observer,
+  so it emits `presented_frame_sha256=missing` with that reason while still
+  producing the guest-state digest.
+
+  `bfbc2_measurement_digest_test` covers checkpoint parsing and ordering,
+  frame-format/size bounds, deterministic serialization, and sensitivity to
+  every named field. `Initialize-Sdk.ps1` reapplied the full patch series from
+  a clean SDK pin, and Debug and RelWithDebInfo builds passed. Short
+  checkpoint-600 smoke runs populated both hashes on ReXGlue D3D12
+  (`run-20261103-220310-2edd2227`) and Vulkan
+  (`run-20261103-220402-68a9c41e`). ReGPU populated the guest-state hash and
+  explicitly marked the presented hash missing
+  (`run-20261103-220500-fda2702f`). These are plumbing checks, not the required
+  five-run determinism baseline at the fixed checkpoints.
 
 - Census tooling. With `--memexport_census=true`,
   [rexglue-memexport-census.patch](../../patches/rexglue-memexport-census.patch)
@@ -890,6 +1004,15 @@ patches, `out/build/regpu-debug` Debug, NVIDIA GeForce RTX 5070, driver
   Its translator ignores export registers above 3 in pixel shaders. The R0
   census and static scan found none, so this does not matter for BFBC2,
   but it is a generic gap to report upstream.
+- Continuation gate decision (2026-11-03, day 1): **pass**. The fixed
+  4x-view/1x-surface clear produces a stable, full-frame SP_02 scene with no
+  skipped draws; Splash's drained ring is replaced by Game's zeroed ring
+  without a stale pointer or packet; and ReGPU's zero exporting draws match
+  the completed R0 census. The stronger ReXGlue haze and the frontend-only
+  line-list skip are named R5 cases. The classified `VdPersistDisplay`
+  allocation log does not affect the guest or the presented SP_02 frame.
+  R5 must not begin until the remaining R0 repeat baselines, reporting,
+  captures, and defect classification are complete.
 
 ### R5. Establish BFBC2 rendering correctness
 

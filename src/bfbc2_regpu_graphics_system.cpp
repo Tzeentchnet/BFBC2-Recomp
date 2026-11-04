@@ -42,6 +42,10 @@
 REXCVAR_DEFINE_INT32(bfbc2_regpu_force_terminate_after_swaps, 0, "BFBC2/Debug",
                      "ReGPU only: call std::terminate after this many presented frames "
                      "to test the abort report (0 = off)");
+REXCVAR_DEFINE_DOUBLE(
+    bfbc2_regpu_guest_vblank_hz, 0.0, "BFBC2/Debug",
+    "ReGPU guest vblank rate override in Hz (0 = use the guest video mode)")
+    .range(0.0, 1000.0);
 
 namespace bfbc2 {
 namespace {
@@ -412,6 +416,10 @@ X_STATUS ReGpuGraphicsSystem::SetupGuestGpu(rex::runtime::FunctionDispatcher* fu
   const uint32_t width = video_mode.display_width;
   const uint32_t height = video_mode.display_height;
   const double refresh_hz = float(video_mode.refresh_rate);
+  const double configured_guest_vblank_hz =
+      rex::cvar::Query<double>("bfbc2_regpu_guest_vblank_hz");
+  const double guest_vblank_hz =
+      configured_guest_vblank_hz > 0.0 ? configured_guest_vblank_hz : refresh_hz;
 
   const std::filesystem::path user_dir = runtime->cache_root() / "regpu" / ReGpuRevision() /
                                          fmt::format("{:08X}", kTitleId);
@@ -468,16 +476,17 @@ X_STATUS ReGpuGraphicsSystem::SetupGuestGpu(rex::runtime::FunctionDispatcher* fu
   DefaultAdapter(adapter, driver);
   REXLOG_INFO(
       "Graphics system: ReGPU {} (experimental, D3D12); adapter '{}', driver {}; output "
-      "{}x{}, vsync {}, frame cap {}, guest refresh {:.2f} Hz; cache '{}'; REGPU_* switches: {}",
+      "{}x{}, vsync {}, frame cap {}, video refresh {:.2f} Hz, guest vblank {:.2f} Hz; cache "
+      "'{}'; REGPU_* switches: {}",
       ReGpuRevision(), adapter, driver, width, height, config.vsync ? "on" : "off",
-      config.maxFps, refresh_hz, user_dir.string(), ReGpuSwitchesInEffect());
+      config.maxFps, refresh_hz, guest_vblank_hz, user_dir.string(), ReGpuSwitchesInEffect());
   if (width != 1280 || height != 720) {
     REXLOG_WARN("ReGPU assumes the title draws at 1280x720; the guest video mode is {}x{}",
                 width, height);
   }
 
   regpu::Start();
-  regpu::driver::SetRefreshRate(refresh_hz);
+  regpu::driver::SetRefreshRate(guest_vblank_hz);
   EnsureTerminateHandler();
   started_ = true;
   REXLOG_INFO("ReGPU started on the host window; it has no stop-and-join API, so its threads "

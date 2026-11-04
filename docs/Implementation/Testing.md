@@ -232,6 +232,60 @@ explicit tracing request. If the switch is omitted, the environment can
 still enable tracing. For direct executable launches, use
 `--guest_physical_memory_trace=true`.
 
+## ReGPU R0 measurement profile
+
+Use the opt-in measurement mode for ReGPU-plan baseline and performance runs.
+It does not change `Start-GameplayTest.ps1`'s normal 30 FPS test defaults.
+
+```powershell
+.\scripts\Start-GameplayTest.ps1 -MeasurementProfile -GpuBackend d3d12
+.\scripts\Start-GameplayTest.ps1 -MeasurementProfile -GpuBackend vulkan
+.\scripts\Start-ReGPUTest.ps1 -MeasurementProfile
+```
+
+Unless a build or executable is explicit, the mode selects the matching
+RelWithDebInfo build. It fixes SP_02, the confirmed intro skip, the committed
+stick route, 1x shared and per-axis draw scale, `readback_resolve=fast`, native
+rendering off, texture overrides off, and mouse/keyboard input off. Vsync and
+the D3D12 present limiter are disabled. ReXGlue's 1,000 Hz no-vsync guest
+cadence is selected explicitly for ReGPU as well, so pacing policy does not
+silently differ between graphics systems. The launcher rejects ambient
+`REX_*` values that could override a profile-managed cvar.
+
+At swaps 3000, 6000, and 9000, `[Measurement]` lines record a guest-state
+SHA-256 over the campaign name, Game UI and simulation-clock singleton roots,
+the completed `VdSwap` packet, and frontbuffer metadata. ReXGlue also hashes
+the synchronized raw 1280x720 8888 frontbuffer source after temporarily
+forcing resolve readback for that checkpoint. ReGPU has no post-resolve
+observer yet, so it records the presented-frame digest as `missing` with that
+reason rather than fabricating a value.
+
+Each run also writes an atomic
+`out\runs\measurement-<timestamp>-<run-id>.json` file using the
+`bfbc2-measurement-report-v1` schema. It is a partial report at startup and
+swaps 3000 and 6000, then has `complete:true` at swap 9000. The launcher stops
+only the process it started after observing that final report, and uses a
+420-second safety timeout unless one is specified.
+
+The report includes output and adapter/driver identity; frame count and
+median/p95/p99 frame time; command-processor, worker, and game-thread CPU;
+mean GPU time and timestamp sample count; draw and resolve totals; upload
+components; and peak dedicated/shared process memory. Each metric is either
+`status:"ok"` or `status:"missing"` with a reason. ReXGlue's complete upload
+total is missing because shared-memory upload bytes are not counted, though
+its observed texture and deferred-copy components are retained. ReGPU's GPU,
+draw, resolve, and upload counters are missing because its current adapter API
+does not expose them. An unobserved worker thread is missing rather than zero
+CPU. Vulkan timestamp results may be absent at very early startup checkpoints;
+the fixed route's final checkpoint is well after query warm-up.
+
+Do not provide manual or connected-controller input during a run. The backend,
+adapter, driver, profile, route, and effective ReGPU cadence are written to the
+launcher/runtime logs. Run each ReXGlue backend at least five times with the
+same executable, output setup, and warm-cache state; the aggregation and digest
+baseline collection is still tracked under R0 in
+[the ReGPU plan](./ReGPUPlan.md#r0-establish-the-oracle-and-measurement-baseline).
+
 ## Native static-renderer smoke test
 
 The native renderer is default-off. Run the D3D12 diagnostic slice with the
@@ -408,7 +462,7 @@ defects still reproduced after this change, and their cause remains unknown.
 ## Focused regression tests
 
 ```powershell
-cmake --build out\build\win-amd64-debug --target bfbc2_ppc_fpscr_test bfbc2_thread_fpscr_test bfbc2_shared_memory_test bfbc2_texture_invalidation_test bfbc2_readback_policy_test bfbc2_d3d12_fence_test bfbc2_texture_override_test bfbc2_d3d12_texture_override_test bfbc2_guest_memory_test
+cmake --build out\build\win-amd64-debug --target bfbc2_ppc_fpscr_test bfbc2_thread_fpscr_test bfbc2_shared_memory_test bfbc2_texture_invalidation_test bfbc2_readback_policy_test bfbc2_d3d12_fence_test bfbc2_texture_override_test bfbc2_d3d12_texture_override_test bfbc2_guest_memory_test bfbc2_measurement_digest_test
 .\out\build\win-amd64-debug\bfbc2_ppc_fpscr_test.exe
 .\out\build\win-amd64-debug\bfbc2_thread_fpscr_test.exe --no-ppc_scalar_flush_denormals
 .\out\build\win-amd64-debug\bfbc2_thread_fpscr_test.exe --ppc_scalar_flush_denormals=true
@@ -420,6 +474,7 @@ cmake --build out\build\win-amd64-debug --target bfbc2_ppc_fpscr_test bfbc2_thre
 .\out\build\win-amd64-debug\bfbc2_texture_override_test.exe
 .\out\build\win-amd64-debug\bfbc2_d3d12_texture_override_test.exe
 .\out\build\win-amd64-debug\bfbc2_guest_memory_test.exe
+.\out\build\win-amd64-debug\bfbc2_measurement_digest_test.exe
 python -B -m unittest discover -s tests -p test_pc_texture_export.py
 Invoke-Pester .\tests\Start-GameplayTest.Tests.ps1
 Invoke-Pester .\tests\PhysicalMemoryWatch.Tests.ps1

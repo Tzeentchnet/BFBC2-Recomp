@@ -58,12 +58,8 @@ void AppendFrames(std::string& out, void* const* frames, int count) {
   }
 }
 
-std::string ThreadName(DWORD thread_id) {
+std::string ThreadName(HANDLE thread) {
   std::string name;
-  HANDLE thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, thread_id);
-  if (!thread) {
-    return name;
-  }
   PWSTR description = nullptr;
   if (SUCCEEDED(GetThreadDescription(thread, &description)) && description) {
     const int bytes =
@@ -74,6 +70,15 @@ std::string ThreadName(DWORD thread_id) {
     }
     LocalFree(description);
   }
+  return name;
+}
+
+std::string ThreadName(DWORD thread_id) {
+  HANDLE thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, thread_id);
+  if (!thread) {
+    return {};
+  }
+  std::string name = ThreadName(thread);
   CloseHandle(thread);
   return name;
 }
@@ -203,27 +208,21 @@ std::string ThreadCpuUsageText(double wall_seconds) {
   };
   std::vector<Usage> usage;
   std::unordered_map<DWORD, uint64_t> current;
-  for (const DWORD id : ProcessThreadIds()) {
-    HANDLE thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, id);
-    if (!thread) {
-      continue;
-    }
-    FILETIME creation, exit, kernel, user;
-    if (GetThreadTimes(thread, &creation, &exit, &kernel, &user)) {
-      const uint64_t busy =
-          ((uint64_t(kernel.dwHighDateTime) << 32) | kernel.dwLowDateTime) +
-          ((uint64_t(user.dwHighDateTime) << 32) | user.dwLowDateTime);
-      current[id] = busy;
-      const auto it = previous.find(id);
-      if (it != previous.end() && wall_seconds > 0) {
-        // FILETIME counts 100 ns units.
-        const double percent = double(busy - it->second) / (wall_seconds * 1e7) * 100.0;
-        if (percent >= 1.0) {
-          usage.push_back({id, percent});
-        }
+  std::unordered_map<DWORD, std::string> names;
+  for (const HostThreadCpuSample& sample : QueryHostThreadCpuSamples()) {
+    current[sample.id] = sample.cpu_time_100ns;
+    names[sample.id] = sample.name;
+    const auto it = previous.find(sample.id);
+    if (it != previous.end() && sample.cpu_time_100ns >= it->second &&
+        wall_seconds > 0) {
+      // FILETIME counts 100 ns units.
+      const double percent =
+          double(sample.cpu_time_100ns - it->second) /
+          (wall_seconds * 1e7) * 100.0;
+      if (percent >= 1.0) {
+        usage.push_back({sample.id, percent});
       }
     }
-    CloseHandle(thread);
   }
   previous = std::move(current);
 
@@ -231,7 +230,7 @@ std::string ThreadCpuUsageText(double wall_seconds) {
             [](const Usage& a, const Usage& b) { return a.percent > b.percent; });
   std::string out;
   for (const Usage& entry : usage) {
-    std::string name = ThreadName(entry.id);
+    std::string name = names[entry.id];
     if (name.empty()) {
       name = "t" + std::to_string(entry.id);
     }
@@ -241,6 +240,31 @@ std::string ThreadCpuUsageText(double wall_seconds) {
     out += item;
   }
   return out;
+}
+
+std::vector<HostThreadCpuSample> QueryHostThreadCpuSamples() {
+  std::vector<HostThreadCpuSample> samples;
+  for (const DWORD id : ProcessThreadIds()) {
+    HANDLE thread =
+        OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, id);
+    if (!thread) {
+      continue;
+    }
+    FILETIME creation, exit, kernel, user;
+    if (GetThreadTimes(thread, &creation, &exit, &kernel, &user)) {
+      HostThreadCpuSample sample;
+      sample.id = id;
+      sample.creation_time_100ns =
+          (uint64_t(creation.dwHighDateTime) << 32) | creation.dwLowDateTime;
+      sample.cpu_time_100ns =
+          ((uint64_t(kernel.dwHighDateTime) << 32) | kernel.dwLowDateTime) +
+          ((uint64_t(user.dwHighDateTime) << 32) | user.dwLowDateTime);
+      sample.name = ThreadName(thread);
+      samples.push_back(std::move(sample));
+    }
+    CloseHandle(thread);
+  }
+  return samples;
 }
 
 }  // namespace bfbc2

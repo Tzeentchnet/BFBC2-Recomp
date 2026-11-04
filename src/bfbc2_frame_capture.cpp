@@ -222,10 +222,12 @@ void FrameCapture::SetCoverageIndex(
   coverage_.Reset();
 }
 
-void FrameCapture::FrameBoundaryThunk(void *user_data) {
+void FrameCapture::FrameBoundaryThunk(
+    const rex::graphics::GuestFrameBoundaryObservation &observation,
+    void *user_data) {
   std::lock_guard lock(g_frame_boundary_mutex);
   if (g_active_capture == user_data) {
-    g_active_capture->OnFrameBoundary();
+    g_active_capture->OnFrameBoundary(observation);
   }
 }
 
@@ -247,7 +249,8 @@ void FrameCapture::CommandSwapThunk(
   }
 }
 
-void FrameCapture::OnFrameBoundary() {
+void FrameCapture::OnFrameBoundary(
+    const rex::graphics::GuestFrameBoundaryObservation &) {
   const uint64_t token =
       guest_frame_token_.fetch_add(1, std::memory_order_acq_rel) + 1;
   if (!first_frame_logged_) {

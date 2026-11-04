@@ -36,6 +36,8 @@ set(BFBC2_RECOMP_SOURCES
     src/bfbc2_frontend_settings.cpp
     src/bfbc2_gameplay_test.cpp
     src/bfbc2_live_settings.cpp
+    src/bfbc2_measurement_digest.cpp
+    src/bfbc2_measurement_report.cpp
     src/bfbc2_native_content.cpp
     src/bfbc2_native_renderer.cpp
     src/bfbc2_package_manifest.cpp
@@ -60,10 +62,13 @@ endif()
 
 rexglue_setup_target(bfbc2_recomp)
 target_link_libraries(bfbc2_recomp PRIVATE bfbc2_formats)
+if(WIN32)
+    target_link_libraries(bfbc2_recomp PRIVATE dxgi)
+endif()
 
 if(BFBC2_ENABLE_REGPU)
     target_sources(bfbc2_recomp PRIVATE src/bfbc2_regpu_graphics_system.cpp)
-    target_link_libraries(bfbc2_recomp PRIVATE regpu dxgi)
+    target_link_libraries(bfbc2_recomp PRIVATE regpu)
     target_compile_definitions(bfbc2_recomp PRIVATE
         BFBC2_HAS_REGPU=1
         BFBC2_REGPU_REVISION="${BFBC2_REGPU_REVISION}"
@@ -111,6 +116,18 @@ add_executable(bfbc2_regpu_settings_test EXCLUDE_FROM_ALL
     src/bfbc2_regpu_settings.cpp
 )
 target_include_directories(bfbc2_regpu_settings_test PRIVATE src)
+
+add_executable(bfbc2_measurement_digest_test EXCLUDE_FROM_ALL
+    tests/bfbc2_measurement_digest_test.cpp
+    src/bfbc2_measurement_digest.cpp
+    src/bfbc2_measurement_report.cpp
+)
+target_include_directories(bfbc2_measurement_digest_test PRIVATE src)
+target_link_libraries(bfbc2_measurement_digest_test PRIVATE rex::runtime)
+if(WIN32)
+    target_sources(bfbc2_measurement_digest_test PRIVATE src/bfbc2_host_diagnostics.cpp)
+    target_link_libraries(bfbc2_measurement_digest_test PRIVATE dxgi)
+endif()
 
 add_executable(bfbc2_intro_skip_test EXCLUDE_FROM_ALL tests/bfbc2_intro_skip_test.cpp)
 target_include_directories(bfbc2_intro_skip_test PRIVATE src)

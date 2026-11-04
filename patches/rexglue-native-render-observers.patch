@@ -17,16 +17,26 @@ diff --git a/include/rex/graphics/native_guest_renderer.h b/include/rex/graphics
 index a2ce48c..bab3d39 100644
 --- a/include/rex/graphics/native_guest_renderer.h
 +++ b/include/rex/graphics/native_guest_renderer.h
-@@ -46,6 +46,63 @@ bool TryRenderNativeGuestOutput(const NativeGuestOutputRenderContext& context);
+@@ -46,6 +46,73 @@ bool TryRenderNativeGuestOutput(const NativeGuestOutputRenderContext& context);
  // setup entirely when none is (non-Skate titles / renderer disabled).
  bool HasNativeGuestOutputRenderer();
  
 +// Called on the guest thread after VdSwap has written the swap packet. This is
 +// the authoritative guest frame boundary, independent of the host graphics
 +// backend and earlier than presentation on the command-processor thread.
-+using GuestFrameBoundaryObserver = void (*)(void* user_data);
++struct GuestFrameBoundaryObservation {
++  uint32_t command_buffer_address = 0;
++  uint32_t fetch_address = 0;
++  uint32_t frontbuffer_address = 0;
++  uint32_t frontbuffer_width = 0;
++  uint32_t frontbuffer_height = 0;
++  uint32_t frontbuffer_format = 0;
++};
++
++using GuestFrameBoundaryObserver = void (*)(
++    const GuestFrameBoundaryObservation& observation, void* user_data);
 +void SetGuestFrameBoundaryObserver(GuestFrameBoundaryObserver observer, void* user_data);
-+void NotifyGuestFrameBoundary();
++void NotifyGuestFrameBoundary(const GuestFrameBoundaryObservation& observation);
 +
 +// Called on the command-processor thread before each non-resolve guest draw
 +// that the backend is asked to issue. The register view is callback-scoped and
@@ -193,7 +203,7 @@ index dd39116..e2b7d33 100644
  // True while the registered renderer actually replaced the last presented
  // frame (false when it yields: menus, early-outs, no renderer).
  std::atomic<bool> g_native_output_active{false};
-@@ -84,6 +90,51 @@ bool HasNativeGuestOutputRenderer() {
+@@ -84,6 +90,52 @@ bool HasNativeGuestOutputRenderer() {
    return g_renderer.load(std::memory_order_acquire) != nullptr;
  }
  
@@ -202,11 +212,12 @@ index dd39116..e2b7d33 100644
 +  g_frame_boundary_observer.store(observer, std::memory_order_release);
 +}
 +
-+void NotifyGuestFrameBoundary() {
++void NotifyGuestFrameBoundary(const GuestFrameBoundaryObservation& observation) {
 +  GuestFrameBoundaryObserver observer =
 +      g_frame_boundary_observer.load(std::memory_order_acquire);
 +  if (observer != nullptr) {
-+    observer(g_frame_boundary_user_data.load(std::memory_order_acquire));
++    observer(observation,
++             g_frame_boundary_user_data.load(std::memory_order_acquire));
 +  }
 +}
 +
@@ -257,12 +268,19 @@ index 73f5c99..a2083dd 100644
  #include <rex/graphics/pipeline/texture/info.h>
  #include <rex/graphics/video_mode_util.h>
  #include <rex/graphics/xenos.h>
-@@ -516,6 +517,8 @@ void VdSwap_entry(mapped_void buffer_ptr,      // ptr into primary ringbuffer
+@@ -516,6 +517,15 @@ void VdSwap_entry(mapped_void buffer_ptr,      // ptr into primary ringbuffer
    for (uint32_t i = offset; i < 64; i++) {
      dwords[i] = xenos::MakePacketType2();
    }
 +
-+  rex::graphics::NotifyGuestFrameBoundary();
++  rex::graphics::GuestFrameBoundaryObservation observation;
++  observation.command_buffer_address = buffer_ptr.guest_address();
++  observation.fetch_address = fetch_ptr.guest_address();
++  observation.frontbuffer_address = frontbuffer_physical_address;
++  observation.frontbuffer_width = *width;
++  observation.frontbuffer_height = *height;
++  observation.frontbuffer_format = uint32_t(texture_format);
++  rex::graphics::NotifyGuestFrameBoundary(observation);
  }
  
  void RegisterVideoExports(rex::runtime::ExportResolver* export_resolver,

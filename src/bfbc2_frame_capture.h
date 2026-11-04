@@ -21,6 +21,7 @@
 namespace rex::graphics {
 struct GuestCommandSwapObservation;
 struct GuestDrawObservation;
+struct GuestFrameBoundaryObservation;
 }
 
 namespace rex {
@@ -74,14 +75,17 @@ public:
   }
 
 private:
-  static void FrameBoundaryThunk(void *user_data);
+  static void FrameBoundaryThunk(
+      const rex::graphics::GuestFrameBoundaryObservation &observation,
+      void *user_data);
   static void DrawThunk(
       const rex::graphics::GuestDrawObservation &observation,
       void *user_data);
   static void CommandSwapThunk(
       const rex::graphics::GuestCommandSwapObservation &observation,
       void *user_data);
-  void OnFrameBoundary();
+  void OnFrameBoundary(
+      const rex::graphics::GuestFrameBoundaryObservation &observation);
   void OnGuestDraw(
       const rex::graphics::GuestDrawObservation &observation);
   void OnCommandSwap(

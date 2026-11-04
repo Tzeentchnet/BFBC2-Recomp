@@ -33,6 +33,10 @@ item changes, and delete items here once they are done.
   1x half-resolution target. It is fixed by
   `patches/regpu-foreign-1x-msaa-view.patch`, which the build applies to the
   fetched ReGPU checkout (see R4 in the plan).
+- The R4 continuation gate passes. ReGPU presents stable SP_02 gameplay,
+  replaces Splash's ring with Game's without stale packets, and reports the
+  same zero memory-export draws as the R0 census. R5 remains blocked on the
+  unfinished R0 repeat digest baselines, captures, and baseline defect list.
 - To build with ReGPU, use a separate build directory
   (`-B out/build/regpu-debug -DBFBC2_ENABLE_REGPU=ON`) with LLVM's `bin` and
   the Windows SDK's `fxc` folder on `PATH`.
@@ -51,9 +55,17 @@ item changes, and delete items here once they are done.
   (`rexglue-memexport-census.patch`) and
   `scripts/research/memexport_scan.py`. ReGPU's own count
   (`regpu-memexport-draw-count.patch`) is also 0 on SP_02.
-- Missing tooling that the plan depends on: guest-state digest,
-  presented-frame digest, frame-time percentile reporting, and per-thread
-  CPU reporting.
+- The R0 guest-state and presented-frame digest tooling is done. The fixed
+  profile records swaps 3000, 6000, and 9000. ReXGlue hashes the synchronized
+  raw 8888 frontbuffer; ReGPU explicitly reports that digest as missing until
+  it exposes a post-resolve observer.
+- The R0 measurement report tooling is done. Each fixed-profile run writes an
+  atomic, checkpointed `bfbc2-measurement-report-v1` JSON file with frame-time
+  percentiles, per-role thread CPU, ReXGlue GPU/draw/resolve counters, observed
+  upload components, DXGI process-memory peaks, and adapter/driver identity.
+  Every unavailable metric has a reason instead of a fabricated zero. ReGPU
+  explicitly marks counters that its current adapter API cannot expose as
+  missing.
 
 ## Rules for every item
 
@@ -86,9 +98,9 @@ census must be finished before the R4 gate is evaluated.
 ## Next (in order)
 
 R1-R3 are done apart from item 1's manual check. R4's lifecycle work, the
-frame-defect fix, and the export-count comparison are done (results under
-R4 in the plan). The R0 memory-export census is done, so nothing from R0
-blocks the R4 gate now. The gate is evaluated in item 3.
+frame-defect fix, the export-count comparison, and the continuation gate are
+done (results under R4 in the plan). Continue the parallel R0 baseline before
+starting R5.
 
 ### 1. R2: SDK graphics-system abstraction patch
 
@@ -130,18 +142,18 @@ Create `patches/rexglue-graphics-system-abstraction.patch`. See the plan's
 
 ### 2. R0: oracle and measurement baseline (parallel, outside time-box)
 
-- [ ] Define the measurement profile as a separate mode or script, not by
+- [x] Define the measurement profile as a separate mode or script, not by
       changing `Start-GameplayTest.ps1` defaults: no present limiter
       (`--vblank_no_vsync_use_present_limiter` off), identical vsync and frame
       cap on every backend, `resolution_scale=1` with no per-axis scale,
       `-DisableTextureOverrides`, native rendering off, recorded
       `readback_resolve` mode.
-- [ ] Define a fixed SP_02 route as a committed stick script that starts
+- [x] Define a fixed SP_02 route as a committed stick script that starts
       after the confirmed intro skip.
-- [ ] Add a guest-state digest over a named set of guest state at fixed swap
+- [x] Add a guest-state digest over a named set of guest state at fixed swap
       indices, and a presented-frame digest. Write down which state is in the
       set and why.
-- [ ] Add reporting for frame count, median/p95/p99 frame time, per-thread
+- [x] Add reporting for frame count, median/p95/p99 frame time, per-thread
       CPU (command processor, its workers, game thread), GPU time, draw and
       resolve counts, upload traffic, and peak dedicated/shared memory.
       Missing values are reported as missing, not zero.
@@ -188,7 +200,7 @@ Create `patches/rexglue-graphics-system-abstraction.patch`. See the plan's
       `regpu-memexport-draw-count.patch` logs ReGPU's count: 0 in 8,400
       SP_02 frames, matching the census. ReGPU does not detect pixel-shader
       exports at all (none exist in BFBC2).
-- [ ] **Gate (by the deadline above):** one stable, correctly presented SP_02
+- [x] **Gate (by the deadline above):** one stable, correctly presented SP_02
       gameplay frame; Splash-to-Game ring replacement with no stale packets;
       R0 census shows no required export consumer and ReGPU's counts match it;
       remaining failures are bounded to named shader, resolve, texture, or
@@ -201,7 +213,8 @@ Create `patches/rexglue-graphics-system-abstraction.patch`. See the plan's
 Each phase's tasks and gate are in the plan. Expand them here when the phase
 before them is done.
 
-- **R5 correctness** (needs R0 digests and profile): translator census of the
+- **R5 correctness** (needs the remaining R0 repeat digest baselines and
+  baseline): translator census of the
   2,767 SP_02 `Single.res` shader containers (reuse the shader-database
   parser; commit no game data), draw/resolve count comparison with the oracle,
   full texture hashing first, narrowest traced `resolveWriteback` policy,

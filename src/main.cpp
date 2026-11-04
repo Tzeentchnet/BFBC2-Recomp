@@ -234,6 +234,12 @@ void Bfbc2RecompApp::OnPostLoadXexImage() {
     return;
   }
 
+  if (!measurement_digest_.Start(
+          *runtime(), gpu_system_ == bfbc2::GpuSystem::kReXGlue)) {
+    REX_FATAL("Cannot initialize BFBC2 measurement digests");
+    return;
+  }
+
   if (gpu_system_ == bfbc2::GpuSystem::kReGpu) {
     REXLOG_INFO("ReGPU selected: the BFBC2 native renderer, draw observers, and texture "
                 "overrides are not registered; they hook ReXGlue's command processor and "
@@ -299,6 +305,7 @@ void Bfbc2RecompApp::OnShutdown() {
     regpu->BeginShutdown();
   }
 #endif
+  measurement_digest_.Shutdown();
   rex::ui::UnregisterBind("bind_bfbc2_runtime_settings");
   runtime_settings_dialog_.reset();
   survey_dialog_.reset();

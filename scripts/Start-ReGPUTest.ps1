@@ -11,6 +11,10 @@ param(
 
     [switch]$KeepIntro,
 
+    # Use Start-GameplayTest.ps1's fixed R0 route and measurement profile.
+    # Defaults to the ReGPU RelWithDebInfo build unless -BuildDirectory is set.
+    [switch]$MeasurementProfile,
+
     # Run Default.xex -> Splash.xex -> Game.xex through
     # Start-NormalCampaign.ps1 -Flow new_game instead of loading Game.xex
     # directly. Start is tapped only while Splash.xex is active, and the
@@ -42,6 +46,9 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
+if ($MeasurementProfile -and -not $PSBoundParameters.ContainsKey("BuildDirectory")) {
+    $BuildDirectory = "out\build\regpu-relwithdebinfo"
+}
 $buildRoot = if ([System.IO.Path]::IsPathRooted($BuildDirectory)) {
     $BuildDirectory
 } else {
@@ -75,7 +82,13 @@ $switches["REGPU_LOG_DIR"] = $regpuLogDirectory
 if ($DriveToFirstCheckpoint -and -not $NormalSequence) {
     throw "-DriveToFirstCheckpoint requires -NormalSequence."
 }
+if ($MeasurementProfile -and $NormalSequence) {
+    throw "-MeasurementProfile uses the fixed direct SP_02 route, not -NormalSequence."
+}
 $arguments = @("--bfbc2_gpu_system=regpu")
+if ($MeasurementProfile) {
+    $arguments += "--bfbc2_regpu_guest_vblank_hz=1000"
+}
 if ($ForceTerminateAfterFrames -gt 0) {
     $arguments += "--bfbc2_regpu_force_terminate_after_swaps=$ForceTerminateAfterFrames"
 }
@@ -131,6 +144,7 @@ try {
         NativeRenderMode         = "off"
         DisableTextureOverrides  = $true
         KeepIntro                = $KeepIntro
+        MeasurementProfile       = $MeasurementProfile
         ExtraArguments           = $arguments
     }
     & (Join-Path $PSScriptRoot "Start-GameplayTest.ps1") @gameplayArguments

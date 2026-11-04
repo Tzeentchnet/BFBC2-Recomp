@@ -7,6 +7,7 @@
 #include <rex/rex_app.h>
 
 #include "bfbc2_gameplay_test.h"
+#include "bfbc2_measurement_digest.h"
 #include "bfbc2_native_renderer.h"
 #include "bfbc2_package_manifest.h"
 #include "bfbc2_regpu_settings.h"
@@ -36,6 +37,7 @@ public:
 private:
   bfbc2::GpuSystem gpu_system_ = bfbc2::GpuSystem::kReXGlue;
   bfbc2::EffectivePackageView package_view_;
+  bfbc2::MeasurementDigest measurement_digest_;
   bfbc2::NativeRenderSystem native_renderer_;
   bfbc2::GameplayTest gameplay_test_;
   std::unique_ptr<bfbc2::RuntimeSettingsDialog> runtime_settings_dialog_;

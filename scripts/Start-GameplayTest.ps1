@@ -34,6 +34,10 @@ param(
 
     [switch]$KeepIntro,
 
+    # R0's fixed SP_02 route and renderer-neutral measurement settings.
+    # Defaults to RelWithDebInfo unless -BuildPreset or -ExecutablePath is set.
+    [switch]$MeasurementProfile,
+
     [ValidateSet("none", "fast", "some", "full", "auto")]
     [string]$ReadbackResolve = "fast",
 
@@ -128,10 +132,12 @@ if ($DisableTextureOverrides -and -not [string]::IsNullOrWhiteSpace($TextureOver
     throw "-DisableTextureOverrides cannot be combined with -TextureOverrideDirectory."
 }
 $introSkipLevels = @("SP_02", "SP_04")
-if ($TraceGpuFrameAfterIntroSeconds -gt 0 -and ($Level -notin $introSkipLevels -or $KeepIntro)) {
+if (-not $MeasurementProfile -and $TraceGpuFrameAfterIntroSeconds -gt 0 -and
+    ($Level -notin $introSkipLevels -or $KeepIntro)) {
     throw "-TraceGpuFrameAfterIntroSeconds requires the automatic SP_02 or SP_04 intro skip."
 }
-if ($StickScript -and ($Level -notin $introSkipLevels -or $KeepIntro)) {
+if (-not $MeasurementProfile -and $StickScript -and
+    ($Level -notin $introSkipLevels -or $KeepIntro)) {
     throw "-StickScript requires the automatic SP_02 or SP_04 intro skip."
 }
 if (($SurveyTarget -or $SurveyTargetLabel) -and -not $Survey) {
@@ -140,11 +146,113 @@ if (($SurveyTarget -or $SurveyTargetLabel) -and -not $Survey) {
 if ($Survey -and $NativeRenderMode -ne "overlay") {
     throw "-Survey requires -NativeRenderMode overlay."
 }
-if ($StickScriptAfterIntroSeconds -gt 0 -and -not $StickScript) {
+if (-not $MeasurementProfile -and $StickScriptAfterIntroSeconds -gt 0 -and -not $StickScript) {
     throw "-StickScriptAfterIntroSeconds requires -StickScript."
 }
 if ($HighDpiAware -and [Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
     throw "-HighDpiAware requires Windows."
+}
+$measurementStickScript =
+    "ly=32767@8000;@2000;rx=24000@300;@1500;rx=24000@300;@1500;" +
+    "rx=24000@300;@1500;rx=24000@300;@1500;rx=24000@200;@1500;" +
+    "ry=-24000@300;@1500;ry=-24000@300;@1500;ry=-24000@300;@1500;" +
+    "ry=-24000@200;@1500"
+if ($MeasurementProfile) {
+    if ($GpuBackend -eq "auto") {
+        throw "-MeasurementProfile requires -GpuBackend d3d12 or vulkan."
+    }
+    if ($PSBoundParameters.ContainsKey("Level") -and $Level -ne "SP_02") {
+        throw "-MeasurementProfile uses the fixed SP_02 route."
+    }
+    if ($KeepIntro) {
+        throw "-MeasurementProfile requires the confirmed SP_02 intro skip."
+    }
+    if ($NativeRenderMode -ne "off") {
+        throw "-MeasurementProfile requires -NativeRenderMode off."
+    }
+    if ($PSBoundParameters.ContainsKey("ResolutionScale") -and $ResolutionScale -ne 1) {
+        throw "-MeasurementProfile requires -ResolutionScale 1."
+    }
+    if ($ReadbackResolve -ne "fast") {
+        throw "-MeasurementProfile fixes -ReadbackResolve fast."
+    }
+    if ($StickScript -or $StickScriptAfterIntroSeconds -gt 0) {
+        throw "-MeasurementProfile owns the fixed stick route."
+    }
+    if (-not [string]::IsNullOrWhiteSpace($TextureOverrideDirectory)) {
+        throw "-MeasurementProfile disables texture overrides."
+    }
+    if ($CampaignHoldMilliseconds -gt 0 -or $HighDpiAware -or
+        $DisableTiledSharedMemory -or $DisableBindlessResources -or
+        $UseFuzzyAlphaEpsilon -or $RefreshSharedMemoryEachFrame -or
+        $TraceGpuFrameAfterIntroSeconds -gt 0 -or $Survey -or
+        $ExtraSettings.Count -gt 0) {
+        throw "-MeasurementProfile cannot be combined with rendering, route, or settings variations."
+    }
+
+    $managedArguments = @(
+        "auto_skip_mission_intro",
+        "bfbc2_measurement_digest",
+        "bfbc2_measurement_digest_checkpoints",
+        "bfbc2_measurement_report_path",
+        "bfbc2_native_render_mode",
+        "campaign_level",
+        "d3d12_gpu_timestamp_buckets",
+        "d3d12_present_frame_limiter",
+        "d3d12_present_frame_limiter_fps",
+        "draw_resolution_scale_x",
+        "draw_resolution_scale_y",
+        "fullscreen",
+        "gameplay_stick_script",
+        "gameplay_stick_script_after_intro_ms",
+        "gpu_backend",
+        "native_render_force_resolve_readback_max_length",
+        "readback_resolve",
+        "resolution_scale",
+        "texture_override_directory",
+        "texture_overrides",
+        "vblank_host_clock_pacing",
+        "vblank_no_vsync_use_present_limiter",
+        "vulkan_gpu_timestamp_buckets",
+        "vsync"
+    )
+    foreach ($argument in $ExtraArguments) {
+        $name = $argument.Substring(2).Split("=", 2)[0]
+        if ($name.StartsWith("no-")) {
+            $name = $name.Substring(3)
+        }
+        if ($name -in $managedArguments) {
+            throw "-MeasurementProfile owns --$name; use the profile parameter instead."
+        }
+    }
+    $managedEnvironmentVariables = @(
+        $managedArguments + "bfbc2_regpu_guest_vblank_hz" |
+            ForEach-Object { "REX_$($_.ToUpperInvariant())" }
+    )
+    $environmentOverrides = @(
+        $managedEnvironmentVariables | Where-Object {
+            $null -ne [Environment]::GetEnvironmentVariable($_, "Process")
+        }
+    )
+    if ($environmentOverrides.Count -gt 0) {
+        throw (
+            "-MeasurementProfile cannot override ambient runtime settings. Unset: " +
+            ($environmentOverrides -join ", ")
+        )
+    }
+
+    $Level = "SP_02"
+    $ResolutionScale = 1
+    $DisableTextureOverrides = $true
+    $DisableMnkMode = $true
+    $StickScript = $measurementStickScript
+    $StickScriptAfterIntroSeconds = 3
+    if (-not $PSBoundParameters.ContainsKey("BuildPreset")) {
+        $BuildPreset = "win-amd64-relwithdebinfo"
+    }
+    if (-not $PSBoundParameters.ContainsKey("TimeoutSeconds")) {
+        $TimeoutSeconds = 420
+    }
 }
 $guestMemoryEnvironment = [Environment]::GetEnvironmentVariable(
     "REX_GUEST_PHYSICAL_MEMORY_TRACE", "Process"
@@ -153,7 +261,8 @@ if ($TraceGuestMemory -and $null -ne $guestMemoryEnvironment -and
     @("true", "1", "yes") -cnotcontains $guestMemoryEnvironment) {
     throw "REX_GUEST_PHYSICAL_MEMORY_TRACE takes precedence over -TraceGuestMemory. Unset it or use true, 1, or yes."
 }
-$explicitResolutionScale = $PSBoundParameters.ContainsKey("ResolutionScale")
+$explicitResolutionScale =
+    $MeasurementProfile -or $PSBoundParameters.ContainsKey("ResolutionScale")
 if ($explicitResolutionScale) {
     $conflictingScaleEnvironment = @(
         foreach ($name in @("REX_RESOLUTION_SCALE", "REX_DRAW_RESOLUTION_SCALE_X", "REX_DRAW_RESOLUTION_SCALE_Y")) {
@@ -246,6 +355,7 @@ $settingsBytes = $encoding.GetBytes($settingsText)
 
 $runId = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
 $logDir = Join-Path $RepoRoot "out\runs"
+$measurementReportFile = Join-Path $logDir "measurement-$runId.json"
 $settingsDirectory = Join-Path $logDir "settings-$runId"
 $settingsPath = Join-Path $settingsDirectory "XenonGameSettings.cfg"
 $createdSettingsDirectory = $false
@@ -278,12 +388,25 @@ try {
         "--no-fullscreen"
         "--resolution_scale=$ResolutionScale"
         "--readback_resolve=$($ReadbackResolve.ToLowerInvariant())"
-        "--d3d12_present_frame_limiter=true"
-        "--d3d12_present_frame_limiter_fps=30"
-        "--vblank_no_vsync_use_present_limiter=true"
-        "--vblank_host_clock_pacing=true"
         "--presenter_present_cadence_log=true"
     )
+    if ($MeasurementProfile) {
+        $arguments += "--no-vsync"
+        $arguments += "--no-d3d12_present_frame_limiter"
+        $arguments += "--no-vblank_no_vsync_use_present_limiter"
+        $arguments += "--vblank_host_clock_pacing=true"
+        $arguments += "--bfbc2_measurement_digest=true"
+        $arguments += "--bfbc2_measurement_digest_checkpoints=3000,6000,9000"
+        $arguments += "--bfbc2_measurement_report_path=`"$measurementReportFile`""
+        $arguments += "--d3d12_gpu_timestamp_buckets=true"
+        $arguments += "--vulkan_gpu_timestamp_buckets=true"
+        $arguments += "--native_render_force_resolve_readback_max_length=0"
+    } else {
+        $arguments += "--d3d12_present_frame_limiter=true"
+        $arguments += "--d3d12_present_frame_limiter_fps=30"
+        $arguments += "--vblank_no_vsync_use_present_limiter=true"
+        $arguments += "--vblank_host_clock_pacing=true"
+    }
     if ($explicitResolutionScale) {
         $arguments += "--draw_resolution_scale_x=$ResolutionScale"
         $arguments += "--draw_resolution_scale_y=$ResolutionScale"
@@ -319,6 +442,8 @@ try {
         if ($NativeRenderAllowSubstituteMaterials) {
             $arguments += "--bfbc2_native_render_allow_substitute_materials=true"
         }
+    } elseif ($MeasurementProfile) {
+        $arguments += "--bfbc2_native_render_mode=off"
     }
     if ($DisableTiledSharedMemory) {
         $arguments += "--no-d3d12_tiled_shared_memory"
@@ -407,6 +532,11 @@ try {
     }
     Write-Host "  Display:    windowed"
     Write-Host "  GPU:        $GpuBackend, resolve readback $ReadbackResolve"
+    if ($MeasurementProfile) {
+        Write-Host "  Profile:    R0 measurement (vsync off, uncapped, 1000 Hz no-vsync guest cadence)"
+        Write-Host "  Digests:    guest state and presented source at swaps 3000, 6000, and 9000"
+        Write-Host "  Report:     $measurementReportFile"
+    }
     if ($NativeRenderMode -ne "off") {
         Write-Host "  Native:     $NativeRenderMode (full emulated stream preserved)"
         if ($NativeRenderPassCensusInterval -gt 0) {
@@ -514,7 +644,59 @@ try {
         }
     }
     Write-Host "  Process:    $($process.Id)"
-    $timedOut = -not $process.WaitForExit($TimeoutSeconds * 1000)
+    $measurementCompleted = $false
+    if ($MeasurementProfile) {
+        $waitTimer = [System.Diagnostics.Stopwatch]::StartNew()
+        try {
+            while (-not $process.WaitForExit(1000)) {
+                if (Test-Path -LiteralPath $measurementReportFile -PathType Leaf) {
+                    try {
+                        $measurementReport =
+                            Get-Content -LiteralPath $measurementReportFile -Raw |
+                                ConvertFrom-Json
+                    } catch {
+                        throw "Measurement report is not valid JSON: $measurementReportFile ($_)"
+                    }
+                    if ($measurementReport.complete -eq $true) {
+                        $measurementCompleted = $true
+                        $process.Refresh()
+                        if (-not $process.HasExited) {
+                            Stop-Process -Id $process.Id
+                            $process.WaitForExit()
+                        }
+                        break
+                    }
+                }
+                if ($waitTimer.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+                    break
+                }
+            }
+            if (-not $measurementCompleted -and
+                (Test-Path -LiteralPath $measurementReportFile -PathType Leaf)) {
+                try {
+                    $measurementReport =
+                        Get-Content -LiteralPath $measurementReportFile -Raw |
+                            ConvertFrom-Json
+                } catch {
+                    throw "Measurement report is not valid JSON: $measurementReportFile ($_)"
+                }
+                $measurementCompleted = $measurementReport.complete -eq $true
+            }
+        } catch {
+            $process.Refresh()
+            if (-not $process.HasExited) {
+                Stop-Process -Id $process.Id
+                $process.WaitForExit()
+            }
+            throw
+        } finally {
+            $waitTimer.Stop()
+        }
+        $process.Refresh()
+        $timedOut = -not $process.HasExited
+    } else {
+        $timedOut = -not $process.WaitForExit($TimeoutSeconds * 1000)
+    }
     if ($timedOut) {
         $process.Refresh()
         if (-not $process.HasExited) {
@@ -541,6 +723,13 @@ try {
 
     if ($timedOut) {
         throw "BFBC2 gameplay test timed out after $TimeoutSeconds seconds (log: $logFile)."
+    }
+    if ($MeasurementProfile -and -not $measurementCompleted) {
+        throw "BFBC2 exited before completing the measurement report: $measurementReportFile"
+    }
+    if ($measurementCompleted) {
+        Write-Host "  Complete:   $measurementReportFile"
+        return
     }
 
     $process.Refresh()

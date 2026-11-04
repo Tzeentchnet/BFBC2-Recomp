@@ -5,6 +5,39 @@ Describe "Start-GameplayTest" {
         $script:previousGuestTraceEnvironment =
             [Environment]::GetEnvironmentVariable("REX_GUEST_PHYSICAL_MEMORY_TRACE", "Process")
         Remove-Item -LiteralPath "Env:\REX_GUEST_PHYSICAL_MEMORY_TRACE" -ErrorAction SilentlyContinue
+        $script:measurementEnvironmentNames = @(
+            "REX_AUTO_SKIP_MISSION_INTRO",
+            "REX_BFBC2_MEASUREMENT_DIGEST",
+            "REX_BFBC2_MEASUREMENT_DIGEST_CHECKPOINTS",
+            "REX_BFBC2_MEASUREMENT_REPORT_PATH",
+            "REX_BFBC2_NATIVE_RENDER_MODE",
+            "REX_BFBC2_REGPU_GUEST_VBLANK_HZ",
+            "REX_CAMPAIGN_LEVEL",
+            "REX_D3D12_GPU_TIMESTAMP_BUCKETS",
+            "REX_D3D12_PRESENT_FRAME_LIMITER",
+            "REX_D3D12_PRESENT_FRAME_LIMITER_FPS",
+            "REX_DRAW_RESOLUTION_SCALE_X",
+            "REX_DRAW_RESOLUTION_SCALE_Y",
+            "REX_FULLSCREEN",
+            "REX_GAMEPLAY_STICK_SCRIPT",
+            "REX_GAMEPLAY_STICK_SCRIPT_AFTER_INTRO_MS",
+            "REX_GPU_BACKEND",
+            "REX_NATIVE_RENDER_FORCE_RESOLVE_READBACK_MAX_LENGTH",
+            "REX_READBACK_RESOLVE",
+            "REX_RESOLUTION_SCALE",
+            "REX_TEXTURE_OVERRIDE_DIRECTORY",
+            "REX_TEXTURE_OVERRIDES",
+            "REX_VBLANK_HOST_CLOCK_PACING",
+            "REX_VBLANK_NO_VSYNC_USE_PRESENT_LIMITER",
+            "REX_VULKAN_GPU_TIMESTAMP_BUCKETS",
+            "REX_VSYNC"
+        )
+        $script:previousMeasurementEnvironment = @{}
+        foreach ($name in $script:measurementEnvironmentNames) {
+            $script:previousMeasurementEnvironment[$name] =
+                [Environment]::GetEnvironmentVariable($name, "Process")
+            Remove-Item -LiteralPath "Env:\$name" -ErrorAction SilentlyContinue
+        }
         $script:fixtureRoot = Join-Path $TestDrive ([guid]::NewGuid().ToString("N"))
         $script:gameRoot = Join-Path $script:fixtureRoot "game data"
         $script:executable = Join-Path $script:fixtureRoot "fake game.exe"
@@ -35,6 +68,7 @@ Describe "Start-GameplayTest" {
             ProcessExitCode = 0
             AlterSnapshot = $false
             CompatLayerAtLaunch = $null
+            MeasurementReportPath = $null
             Process = $null
         }
         $global:bfbc2LauncherTest.Process = [pscustomobject]@{
@@ -75,6 +109,19 @@ Describe "Start-GameplayTest" {
             $global:bfbc2LauncherTest.SnapshotBytes = [System.IO.File]::ReadAllBytes(
                 (Join-Path $global:bfbc2LauncherTest.SettingsDirectory "XenonGameSettings.cfg")
             )
+            $measurementReportArgument = @($ArgumentList | Where-Object {
+                $_ -like "--bfbc2_measurement_report_path=*"
+            })
+            if ($measurementReportArgument.Count -gt 0) {
+                $global:bfbc2LauncherTest.MeasurementReportPath =
+                    $measurementReportArgument[0].Substring(
+                        "--bfbc2_measurement_report_path=".Length
+                    ).Trim('"')
+                [System.IO.File]::WriteAllText(
+                    $global:bfbc2LauncherTest.MeasurementReportPath,
+                    '{"complete":true,"frame_count":9000}'
+                )
+            }
             if ($global:bfbc2LauncherTest.LaunchFailure) {
                 throw "mock launch failure"
             }
@@ -99,6 +146,10 @@ Describe "Start-GameplayTest" {
                 [System.IO.Directory]::Delete($global:bfbc2LauncherTest.SettingsDirectory)
             }
         }
+        if ($global:bfbc2LauncherTest.MeasurementReportPath -and
+            (Test-Path -LiteralPath $global:bfbc2LauncherTest.MeasurementReportPath -PathType Leaf)) {
+            Remove-Item -LiteralPath $global:bfbc2LauncherTest.MeasurementReportPath -Force
+        }
         Remove-Variable -Scope Global -Name bfbc2LauncherTest
         if ($null -eq $script:previousGuestTraceEnvironment) {
             Remove-Item -LiteralPath "Env:\REX_GUEST_PHYSICAL_MEMORY_TRACE" -ErrorAction SilentlyContinue
@@ -106,6 +157,15 @@ Describe "Start-GameplayTest" {
             [Environment]::SetEnvironmentVariable(
                 "REX_GUEST_PHYSICAL_MEMORY_TRACE", $script:previousGuestTraceEnvironment, "Process"
             )
+        }
+        foreach ($name in $script:measurementEnvironmentNames) {
+            if ($null -eq $script:previousMeasurementEnvironment[$name]) {
+                Remove-Item -LiteralPath "Env:\$name" -ErrorAction SilentlyContinue
+            } else {
+                [Environment]::SetEnvironmentVariable(
+                    $name, $script:previousMeasurementEnvironment[$name], "Process"
+                )
+            }
         }
     }
 
@@ -134,6 +194,11 @@ Describe "Start-GameplayTest" {
         ($global:bfbc2LauncherTest.LaunchArguments -match "^--draw_resolution_scale_[xy]=").Count |
             Should Be 0
         ($global:bfbc2LauncherTest.LaunchArguments -contains "--readback_resolve=fast") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--d3d12_present_frame_limiter=true") |
+            Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -contains `
+            "--vblank_no_vsync_use_present_limiter=true") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--no-vsync") | Should Be $false
         ($global:bfbc2LauncherTest.LaunchArguments -match "^--gpu_backend=").Count | Should Be 0
         ($global:bfbc2LauncherTest.LaunchArguments -match "^--bfbc2_native_render_mode=").Count |
             Should Be 0
@@ -151,6 +216,89 @@ Describe "Start-GameplayTest" {
         ($global:bfbc2LauncherTest.LaunchArguments -contains "--no-guest_physical_memory_trace") |
             Should Be $true
         Test-Path -LiteralPath $global:bfbc2LauncherTest.SettingsDirectory | Should Be $false
+    }
+
+    It "uses the fixed R0 measurement profile without changing normal defaults" {
+        & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+            -MeasurementProfile -GpuBackend vulkan
+
+        $route =
+            "ly=32767@8000;@2000;rx=24000@300;@1500;rx=24000@300;@1500;" +
+            "rx=24000@300;@1500;rx=24000@300;@1500;rx=24000@200;@1500;" +
+            "ry=-24000@300;@1500;ry=-24000@300;@1500;ry=-24000@300;@1500;" +
+            "ry=-24000@200;@1500"
+        $arguments = $global:bfbc2LauncherTest.LaunchArguments
+        ($arguments -contains "--campaign_level=SP_02") | Should Be $true
+        ($arguments -contains "--gpu_backend=vulkan") | Should Be $true
+        ($arguments -contains "--resolution_scale=1") | Should Be $true
+        ($arguments -contains "--draw_resolution_scale_x=1") | Should Be $true
+        ($arguments -contains "--draw_resolution_scale_y=1") | Should Be $true
+        ($arguments -contains "--readback_resolve=fast") | Should Be $true
+        ($arguments -contains "--no-vsync") | Should Be $true
+        ($arguments -contains "--no-d3d12_present_frame_limiter") | Should Be $true
+        ($arguments -contains "--no-vblank_no_vsync_use_present_limiter") | Should Be $true
+        ($arguments -contains "--vblank_host_clock_pacing=true") | Should Be $true
+        ($arguments -contains "--bfbc2_measurement_digest=true") | Should Be $true
+        ($arguments -contains `
+            "--bfbc2_measurement_digest_checkpoints=3000,6000,9000") | Should Be $true
+        ($arguments -match '^--bfbc2_measurement_report_path=".+"$').Count |
+            Should Be 1
+        ($arguments -contains "--d3d12_gpu_timestamp_buckets=true") | Should Be $true
+        ($arguments -contains "--vulkan_gpu_timestamp_buckets=true") | Should Be $true
+        ($arguments -contains `
+            "--native_render_force_resolve_readback_max_length=0") | Should Be $true
+        ($arguments -contains "--no-texture_overrides") | Should Be $true
+        ($arguments -contains "--no-mnk_mode") | Should Be $true
+        ($arguments -contains "--no-mnk_capture_mouse") | Should Be $true
+        ($arguments -contains "--bfbc2_native_render_mode=off") | Should Be $true
+        ($arguments -contains "--gameplay_stick_script=$route") | Should Be $true
+        ($arguments -contains "--gameplay_stick_script_after_intro_ms=3000") | Should Be $true
+        ($arguments -contains "--d3d12_present_frame_limiter=true") | Should Be $false
+        ($arguments -contains "--vblank_no_vsync_use_present_limiter=true") | Should Be $false
+    }
+
+    It "stops successfully when the final measurement report is complete" {
+        $global:bfbc2LauncherTest.Timeout = $true
+
+        & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+            -MeasurementProfile -GpuBackend d3d12 -TimeoutSeconds 10
+
+        $global:bfbc2LauncherTest.Process.HasExited | Should Be $true
+        Assert-MockCalled Stop-Process -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Id -eq $global:bfbc2LauncherTest.Process.Id
+        }
+    }
+
+    It "rejects attempts to vary measurement-profile invariants" {
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -MeasurementProfile } |
+            Should Throw "requires -GpuBackend d3d12 or vulkan"
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -MeasurementProfile -GpuBackend d3d12 -Level SP_04 } |
+            Should Throw "uses the fixed SP_02 route"
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -MeasurementProfile -GpuBackend d3d12 -ReadbackResolve full } |
+            Should Throw "fixes -ReadbackResolve fast"
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -MeasurementProfile -GpuBackend d3d12 -StickScript "ly=32767@1000" } |
+            Should Throw "owns the fixed stick route"
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -MeasurementProfile -GpuBackend d3d12 `
+              -ExtraArguments "--d3d12_present_frame_limiter=true" } |
+            Should Throw "owns --d3d12_present_frame_limiter"
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -MeasurementProfile -GpuBackend d3d12 `
+              -ExtraArguments "--bfbc2_measurement_digest_checkpoints=600" } |
+            Should Throw "owns --bfbc2_measurement_digest_checkpoints"
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -MeasurementProfile -GpuBackend d3d12 `
+              -ExtraArguments "--bfbc2_measurement_report_path=custom.json" } |
+            Should Throw "owns --bfbc2_measurement_report_path"
+        [Environment]::SetEnvironmentVariable("REX_VSYNC", "true", "Process")
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -MeasurementProfile -GpuBackend d3d12 } |
+            Should Throw "Unset: REX_VSYNC"
+        $global:bfbc2LauncherTest.LaunchArguments.Count | Should Be 0
     }
 
     It "copies an alternate settings file without changing either source" {
@@ -644,7 +792,7 @@ Describe "Start-GameplayTest" {
         $global:bfbc2LauncherTest.Timeout = $true
         { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
               -TimeoutSeconds 1 } | Should Throw "timed out"
-        Assert-MockCalled Stop-Process -Times 1 -Exactly
+        Assert-MockCalled Stop-Process -Times 1 -Exactly -Scope It
         Test-Path -LiteralPath $global:bfbc2LauncherTest.SettingsDirectory | Should Be $false
     }
 
