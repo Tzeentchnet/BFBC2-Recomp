@@ -11,6 +11,7 @@ Related documents:
 - [Architecture](./Architecture.md)
 - [File formats](./FileFormats.md)
 - [Native rendering vertical-slice plan](./Implementation/NativeRenderingPlan.md)
+- [ReGPU feasibility and integration plan](./Implementation/ReGPUPlan.md)
 - [Known issues and investigations](./Implementation/KnownIssues.md)
 - [Graphics settings and resolution scaling](./Implementation/GraphicsSettings.md)
 - [Local PC texture overrides](./Implementation/TextureOverrides.md)

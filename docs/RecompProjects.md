@@ -1,6 +1,6 @@
 # Xbox 360 Recompilation Project Survey
 
-Last verified: 2026-11-02
+Last verified: 2026-11-03
 
 This document records implementation patterns from other Xbox 360 native
 recompilation projects that are applicable to Battlefield: Bad Company 2.
@@ -282,72 +282,198 @@ Do not transfer directly:
 
 ## ReGPU and GPU performance survey
 
-Assessed: 2026-11-02. Question: is ReGPU a viable or easier way to get better
-performance than ReXGlue's emulated Xenos path?
+Reassessed: 2026-11-03. Question: is ReGPU a viable or easier way to get
+better performance and modern upscaling than ReXGlue's emulated Xenos path?
 
-**Decision: continue with the
-[native rendering plan](./Implementation/NativeRenderingPlan.md) on ReXGlue.**
-ReGPU stays a reference for MIT-licensed ideas. It is not an integration
-target.
+**Decision: keep ReXGlue D3D12/Vulkan and the
+[native rendering plan](./Implementation/NativeRenderingPlan.md) as the
+default path and visual oracle, but treat ReGPU as a credible, optional,
+default-off feasibility target.** A public ReXGlue adapter now exists, so the
+host integration is no longer hypothetical. ReGPU still translates the Xenos
+command stream and emulates Xenos-visible behavior; it may be a faster route
+to a complete experimental frame and temporal upscaling, but it does not meet
+the stricter goal of eliminating GPU emulation. Migrating BFBC2 from ReXGlue
+to XenonRecomp is not justified. The implementation sequence and acceptance
+gates are defined in the
+[ReGPU feasibility and integration plan](./Implementation/ReGPUPlan.md).
 
 Surveyed revisions:
 
-- [PGR4-ReGPU `dd2f4dd1`](https://github.com/zer0ducksgiven/PGR4-ReGPU/tree/dd2f4dd19fdbb128020cdc96cce231c49c7a9bf2),
+- [ReGPU `57143cb7`](https://github.com/zer0ducksgiven/ReGPU/tree/57143cb79e8dd4de7b776c70867313cd0b1862f2).
+- [PGR4-ReGPU `f9ee9401`](https://github.com/zer0ducksgiven/PGR4-ReGPU/tree/f9ee9401f738e9f30d6e16e97c6b43a19356454c),
   which vendors ReGPU under `thirdparty/ReGPU`.
-- [ReGPU `5924641b`](https://github.com/zer0ducksgiven/ReGPU/tree/5924641be58ed9ad7baefc54d44f40e61c9323cc).
-- [ForzaHorizon1-ReImagined `a27387e4`](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/tree/a27387e45a5187089a748f12c98af72045408bf9)
-  (ReXGlue).
+- [ForzaHorizon1-ReImagined `2cb90efc`](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/tree/2cb90efca311f539eda2f76b56d4e4b4ea6091e0),
+  including its merged, off-by-default
+  [ReGPU plugin](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/pull/622)
+  and [ReGPU fork `f4a685bf`](https://github.com/FH1-ReImagined/ReGPU/tree/f4a685bf2dc45fbbb22f5eaebdb37963781627bc).
 - [RecompiledHaloReach `329148bb`](https://github.com/Dyotson/RecompiledHaloReach/tree/329148bb156e0710bcf7f89ced1044461ea7f18f)
   (ReXGlue).
 - [pgr4-native `89705a9b`](https://github.com/safzanpirani/pgr4-native/tree/89705a9bef1a6e23ffcbde1a5d064c5eb4254dec)
   (ReXGlue).
 
-### What ReGPU is
+### What ReGPU is and is not
 
-ReGPU replaces the Xenos GPU emulator; it is not a scene renderer. Like
-ReXGlue's emulated path, it executes the guest PM4 command stream. It
-translates Xenos microcode to HLSL compiled with fxc and maps EDRAM surfaces
-onto D3D12 render targets. It therefore competes with ReXGlue's emulated
-backend, not with the BFBC2 native renderer.
+ReGPU replaces ReXGlue's implementation of the Xbox 360 GPU; it does not
+remove the emulated GPU abstraction. It consumes the guest PM4 ring, translates
+Xenos microcode to HLSL compiled with `fxc`, models EDRAM surfaces, resolves,
+MSAA and texture formats, and presents through D3D12. It is a command-stream
+renderer, not a Frostbite scene renderer. It therefore competes with
+ReXGlue's D3D12/Vulkan Xenos backends, not with BFBC2's scene-reconstruction
+renderer.
+
+That distinction creates a useful trade-off:
+
+- If BFBC2's command stream is compatible, ReGPU can attempt the whole frame
+  without first reconstructing terrain, characters, vehicles, destruction,
+  particles, lighting, and UI as native scene data.
+- It remains dependent on Xenos shader translation, EDRAM emulation, guest
+  synchronization, resolve semantics, and title-specific compatibility work.
+- It is Windows and D3D12 feature-level 12_0 only. It does not advance the
+  Vulkan-parity milestone or the strict no-Xenos-emulation goal.
+- It assumes a 1280x720 guest render base, which matches current BFBC2
+  captures, but can draw and present at other host output resolutions.
 
 Design points relevant to performance:
 
-- Draw recording on worker threads, with early fences.
-- A command-stream lookahead that predicts upcoming shaders and pipelines.
-- Resolves that stay on the GPU.
-- Disk-cached shaders and pipelines, plus optional ahead-of-time compilation
-  of every shader found in the game files.
+- Draw recording and translation workers, early or truthful fence modes, and
+  asynchronous command-list splits.
+- Command-stream lookahead, static shader scanning, disk caches, runtime
+  vertex-shader variants, and a title-supplied pipeline seed.
+- GPU-resident resolves with immediate or deferred guest-memory writeback only
+  when the title requires it.
+- Sampled change detection and optional direct reads from mapped physical
+  memory to reduce upload work.
+- Title-specific shader rewriting, per-draw constants, resolve policy, and
+  live compatibility switches without putting title rules in the generic
+  translator.
 
-The project logs report PGR4 gains on a Ryzen 5800X, for example 116 to about
-155 fps on one starting grid. These are single-title measurements without a
-ReXGlue comparison on the same scene.
+Recent project-reported measurements include:
+
+- PGR4's worker and early-fence changes: about 116 to 155-158 fps on one
+  Ryzen 5800X starting grid. Asynchronous list splits report about another
+  10%, with p99 frame time from 12.6 to 9.2 ms.
+- FH1's ReGPU adapter reports 98-100 to 106-108 fps from its draw thread on
+  one replayed 5800X/RTX 4070 drive, and 99.3 to 105.5 fps from a
+  profile-guided plugin build.
+- A later FH1 comparison described ReGPU as smoother in the first part of a
+  drive but about 93 fps versus about 108 fps for its Vulkan path. FH1 is
+  consequently investigating pipeline seeding in ReXGlue rather than treating
+  ReGPU as an automatic average-frame-rate win.
+
+These are title- and machine-specific reports, not BFBC2 expectations. PGR4's
+latest vendored tree also differs from standalone ReGPU: it adds a 1 GiB
+texture-cache budget, texture-pool fixes, overwrite diagnostics, and a
+title-coupled truthful-fence strategy. Standalone ReGPU has changes not yet in
+that vendored copy. Results from one tree must not be attributed to the other.
+
+### ReXGlue hosting is now proven
+
+Current ReGPU has an explicit `REGPU_GUEST_ABI=rexglue` build. In that mode
+ReXGlue retains the `Vd*` exports and ReGPU exposes `regpu::driver` entry
+points for:
+
+- interrupt callback and ring-buffer setup;
+- read-pointer writeback and ring replacement;
+- register MMIO;
+- refresh-rate pacing; and
+- live renderer switches.
+
+The public ReGPU README still describes XenonRecomp ports as the supported
+target, but the ReXGlue path is exercised by FH1-ReImagined's optional
+`rexgpu-regpu.dll`. Its adapter provides concrete prior art for:
+
+- a ReXGlue `IGraphicsSystem` GPU plugin and D3D12-only selection;
+- guest virtual and physical allocation;
+- ReXGlue `XHostThread` creation with a `PPCContext`;
+- guest interrupt dispatch through `FunctionDispatcher::ExecuteInterrupt`;
+- GPU-register MMIO forwarding;
+- presentation into ReXGlue's existing host window;
+- cache-root, frame-limit, refresh-rate, and graphics-menu integration;
+- static shader scanning, a boot-time pipeline seed, and title shader hooks;
+  and
+- title-specific resolve writeback.
+
+FH1 keeps the plugin off by default. Its merged smoke report reached the intro
+and held approximately 60 fps, but a cold cache spent about 169 seconds
+without presenting before recovering. The plugin cannot stop ReGPU's worker
+threads cleanly; shutdown only saves caches and relies on process exit. Its
+vkd3d-proton experiment also hung the GPU after a few frames. These are
+acceptable constraints for a Windows-only feasibility spike, not for a
+default production backend.
 
 ### Constraints for BFBC2
 
 - **Backend.** D3D12 only. The native rendering plan requires Vulkan parity.
-- **Accuracy trade-offs.** These conflict with the stale-texture and resolve
-  defects investigated in [Rendering](./Rendering.md#mission-2-rendering-investigation):
-  - Memexport writes are dropped by the shader translator.
-  - Large textures are change-checked with a sampled hash: every 64th dword
-    plus the ends.
-  - Resolves are written back to guest memory only when the host requests
-    it.
-- **Resolution.** The internal render size is fixed at 1280x720 (`kWidth` and
-  `kHeight` in `renderer.cpp`). This matches the guest output observed in
-  BFBC2 smoke runs.
+- **Memory exports.** Vertex-shader `eA`/`eM` exports are detected but their
+  memory writes are dropped. BFBC2's stream includes memory exports, so a
+  bounded dependency trace is an early go/no-go gate. A required CPU or GPU
+  consumer cannot be repaired with a presentation-only workaround.
+- **Texture changes.** Large sources are hashed every 64th dword plus the
+  ends unless full hashing is forced. Current ReGPU rechecks active textures
+  every frame by default, but a sampled hash can still miss a change. This
+  intersects the stale-texture defects investigated in
+  [Rendering](./Rendering.md#mission-2-rendering-investigation).
+- **Resolve writeback.** Resolves remain on the host GPU unless the host asks
+  for immediate or deferred guest-memory writeback. FH1 needed its own policy;
+  BFBC2 needs a traced policy rather than copying another title's rules.
+- **Fences, queries, and lifetime.** PGR4's recent exploded-geometry fix moved
+  fences back behind real host GPU completion and changed the title's wait
+  behavior separately. BFBC2 must validate ownership and overwrite timing,
+  occlusion queries, read pointers, and Splash-to-Game ring replacement.
 - **Coverage.** Proven on Forza Motorsport 2, Forza Motorsport 4, and PGR4.
-  New titles are brought up through per-title shader rewrites and resolve
-  write-back rules. No Frostbite title has been tested.
-- **Integration.** A `REGPU_GUEST_ABI=rexglue` build exists: the ReXGlue kernel
-  keeps the `Vd*` exports and forwards them to `regpu::driver`, and ReGPU
-  handles ReXGlue's `XE_SWAP` packet. No public ReXGlue project using this
-  mode was found. BFBC2 would need its own `IGraphicsSystem` adapter for
-  register MMIO and the `Vd*` calls. It would also need host callbacks for
-  physical allocation, guest-callable threads, interrupt dispatch, and the
-  interrupt lock, plus window handoff.
-- **What would be lost.** The SDK graphics memory and readback fixes, texture
-  overrides, the native-output callback and `nrhi` used by the BFBC2 native
-  renderer, the native-render observers, resolution scaling, and Vulkan.
+  FH1 now proves ReXGlue hosting, but no Frostbite title has been tested.
+- **Pinned SDK gap.** BFBC2's `IGraphicsSystem` exposes only lifecycle methods.
+  Its video exports and `ReXApp` cast injected systems to the concrete
+  ReXGlue `GraphicsSystem`. FH1 uses a newer GPU-plugin ABI whose interface
+  includes ring, interrupt, and shader-storage operations. BFBC2 must port the
+  minimum abstraction changes or build an equivalent in-tree adapter; the
+  current object cannot safely be swapped.
+- **Physical-memory path.** FH1 could not provide ReGPU a file-mapping handle,
+  so it used the existing mapped address when possible and otherwise copied.
+  BFBC2 should begin with the safe copy path and measure before attempting
+  zero-copy integration.
+- **What would be unavailable.** ReGPU does not provide ReXGlue's graphics
+  provider, native RHI, guest-output callback, draw observers, texture
+  overrides, Vulkan backend, or ImGui presentation path. The current native
+  renderer cannot simply run on top of it. ReGPU must be a mutually exclusive
+  startup backend, while the existing paths remain intact.
+
+### Temporal upscaling status
+
+Standalone ReGPU now contains spatial FSR 1 and optional FSR 3 and DLSS
+builds. The temporal implementation has real inputs rather than the synthetic
+inputs in ReXGlue's experimental temporal presenter:
+
+- A Halton sequence jitters the main-view vertex positions.
+- Each main-view draw can use generated shader variants. The vertex shader is
+  run again with the prior frame's vertex constants, and the pixel shader
+  writes previous-minus-current clip motion to an `RG16F` target.
+- Draw history is matched heuristically by the shader pair, indexed-draw
+  address/state, first vertex fetch, and occurrence. A changed order, a
+  missing prior draw, a shader variant that is not ready, or a generated HLSL
+  shape ReGPU cannot patch produces missing or reset motion.
+- Depth is copied from the EDRAM depth target as scene tiles resolve.
+- The scene color is upscaled before later post-processing and HUD draws.
+  FSR 3 and DLSS receive color, depth, motion, jitter, frame time, and reset.
+
+The implementation is promising, not BFBC2-ready:
+
+- ReGPU ends the scene at the first full-width, full-height 1280x720 color
+  resolve. Frostbite's deferred frame may have multiple full-resolution
+  intermediate resolves, so BFBC2 needs a resolve census and likely an
+  explicit title hook for the correct scene/HUD boundary.
+- Point and rectangle draws do not get reconstructed previous positions, and
+  transparent, disocclusion, reactive-mask, exposure, and particle quality
+  have not been established for BFBC2.
+- FSR 3 uses generic camera near/far/FOV guesses. The inspected path is super
+  resolution only, not FSR frame generation.
+- DLSS uses auto exposure, low-resolution motion vectors, and a custom project
+  identifier. NVIDIA SDK access, runtime redistribution, and shipping
+  requirements remain separate work.
+- Current PGR4 builds disable their advertised FSR 1 path because menus were
+  drawn at two scales; their launcher does not include FSR 3 or DLSS. FH1's
+  optional ReGPU plugin exposes FSR 1 only. Standalone source capability is
+  therefore not evidence of shipping temporal quality.
 
 ### ReXGlue performance evidence
 
@@ -389,7 +515,12 @@ None of these measurements are from BFBC2.
   requests shared-memory ranges under the global lock on every draw. Reach
   0031 targets the same cost for pages that are already valid.
 
-Follow-ups that do not change the native rendering plan, in order:
+### Recommended bounded spike
+
+The lowest-risk strategy is to improve ReXGlue where measurements justify it,
+continue the native scene renderer for the long-term no-emulation goal, and
+test ReGPU as a third, isolated startup backend. Do not replace the SDK fork
+or stop the current native work based on source inspection alone.
 
 1. Measure the deterministic SP_02 route on a Release or RelWithDebInfo
    build. Record per-thread CPU for the command processor, game main thread,
@@ -397,20 +528,162 @@ Follow-ups that do not change the native rendering plan, in order:
 2. A/B the register-as-local code-generation options.
 3. Port the applicable Reach patches one at a time with A/B runs, pairing
    0031 with the BFBC2 residency fix.
-4. Consider ReGPU's lookahead (MIT) if pipeline-creation hitches appear.
-5. Run a time-boxed ReGPU spike only if the command processor remains the
-   limit after steps 1-3, and only as an isolated experiment.
+4. In parallel, time-box a ReGPU host spike to ten working days:
+   - add a default-off build option and startup selection;
+   - port only the minimum newer ReXGlue GPU-plugin interface needed to remove
+     the concrete casts;
+   - wire memory, guest threads, interrupts, MMIO, refresh rate, cache root,
+     and the existing host window using the FH1 adapter as behavioral
+     reference, not copied GPL source;
+   - prove Splash, title, loading, Game.xex ring replacement, one rendered
+     gameplay frame, resize, and process shutdown; and
+   - record every failed shader, dropped memexport, forced writeback, skipped
+     draw, device error, and title-specific switch.
+5. Continue only if that spike reaches the deterministic SP_02 route with
+   stable frame digests, no required memory export missing, bounded title
+   fixes, and no guest-state regression. Then spend a separate two-to-six
+   weeks on visual parity, resolve/readback rules, cache warm-up, and paired
+   ReXGlue performance captures.
+6. Attempt temporal FSR or DLSS only after the correct scene resolve, depth,
+   motion coverage, jitter, resets, exposure, and HUD boundary are proven.
+   Add an explicit scene-boundary hook rather than accepting the first
+   full-screen resolve by assumption.
+
+Park the experiment if it cannot survive the Splash-to-Game transition or
+produce a stable gameplay frame within the time box, if gameplay depends on
+the dropped memory exports, or if its measured frame time does not improve on
+ReXGlue enough to justify a second compatibility stack. A successful first
+frame would reduce uncertainty, not establish campaign-wide readiness; a
+shippable optional backend could still require months of title-specific
+correctness and cache work.
 
 ### Licensing
 
-- ReGPU and PGR4-ReGPU are MIT. PGR4-ReGPU added its root `LICENSE` on
-  2026-11-02 (commit `4166b2d`); earlier revisions had no repository-wide
-  grant. Copied code must retain the notice, as the
+- ReGPU, the FH1 ReGPU fork, and current PGR4-ReGPU are MIT. Copied code must
+  retain the notice, as the
   [native rendering plan](./Implementation/NativeRenderingPlan.md#reference-and-licensing-boundary)
   requires.
 - RecompiledHaloReach and pgr4-native are MIT.
-- ForzaHorizon1-ReImagined is GPL-3.0. Treat its source and patches as
-  reference only; port equivalent changes from the MIT Reach originals.
+- ForzaHorizon1-ReImagined is GPL-3.0. Treat its adapter as behavioral
+  reference unless this project's licensing deliberately accepts that
+  obligation; implement the host bridge against ReGPU's MIT API and ReXGlue's
+  own interfaces.
+- FidelityFX and NVIDIA NGX have their own SDK, binary, notice, and
+  redistribution requirements. Review the exact versions before enabling or
+  shipping FSR 3 or DLSS.
+
+## Vulkan and native GPU survey
+
+Surveyed 2026-11-03:
+
+- [IzunaRecomp `0bc9638c`](https://github.com/YaibaKamikaze/IzunaRecomp/tree/0bc9638cb4d2956b69b7b4801a02315c335d27be),
+  including its [native graphics system](https://github.com/YaibaKamikaze/IzunaRecomp/blob/0bc9638cb4d2956b69b7b4801a02315c335d27be/src/native/izuna_gpu.h),
+  [Direct3D hooks](https://github.com/YaibaKamikaze/IzunaRecomp/blob/0bc9638cb4d2956b69b7b4801a02315c335d27be/src/native/d3d_trace.cpp),
+  and [shader cache](https://github.com/YaibaKamikaze/IzunaRecomp/blob/0bc9638cb4d2956b69b7b4801a02315c335d27be/src/native/shader_cache.h).
+- [Pinyon Shift `9494adad`](https://github.com/arcanite24/pinyon-shift/tree/9494adadef6a73b340d204f29cfa75d711b78c6a),
+  including its [renderer description](https://github.com/arcanite24/pinyon-shift/blob/9494adadef6a73b340d204f29cfa75d711b78c6a/site/pages/renderer.md)
+  and [upscaling backlog](https://github.com/arcanite24/pinyon-shift/blob/9494adadef6a73b340d204f29cfa75d711b78c6a/docs/UPSCALING_BACKLOG.md).
+  Its pinned renderer dependency is
+  [ShiftGlue `8e32080b`](https://github.com/arcanite24/shiftglue-sdk/tree/8e32080bfa4383b0bb7402a0f5289e4308de4383).
+
+This is research, not a change to the approved
+[native-rendering plan](./Implementation/NativeRenderingPlan.md).
+In particular, that plan currently excludes general Xenos shader translation;
+choosing a different architecture needs an explicit decision.
+
+### Three different meanings of native Vulkan
+
+| Path | GPU-facing work | Relevance to BFBC2 |
+| --- | --- | --- |
+| Current BFBC2 Vulkan | ReXGlue interprets the guest Xenos command stream and submits the translated work to the host GPU through Vulkan. | This already uses the physical GPU. Switching backends alone does not remove Xenos emulation. |
+| IzunaRecomp | Hooks title-specific Xbox Direct3D calls, translates the game's shaders, and implements guest-visible GPU synchronization in a custom graphics system. Its current system does not consume the GPU command stream. | Closest to the goal of moving away from the emulated GPU, but its addresses, device layouts, and resource behavior are specific to Ninja Gaiden II. |
+| Pinyon Shift | A title-specific Vulkan executor still decodes PM4 packets and retains Xenia-derived state, texture, and shader translation. It replaces other parts of the general emulated render path. | Useful for a bounded command census and upscaler integration, but it is not the same architecture as eliminating the command processor. |
+
+Izuna's transition was incremental: its
+[renderer history](https://github.com/YaibaKamikaze/IzunaRecomp/blob/0bc9638cb4d2956b69b7b4801a02315c335d27be/docs/NATIVE_RENDERER.md)
+describes an earlier hybrid phase that kept the emulator for synchronization;
+the current graphics-system header describes the later no-command-stream
+implementation. Neither state should be inferred from the other.
+
+Pinyon Shift reports FSR 2, FSR 3, and Windows DLSS support in its
+[0.6.1 release notes](https://github.com/arcanite24/pinyon-shift/blob/9494adadef6a73b340d204f29cfa75d711b78c6a/docs/releases/0.6.1.md).
+Its [Vulkan DLSS provider](https://github.com/arcanite24/shiftglue-sdk/blob/8e32080bfa4383b0bb7402a0f5289e4308de4383/src/ui/vulkan/vulkan_dlss_upscaler.cpp)
+uses NVIDIA NGX and requests the necessary Vulkan extensions before device
+creation. Its [camera code](https://github.com/arcanite24/shiftglue-sdk/blob/8e32080bfa4383b0bb7402a0f5289e4308de4383/src/graphics/vulkan/fh1_camera.cpp)
+reconstructs depth and camera and object motion for that game. The
+upscaling backlog also describes jitter and a HUD-less input; exposure and
+other quality work remain open. These are useful patterns, not BFBC2-ready
+camera, HUD, or motion-vector implementations. Super resolution and frame
+generation are separate features.
+
+### BFBC2 integration constraints
+
+- The existing [native renderer](../src/bfbc2_native_renderer.cpp) rejects
+  Vulkan, supplies inline HLSL, and deliberately leaves emulated draws enabled.
+  The Vulkan native RHI requires SPIR-V. Its static-scene reconstruction is
+  still incomplete and does not draw terrain, characters, or dynamic objects;
+  see the [current TODO](../TODO_NATIVERENDERING.md).
+- `RuntimeConfig::graphics` and `OnPreSetup` provide an injection point, but
+  the pinned SDK's [video exports](../third_party/rexglue-sdk/src/kernel/xboxkrnl/xboxkrnl_video.cpp)
+  cast the injected object to the concrete emulated `GraphicsSystem` for
+  interrupt and ring-buffer calls. An unrelated `IGraphicsSystem` is therefore
+  not a safe drop-in replacement. The abstraction or those call paths must be
+  adapted, and guest-visible fences, callbacks, vblank, resolves, readbacks,
+  memory exports, and Splash-to-Game ring-buffer handoff must be preserved.
+  Izuna also patches its SDK; replacing BFBC2's fork wholesale would lose or
+  conflict with project-specific fixes.
+- BFBC2 already parses a locally extracted SP_02 shader database containing
+  2,767 shader containers; see [shader database testing](./Implementation/Testing.md).
+  This is a useful corpus for a translator spike, not evidence that all
+  observed game shaders translate or render correctly. The existing
+  [handoff](../handoff.md) records zero-stride vertex-fetch issues in the
+  SDK analyzer. Game-derived shaders and traces must remain local.
+- The configured Windows Debug build has Vulkan enabled but
+  `REXGLUE_ENABLE_FIDELITYFX=OFF`. The SDK contains spatial FSR presentation
+  code, but this build's `present_effect` exposes only bilinear. When
+  FidelityFX is enabled with both backends on Windows, its `auto` backend
+  selects D3D12; a Vulkan runtime evaluation must select
+  `REXGLUE_FIDELITYFX_BACKEND=vk` and verify the resulting backend.
+- The SDK's experimental temporal FSR dispatch currently binds the same
+  color image as depth and motion, supplies zero jitter, and resets history
+  every frame. It warns about synthetic inputs. Enabling that path is not a
+  valid FSR 2/3 integration or a shortcut to DLSS.
+- The local hardware probe enumerated an RTX 5070 and an integrated AMD GPU,
+  not the requested RTX 4070. The Vulkan provider scores features and device
+  type during automatic selection, so record the actual selected adapter.
+  No BFBC2 Vulkan gameplay or RTX 4070 performance test was run for this
+  survey.
+
+### Proposed next steps
+
+1. Establish a Release or RelWithDebInfo baseline for the same deterministic
+   SP_02 route on both existing backends. Record the adapter and driver,
+   resolution, pacing, game and command-processor CPU time, GPU time,
+   frametime distribution, and visual defects. Use the existing
+   [performance gates](./Implementation/NativeRenderingPlan.md#follow-up-performance-gates)
+   where applicable; Debug timings are not a performance baseline.
+2. Inventory BFBC2's Direct3D entry points and inlined state writes, plus
+   observed shader, draw, resolve, resource, synchronization, and readback
+   behavior across Splash, menus, loading, and gameplay. Keep the existing
+   emulated path as the oracle. Measure shader translation and SPIR-V
+   compilation coverage on the locally extracted corpus, including the
+   vertex-fetch cases, and report every unsupported case.
+3. If the inventory supports an Izuna-style route, prototype a separate,
+   startup-selected and default-off graphics system. First prove a title
+   screen with correct resource lifetimes, fences, interrupts, and swap;
+   preserve the existing renderer as a startup fallback. Do not suppress
+   emulated work until the replacement preserves guest-visible state and
+   renders the complete scoped frame without unreported omissions.
+4. Spatial FSR can be evaluated independently on the existing Vulkan output,
+   with its effect on the already-composited HUD documented. For temporal FSR
+   or DLSS, first supply correctly synchronized scene color, depth, camera and
+   moving-object motion, jitter, exposure handling, reset events, and a
+   suitable HUD composition boundary. Validate provider availability,
+   licensing, resize and shutdown behavior, and fallback explicitly.
+
+Izuna's project code and its XenosRecomp fork are MIT-licensed; ShiftGlue's
+root licence is BSD-3-Clause. Check the relevant file provenance and
+third-party notices before copying code or distributing vendor runtimes.
 
 ## Save and storage-device survey
 
@@ -439,6 +712,6 @@ operation, so preselecting one does not by itself make a save start; see the
 ## Next survey
 
 The next project survey should test these conclusions against another Xbox 360
-recompilation with multiple dynamic XEX modules. The native rendering and GPU
-performance survey above covers racing titles only; patterns should not be
-generalized from them or from Skate alone.
+recompilation with multiple dynamic XEX modules. The graphics surveys above
+include racing titles, Skate, and Izuna, but their title-specific behavior
+must not be assumed to apply to Frostbite.

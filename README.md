@@ -138,6 +138,7 @@ This mode is for renderer bring-up, not normal play or performance claims.
 - [Graphics settings and resolution scaling](docs/Implementation/GraphicsSettings.md)
 - [Launcher and in-game settings](docs/Implementation/LauncherAndRuntimeSettings.md)
 - [Local PC texture overrides](docs/Implementation/TextureOverrides.md)
+- [ReGPU feasibility and integration plan](docs/Implementation/ReGPUPlan.md)
 - [Known issues](docs/Implementation/KnownIssues.md)
 - [Architecture](docs/Architecture.md) | [Rendering](docs/Rendering.md) |
   [File formats](docs/FileFormats.md) | [Networking](docs/Networking.md)
