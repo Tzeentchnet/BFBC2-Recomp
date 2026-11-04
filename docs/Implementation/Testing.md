@@ -282,9 +282,16 @@ the fixed route's final checkpoint is well after query warm-up.
 Do not provide manual or connected-controller input during a run. The backend,
 adapter, driver, profile, route, and effective ReGPU cadence are written to the
 launcher/runtime logs. Run each ReXGlue backend at least five times with the
-same executable, output setup, and warm-cache state; the aggregation and digest
-baseline collection is still tracked under R0 in
+same executable, output setup, and warm-cache state. Report the mean, min-max,
+sample standard deviation, and coefficient of variation for every timing
+field. The 2026-11-04 reference set and its executable hash are recorded under
+R0 in
 [the ReGPU plan](./ReGPUPlan.md#r0-establish-the-oracle-and-measurement-baseline).
+Its raw guest-state and presented-frame hashes are not repeatable: use them as
+diagnostic fingerprints, not as a tolerant similarity metric. Stable
+campaign/output metadata remains exact, and R5 stays blocked until normalized
+state components and a measured visual tolerance replace monolithic SHA
+equality.
 
 ## Native static-renderer smoke test
 

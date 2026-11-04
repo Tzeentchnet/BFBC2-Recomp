@@ -460,9 +460,10 @@ Gate:
 - Captures contain enough information to define the first ReGPU writeback and
   scene-boundary hypotheses.
 
-R0 progress (2026-11-03). The measurement profile, fixed route, digest and
-measurement-report tooling, and memory-export census are done. Repeat runs,
-resolve/CPU-read captures, and the baseline defect list remain open.
+R0 progress (2026-11-04). The measurement profile, fixed route, digest and
+measurement-report tooling, five-run timing baselines, and memory-export
+census are done. The raw digests were not repeatable, so their normalized R5
+gate, resolve/CPU-read captures, and the baseline defect list remain open.
 
 - Measurement profile and route. `Start-GameplayTest.ps1
   -MeasurementProfile -GpuBackend d3d12|vulkan` is the ReXGlue entry point;
@@ -487,7 +488,7 @@ resolve/CPU-read captures, and the baseline defect list remain open.
   right-yaw and downward-pitch pulses from the native-rendering survey:
   `ly=32767@8000;@2000;rx=24000@300;@1500;rx=24000@300;@1500;rx=24000@300;@1500;rx=24000@300;@1500;rx=24000@200;@1500;ry=-24000@300;@1500;ry=-24000@300;@1500;ry=-24000@300;@1500;ry=-24000@200;@1500`.
   No manual input or connected controller input belongs in a measurement run.
-  The required five-run ReXGlue baselines have not been collected yet.
+  The required five-run ReXGlue baselines are recorded below.
 
 - Measurement reporting. Every profile run owns a unique
   `out/runs/measurement-<run-id>.json` report with schema
@@ -534,8 +535,89 @@ resolve/CPU-read captures, and the baseline defect list remain open.
   (`run-20261103-222623-b9ac00e9`). Vulkan's startup query results had not
   drained by swap 120, but a swap-600 run produced 74 GPU timestamp samples
   and exercised every ReXGlue report field with its intended status
-  (`run-20261103-223038-4ee4c475`). These are plumbing checks, not the
-  required RelWithDebInfo five-run baselines.
+  (`run-20261103-223038-4ee4c475`).
+
+  The first full Vulkan baseline exposed two false zeroes: the generic
+  resolve-call and deferred-buffer-copy-byte counters were written only by
+  D3D12. [rexglue-vulkan-measurement-counters.patch](../../patches/rexglue-vulkan-measurement-counters.patch)
+  now increments them at the equivalent Vulkan operations. A swap-600 smoke
+  run reported 600 resolves and 2,351,624,174 deferred-copy bytes
+  (`run-20261103-234200-14b3aefa`). The patch applies after the complete
+  preceding SDK patch sequence in a clean `7eb0faf` worktree, and the
+  RelWithDebInfo application rebuild passed.
+
+- Five-run ReXGlue baseline (2026-11-03 through 2026-11-04). All ten accepted
+  runs used the same `win-amd64-relwithdebinfo` executable, SHA-256
+  `7319F066B5FA11FF2507929E0BA8FCAA1B4025743E0089A776BE843FCA805087`,
+  1280x720 output, warm caches, and the fixed profile above. The DXGI adapter
+  list and drivers were NVIDIA GeForce RTX 5070 `32.0.16.1742`, AMD
+  Radeon(TM) Graphics `32.0.21043.5001`, and Microsoft Basic Render Driver
+  `10.0.26100.9711`; the ReXGlue render backends selected the NVIDIA adapter.
+  Every accepted run completed 9000 swaps and produced 8999 frame-time
+  samples.
+
+  Accepted D3D12 run IDs:
+  `20261103-234336-4de11d19`, `20261103-234856-3ca85a84`,
+  `20261103-235956-529e40b5`, `20261104-000515-6b31e259`, and
+  `20261104-001029-a18fc6cc`.
+
+  Accepted Vulkan run IDs:
+  `20261104-001549-92c88f4c`, `20261104-002108-46917925`,
+  `20261104-002629-810f7a59`, `20261104-003149-5673b398`, and
+  `20261104-003711-d65e8b71`.
+
+  Noise below is the sample standard deviation and coefficient of variation
+  (CV) across the five complete runs. Min-max is also retained so tail
+  excursions are not hidden by the mean.
+
+  | Backend | Timing field | Mean | Min-max | Sample SD | CV |
+  |---|---|---:|---:|---:|---:|
+  | D3D12 | Wall time (s) | 309.004 | 304.692-312.080 | 3.808 | 1.232% |
+  | D3D12 | Frame median (ms) | 33.423 | 33.288-33.532 | 0.121 | 0.363% |
+  | D3D12 | Frame p95 (ms) | 37.905 | 36.206-39.209 | 1.551 | 4.092% |
+  | D3D12 | Frame p99 (ms) | 53.172 | 47.221-58.703 | 4.881 | 9.179% |
+  | D3D12 | GPU mean (ms) | 17.523 | 15.538-19.426 | 1.857 | 10.595% |
+  | D3D12 | Command CPU (s) | 173.850 | 157.906-193.172 | 16.497 | 9.489% |
+  | D3D12 | Command CPU (% wall) | 56.224 | 51.825-61.977 | 4.775 | 8.493% |
+  | D3D12 | Game CPU (s) | 207.884 | 192.531-224.266 | 14.488 | 6.969% |
+  | D3D12 | Game CPU (% wall) | 67.243 | 63.128-71.953 | 3.992 | 5.937% |
+  | Vulkan | Wall time (s) | 309.796 | 305.919-317.637 | 4.727 | 1.526% |
+  | Vulkan | Frame median (ms) | 33.314 | 33.270-33.391 | 0.049 | 0.146% |
+  | Vulkan | Frame p95 (ms) | 38.701 | 36.624-45.091 | 3.611 | 9.331% |
+  | Vulkan | Frame p99 (ms) | 57.808 | 48.737-68.883 | 8.111 | 14.031% |
+  | Vulkan | GPU mean (ms) | 19.230 | 17.832-21.274 | 1.417 | 7.367% |
+  | Vulkan | Command CPU (s) | 194.431 | 179.062-218.844 | 15.670 | 8.060% |
+  | Vulkan | Command CPU (% wall) | 62.749 | 58.474-70.668 | 4.795 | 7.641% |
+  | Vulkan | Game CPU (s) | 210.538 | 197.188-226.281 | 12.515 | 5.944% |
+  | Vulkan | Game CPU (% wall) | 67.941 | 64.393-73.070 | 3.495 | 5.144% |
+
+  Non-timing fields were populated as follows. Byte ranges are raw report
+  values, not estimated allocations.
+
+  | Backend | GPU samples | Draws | Resolves | Texture bytes observed | Deferred-copy bytes observed | Peak dedicated bytes | Peak shared bytes |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | D3D12 | 8,999 | 22,779,198-26,422,614 | 246,766-246,932 | 448,050,981,376-448,466,684,416 | 354,013,050,880-355,044,153,344 | 913,575,936-924,585,984 | 246,792,192-263,569,408 |
+  | Vulkan | 8,460-8,486 | 24,916,671-25,053,826 | 246,183-246,908 | 447,031,511,552-448,294,259,200 | 353,218,228,206-354,751,483,886 | 859,938,816-862,035,968 | 300,408,832-324,526,080 |
+
+  No matching command-processor worker thread was created in any run, so that
+  role is consistently `missing`. Complete upload traffic is also
+  consistently `missing` because shared-memory upload bytes are not counted;
+  the two observed components above remain available. Every other required
+  measurement field is `ok`.
+
+  Digest repeatability failed in a structured way. At swaps 3000, 6000, and
+  9000, both the guest-state and presented-frame hashes were 5/5 unique on
+  each backend. The campaign level, Game UI root (`0xDE193C90`), frontbuffer
+  (`0x1F488000`), dimensions, and format were identical. The serialized
+  simulation-clock root varied across three D3D12 and four Vulkan addresses,
+  and hashes still differed among runs sharing an address, proving both
+  allocation-layout and dynamic simulation/render divergence. Because SHA-256
+  is all-or-nothing, these results do not define a defensible numeric hash
+  tolerance. Exact raw-hash equality is therefore not an R5 acceptance gate.
+  R5 remains blocked until the digest is versioned into normalized component
+  fields (excluding allocation-address identity) and the upcoming captures
+  establish a visual comparison metric and measured tolerance. Stable
+  campaign/output metadata remains exact.
 
 - Digest tooling. The profile enables `bfbc2_measurement_digest`, fixes
   `bfbc2_measurement_digest_checkpoints=3000,6000,9000`, and leaves
@@ -576,7 +658,9 @@ resolve/CPU-read captures, and the baseline defect list remain open.
   (`run-20261103-220402-68a9c41e`). ReGPU populated the guest-state hash and
   explicitly marked the presented hash missing
   (`run-20261103-220500-fda2702f`). These are plumbing checks, not the required
-  five-run determinism baseline at the fixed checkpoints.
+  five-run determinism baseline at the fixed checkpoints. The baseline above
+  shows why the current monolithic hashes are diagnostics rather than an
+  acceptance oracle.
 
 - Census tooling. With `--memexport_census=true`,
   [rexglue-memexport-census.patch](../../patches/rexglue-memexport-census.patch)

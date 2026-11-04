@@ -32,6 +32,7 @@ $SdkVfsStatusCodesPatch = Join-Path $RepoRoot "patches\rexglue-vfs-status-codes.
 $SdkVfsLongestSymbolicLinkPatch = Join-Path $RepoRoot "patches\rexglue-vfs-longest-symbolic-link.patch"
 $SdkVfsFullPathSymbolicLinkPatch = Join-Path $RepoRoot "patches\rexglue-vfs-full-path-symbolic-link.patch"
 $SdkNativeRenderObserversPatch = Join-Path $RepoRoot "patches\rexglue-native-render-observers.patch"
+$SdkVulkanMeasurementCountersPatch = Join-Path $RepoRoot "patches\rexglue-vulkan-measurement-counters.patch"
 $SdkSyntheticStickInputPatch = Join-Path $RepoRoot "patches\rexglue-synthetic-stick-input.patch"
 $SdkImmediateDrawerPatch = Join-Path $RepoRoot "patches\rexglue-immediate-drawer-texture-release.patch"
 $SdkRelativeMousePatch = Join-Path $RepoRoot "patches\rexglue-relative-mouse-input.patch"
@@ -184,6 +185,11 @@ Apply-GitPatch `
     -Repository $SdkPath `
     -PatchPath $SdkNativeRenderObserversPatch `
     -Description "ReXGlue native-render frame and draw observers"
+
+Apply-GitPatch `
+    -Repository $SdkPath `
+    -PatchPath $SdkVulkanMeasurementCountersPatch `
+    -Description "ReXGlue Vulkan measurement counters"
 
 Apply-GitPatch `
     -Repository $SdkPath `

@@ -1,6 +1,6 @@
 # ReGPU TODO
 
-Last updated: 2026-11-03. Branch: `regpu-spike` (not merged to `main`).
+Last updated: 2026-11-04. Branch: `regpu-spike` (not merged to `main`).
 
 This list tracks what to do next on the ReGPU experiment. It is drawn from
 [ReGPUPlan.md](./docs/Implementation/ReGPUPlan.md), which is the reference
@@ -36,7 +36,8 @@ item changes, and delete items here once they are done.
 - The R4 continuation gate passes. ReGPU presents stable SP_02 gameplay,
   replaces Splash's ring with Game's without stale packets, and reports the
   same zero memory-export draws as the R0 census. R5 remains blocked on the
-  unfinished R0 repeat digest baselines, captures, and baseline defect list.
+  unfinished normalized digest/visual tolerance, captures, and baseline
+  defect list.
 - To build with ReGPU, use a separate build directory
   (`-B out/build/regpu-debug -DBFBC2_ENABLE_REGPU=ON`) with LLVM's `bin` and
   the Windows SDK's `fxc` folder on `PATH`.
@@ -66,6 +67,13 @@ item changes, and delete items here once they are done.
   Every unavailable metric has a reason instead of a fabricated zero. ReGPU
   explicitly marks counters that its current adapter API cannot expose as
   missing.
+- The five-run ReXGlue RelWithDebInfo baseline is done on D3D12 and Vulkan
+  with one executable. Timing noise and resource ranges are recorded under R0
+  in the plan. The run exposed and fixed missing Vulkan resolve/deferred-copy
+  counter writes. All raw guest-state and presented-frame hashes were unique;
+  stable campaign/output metadata matched exactly, but allocation and dynamic
+  state did not. R5 remains blocked until normalized state components and a
+  measured visual tolerance replace exact monolithic-hash equality.
 
 ## Rules for every item
 
@@ -157,7 +165,7 @@ Create `patches/rexglue-graphics-system-abstraction.patch`. See the plan's
       CPU (command processor, its workers, game thread), GPU time, draw and
       resolve counts, upload traffic, and peak dedicated/shared memory.
       Missing values are reported as missing, not zero.
-- [ ] Run the route at least five times on ReXGlue D3D12 and five on Vulkan
+- [x] Run the route at least five times on ReXGlue D3D12 and five on Vulkan
       in RelWithDebInfo. Report run-to-run noise for every timing field.
 - [ ] Capture the full-screen resolve sequence, fences, queries, and CPU
       reads of resolved ranges (start from `-TraceGpuFrameAfterIntroSeconds`).
