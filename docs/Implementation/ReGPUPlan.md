@@ -290,9 +290,15 @@ Proposed project-owned files:
 
 Proposed dependency and cache locations:
 
-- `third_party/ReGPU` at the pinned standalone MIT revision.
-- The exact FidelityFX source required by that revision, fetched or pinned
-  reproducibly rather than taken from PGR4.
+- The pinned standalone MIT revision, fetched by
+  [`cmake/bfbc2_regpu.cmake`](../../cmake/bfbc2_regpu.cmake) into
+  `<build>/_deps/regpu-src` only when `BFBC2_ENABLE_REGPU=ON`. A
+  `third_party/ReGPU` submodule was rejected because submodule initialization
+  would download it for normal builds.
+- FidelityFX SDK v2.4.0 (`7539ae8b`), sparse-fetched into
+  `<build>/_deps/fidelityfx-src` with only the FSR 1 shader headers and the
+  license. ReGPU does not name a FidelityFX version; v2.0.0 through v2.4.0 all
+  have the layout it checks, and v2.4.0 was chosen as the newest.
 - `cache/regpu/<ReGPU revision>/<title id>/` for ReGPU-owned shader and
   pipeline caches.
 
@@ -475,6 +481,27 @@ Gate:
   with an explicit message.
 - A clean normal build with ReGPU off has unchanged targets and runtime files.
 - No game-derived shaders, captures, or pipeline data enter source control.
+
+R1 results (2026-11-03, Clang 23.1.3, CMake 4.4.4, Windows SDK 10.0.26100).
+The R1-R4 time-box started with R1 on 2026-11-03 and ends after
+2026-11-16, the tenth working day.
+
+- `regpu_linkcheck` links in `win-amd64-debug` and
+  `win-amd64-relwithdebinfo` build directories with ReGPU on, with no
+  unresolved symbols. The FSR 1 shader header is generated through `py -3`
+  and `fxc`. The full `bfbc2_recomp` build with ReGPU on is deferred to R3,
+  because nothing links ReGPU before the adapter exists.
+- The pinned SDK lacks `rex/ppc/func.h`, which ReGPU includes for
+  `REX_FUNC`. A one-line compatibility header in `cmake/regpu_compat`
+  forwards to `rex/ppc/context.h`, so ReGPU builds without modification.
+- With the option off, reconfiguring `win-amd64-debug` produced the same
+  build-target list as before the change, and nothing ReGPU-related appears
+  under `_deps`.
+- The ARM64 and Linux rejections are implemented but unverified. On this x64
+  host, x64 Clang fails CMake's compiler check for `win-arm64-*` before the
+  project runs, and Linux presets do not configure on Windows.
+- `fxc` must be on `PATH`, because ReGPU's embed script calls it by name. The
+  configure step checks this and names the newest Windows SDK copy it finds.
 
 ### R2. Generalize the ReXGlue graphics-system boundary
 

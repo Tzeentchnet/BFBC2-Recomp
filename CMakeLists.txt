@@ -15,6 +15,11 @@ endif()
 
 include(generated/rexglue.cmake)
 
+option(BFBC2_ENABLE_REGPU "Build the experimental ReGPU graphics system (Windows AMD64, D3D12)" OFF)
+if(BFBC2_ENABLE_REGPU)
+    include(cmake/bfbc2_regpu.cmake)
+endif()
+
 add_library(bfbc2_formats STATIC
     src/bfbc2_dbx.cpp
     src/bfbc2_fbrb.cpp

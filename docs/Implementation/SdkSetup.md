@@ -90,5 +90,39 @@ cmake --build --preset win-amd64-debug
 Generated C++ remains local because it is derived from the user-supplied game
 binary. See the [README](../../README.md#running) for launch instructions.
 
+## Optional ReGPU build
+
+The experimental ReGPU graphics system
+([plan](./ReGPUPlan.md)) is off by default. With `BFBC2_ENABLE_REGPU=OFF`,
+nothing is fetched or built for it. It is supported only with the
+`win-amd64-*` presets; other presets fail at configure time.
+
+Additional prerequisites when it is on:
+
+- The Windows Python launcher, so that `py -3` runs. ReGPU's build embeds its
+  FSR 1 compute shaders with a Python script.
+- `fxc.exe` from the Windows SDK on `PATH` for both configure and build, for
+  example `C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64`. The
+  configure error names the newest one it finds.
+- Network access on the first configure of each build directory. CMake clones
+  ReGPU `57143cb7` and a sparse checkout of the FidelityFX SDK v2.4.0 FSR 1
+  headers (about 1 MB) into `<build>/_deps`. To use an existing FidelityFX
+  tree, set `BFBC2_REGPU_FFX` to its `Kits/FidelityFX` folder.
+- At run time, ReGPU compiles translated shaders through Microsoft's
+  `d3dcompiler_47.dll` and loads it from beside the executable first. The
+  Windows SDK ships a redistributable copy in `Redist\D3D\x64`.
+
+ReGPU links `d3d12`, `dxgi`, `onecore`, `ws2_32`, `winmm`, and
+`synchronization`. Use a separate build directory so the normal tree keeps
+the option off:
+
+```powershell
+cmake --preset win-amd64-debug -B out/build/regpu-debug -DBFBC2_ENABLE_REGPU=ON
+cmake --build out/build/regpu-debug --target regpu_linkcheck
+```
+
+The pinned SDK predates ReXGlue's `rex/ppc/func.h`, so ReGPU builds with a
+one-line compatibility header from `cmake/regpu_compat`.
+
 See [Upstream notes](../UpstreamNotes.md) for the graphics patch's proposed
 submission boundaries and upstream coordination.

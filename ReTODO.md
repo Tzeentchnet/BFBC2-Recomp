@@ -14,7 +14,17 @@ item changes, and delete items here once they are done.
   `57143cb7` (MIT, implementation source), PGR4-ReGPU `f9ee9401` (operational
   reference only), FH1-ReImagined PR 622 (GPL-3.0, behavioral reference only;
   do not copy code).
-- No ReGPU code, CMake option, dependency, SDK patch, or script exists yet.
+- R1 is done except for the ARM64/Linux rejection check (item 1 below).
+  `BFBC2_ENABLE_REGPU` (default off) in
+  [cmake/bfbc2_regpu.cmake](./cmake/bfbc2_regpu.cmake) fetches ReGPU and the
+  FidelityFX FSR 1 headers into `<build>/_deps`. `regpu_linkcheck` links in
+  Debug and RelWithDebInfo. Setup is in
+  [SdkSetup.md](./docs/Implementation/SdkSetup.md#optional-regpu-build).
+  Results are under R1 in the plan.
+- No adapter code, SDK patch, or ReGPU script exists yet.
+- To build with ReGPU, use a separate build directory
+  (`-B out/build/regpu-debug -DBFBC2_ENABLE_REGPU=ON`) with LLVM's `bin` and
+  the Windows SDK's `fxc` folder on `PATH`.
 - Existing pieces that R0 and R5 can reuse instead of rebuilding:
   - stick scripts (`src/bfbc2_stick_script.h`, `Start-GameplayTest.ps1
     -StickScript -StickScriptAfterIntroSeconds`) and the intro skip;
@@ -46,42 +56,24 @@ item changes, and delete items here once they are done.
 
 R1-R4 plus the first stable SP_02 gameplay frame have **ten working days**.
 
-- [ ] Write the R1 start date here and in the plan when R1 begins:
-      `start: ____`, `deadline: ____`.
+Started 2026-11-03 with R1. Deadline: end of 2026-11-16 (tenth working day).
 
 R0 runs in parallel and is outside the time-box, but its memory-export
 census must be finished before the R4 gate is evaluated.
 
 ## Next (in order)
 
-R0, R1, and R2 can proceed in parallel. If one worker does them serially,
-take R1 first (cheapest, answers "does it build"), then R2, with R0 measurement
-runs in the gaps between builds.
+R1 is done apart from item 1. Next, take R2 (the SDK patch, on the critical
+path to R3), and run R0 measurements in the gaps between SDK builds.
 
-### 1. R1: pin dependencies and prove the isolated build
+### 1. R1 leftover: verify the non-AMD64 rejection
 
-- [ ] Add `BFBC2_ENABLE_REGPU` (default `OFF`) to `CMakeLists.txt`. Fail at
-      configure time with an explicit message on any non-Windows-AMD64 or
-      non-Clang preset (`win-arm64-*`, Linux).
-- [ ] Add `third_party/ReGPU` pinned to `57143cb7`. Fetch only when the option
-      is on.
-- [ ] Pin or reproducibly fetch the exact FidelityFX source that revision
-      expects; set `REGPU_FFX` to its `Kits/FidelityFX` folder. Do not take it
-      from PGR4.
-- [ ] Configure ReGPU with `REGPU_GUEST_ABI=rexglue`,
-      `REGPU_REXGLUE_DIR=<pinned SDK>` (must provide
-      `include/rex/ppc/context.h`), `REGPU_FSR3=OFF`, `REGPU_DLSS=OFF`.
-- [ ] Require `py -3` at configure time when the option is on.
-- [ ] Build ReGPU's link-check target.
-- [ ] Add ReGPU and FidelityFX licenses and exact revisions to
-      `THIRD_PARTY_NOTICES.txt`.
-- [ ] Document `py -3`, the FidelityFX headers, `d3dcompiler_47.dll`, and the
-      extra link libraries (`onecore`, `ws2_32`, `winmm`, `synchronization`) in
-      [SdkSetup.md](./docs/Implementation/SdkSetup.md).
-- [ ] **Done when:** `win-amd64-debug` and `win-amd64-relwithdebinfo` build
-      with the option on; ARM64/Linux fail at configure with the message; a
-      clean build with the option off has the same targets and runtime files
-      as `main` (diff the target list and the output directory).
+- [ ] On an ARM64 Windows host, configure a `win-arm64-*` preset with
+      `-DBFBC2_ENABLE_REGPU=ON` and confirm the `BFBC2_ENABLE_REGPU is
+      supported only on Windows AMD64` error. On a Linux host, do the same
+      with a `linux-*` preset. (On an x64 Windows host, the ARM64 preset fails
+      in CMake's compiler check before the project's own check runs.)
+- [ ] **Done when:** both messages are recorded under R1 in the plan.
 
 ### 2. R2: SDK graphics-system abstraction patch
 
@@ -183,6 +175,12 @@ Needs R1 and R2. Follow the plan's "Host adapter contract" table exactly.
       `logThreadStacks`, `currentStack`, `cpuUsage`). Leave
       `resolveWriteback`, `rewriteShader`, `onDraw`, `clearBeforeDraw`,
       `staticShaders`, and `pipelineSeed` unset.
+- [ ] Link `regpu` into `bfbc2_recomp` only when `BFBC2_ENABLE_REGPU` is on,
+      and build the full executable in both `regpu-*` build directories (R1
+      built only `regpu_linkcheck`).
+- [ ] Copy `d3dcompiler_47.dll` (ReGPU's `REGPU_D3DCOMPILER` cache path)
+      beside `bfbc2_recomp.exe` in ReGPU builds only. Packaging is decided in
+      R10.
 - [ ] Log callback and allocation failures with size, alignment, and address
       class. Initialization failure is fatal for the launch; no fallback to
       ReXGlue after guest execution starts.
