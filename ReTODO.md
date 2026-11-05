@@ -76,6 +76,105 @@ item changes, and delete items here once they are done.
   stable campaign/output metadata matched exactly, but allocation and dynamic
   state did not. R5 remains blocked until normalized state components and a
   measured visual tolerance replace exact monolithic-hash equality.
+- The R0 visible-defect inventory is recorded in `KnownIssues.md`. It includes
+  the existing intermittent mission-2 defects and the user-reported ReXGlue
+  Vulkan failures where first-person weapons and rigged or skinned models can
+  be absent. Those Vulkan defects are deferred rather than mixed into the
+  ReGPU CPU pass.
+- `patches/regpu-command-processor-wait.patch` replaces ReGPU's empty-ring
+  `Sleep(0)` polling with a notified atomic wait. Three 60-second 1x runs
+  averaged 12.821 command CPU ms/frame versus 32.723 with
+  `REGPU_NO_CP_WAIT=1`, a 60.8% reduction at the same 30 FPS. The first run
+  had a p99 outlier, so this is accepted exploratory CPU work, not a completed
+  R6 gate. `REGPU_DIRECT_DYNAMIC=1` lowered CPU further but remains off because
+  guest-buffer overwrite and visual correctness are unproven.
+- The missing-but-collidable SP_02 terrain had two independent ReGPU format
+  defects. `patches/regpu-r16-texture.patch` keeps its Xenos `k_16` heightmap
+  as native `R16_UNORM`; `REGPU_NO_R16_TEXTURES=1` restores the missing
+  geometry. The restored surface was then overexposed because standalone
+  Xenos `k_5_6_5` decoded red and blue in BC endpoint order.
+  `patches/regpu-texture-565-channel-order.patch` corrects only that standalone
+  format; `REGPU_565_R_HIGH=1` restores the former byte order for A/B testing.
+  A fresh patch-versioned shader cache and F12 capture now show the SP_02
+  heightfield and snow detail with a dark weapon and correctly exposed HUD.
+  The rollback capture is the exact red/blue inverse at the texture payload.
+  `patches/regpu-texture-weights.patch` also implements the terrain shader's
+  previously missing 1D/2D texture-weight queries, with
+  `REGPU_NO_TEXTURE_WEIGHTS=1` as its rollback. Keep the R5 item open for
+  broader levels, mips, collision, free play, and shutdown; the original SP_02
+  geometry and exposure blockers are cleared, and the CPU optimizations remain
+  cleared as causes.
+- SP_02's blue snow atmosphere was a separate GPU-producer/vertex-consumer
+  resolve defect. ReGPU retained the rotating 256x32 RGBA32F particle-lighting
+  tables as host textures, while the later vertex fetch read their unchanged
+  zero guest ranges. The BFBC2 host now requests immediate writeback only for
+  full, one-sample colour resolves with that exact size and format;
+  `REGPU_NO_GPU_VERTEX_RESOLVE_WRITEBACK=1` restores the zero-table behavior.
+  A forward F12 capture found 6,100 nonzero finite lookup values and moved the
+  final emitter's median blue/red ratio from 5.51 to 2.23 (ReXGlue: about
+  2.0-2.4), but temporal A/B testing then exposed localized snow-cloud
+  flashing several times per second. Disabling writeback stopped the flashing
+  and restored the blue result; forcing copied vertex fetches did not stop it.
+  The table's feedback texture fetch is deliberately linear even though Xenos
+  resolve memory is tiled. ReGPU incorrectly reused the logical host image,
+  while ReXGlue decoded the tiled guest bytes through that linear declaration.
+  `patches/regpu-zzzz-resolve-fetch-layout.patch` now falls back to current
+  written guest memory when those layouts disagree; its focused test, clean
+  patch application, link check, and optimized build pass. The accepted
+  optimized run `run-20261104-214721-b5082ea0` presented 1,717 frames; the
+  user observed neutral snow with no localized flashing. Its F12 capture
+  decoded the scalar feedback across all 256 columns, kept the capture frame
+  at 0 skipped draws, and the final 20-second interval held 30.0 FPS. Keep
+  R5/R6 open for other routes and uncapped CPU/GPU synchronization cost.
+- The accepted snow capture exposed a separate rifle-scope material mismatch.
+  Its opaque scope draw was already about five times brighter than ReXGlue
+  before the glass overlay, so blending and tone mapping were not the cause.
+  ReGPU's translated fetch path supports Xenos per-component gamma conversion,
+  but upstream leaves that metadata disabled by default. An existing
+  `REGPU_TEXTURE_GAMMA=1` F12 capture reduces the scope's post-glass HDR value
+  from approximately `(0.194, 0.136, 0.263)` to
+  `(0.051, 0.022, 0.042)`; ReXGlue produces approximately
+  `(0.045, 0.027, 0.056)`. The BFBC2 adapter now enables that metadata policy
+  by default while preserving an explicit `REGPU_TEXTURE_GAMMA=0` rollback.
+  The first validation caught that Win32 `SetEnvironmentVariable` changed the
+  logged environment but not the C-runtime environment read by ReGPU's
+  `getenv`; all shader gamma masks remained zero. The final adapter uses
+  `_putenv_s`, and the focused test covers both the process default and an
+  explicit override. In `run-20261104-224648-49a28607`, capture
+  `scope-regpu-gamma-crt-fixed-20261104-224648-14880e28_frame1127.rdc`
+  carried gamma mask `0x7` on material slots 3, 5, and 6. Its post-glass lens
+  value was `(0.0513, 0.0296, 0.0588)`, close to the ReXGlue oracle. The user
+  accepted the dark scope and confirmed the snow remained neutral and stable.
+  Frames 600, 1,200, and the captured frame had 0 skipped draws, and normal
+  close stopped and joined ReGPU after 1,477 presented frames.
+- ReGPU now scans the active level and shared startup UI shader databases
+  before releasing its first-swap hold. SP_02 supplies 2,826 containers and
+  2,727 unique shaders with no malformed entries. The cold level scan compiled
+  2,726 shaders in 171.7 seconds; adding the one unique shared shader took
+  another 0.1 seconds. The final warm run prepared the databases in 2.8
+  seconds, compiled zero shaders, rebuilt 815 recorded pipelines in 0.4
+  seconds, and added no cache or manifest entries during the 60-second route.
+  The original local cache was 497,630,476 bytes with 2,437 DXBC files and
+  875 recorded microcode files. Default-on balanced optimization now stores
+  checksum-protected compressed DXBC and pipeline data, atomically migrates
+  legacy files in place, records per-level inventories, and safely prunes
+  orphan DXBC. SP_02 is now 196,138,702 bytes (187.05 MiB), down 60.6%, with
+  no temporary files. Maximum mode instead keeps only optimized DXBC and
+  disables the persistent pipeline library; its full cold duration remains
+  unmeasured. Keep R7 open for the host `bootScreen`, a reviewed BFBC2
+  pipeline seed, and broader-route coverage; the SP_02 shader-compilation
+  stutter is cleared on a warm cache.
+- `scripts/Start-ReGPUPrewarm.ps1` moves that first-use wait out of gameplay.
+  Its default `-Level SP_02` mode selects the package overlay without starting
+  a campaign and stops after the terminal static-shader result plus validated
+  scanner evidence. `-AllLevels` discovers 33 playable level packages while
+  excluding `mp_common` and `sp_common`; it is intentionally explicit because
+  a cold all-level cache can take hours and several GiB. The warm SP_02
+  end-to-end balanced check completed in 5.4 seconds and did not change any
+  cache count or byte. `-OptimizeShaderCache:$false` selects legacy storage;
+  `-ShaderCacheOptimization Maximum` selects the expensive minimum-disk
+  profile. The cache unit test and scanner/parser tests pass; the launcher
+  suite has 56 passed, 0 failed, and 1 skipped.
 
 ## Rules for every item
 
@@ -89,7 +188,7 @@ item changes, and delete items here once they are done.
   `scripts/Initialize-Sdk.ps1`, never as untracked submodule edits.
 - ReGPU changes go through a `patches/regpu-*.patch`, which the build
   applies to the fetched checkout (`cmake/bfbc2_regpu_patch.cmake`). Keep each
-  one generic and switchable (a `REGPU_NO_*` A/B switch) so it can go upstream.
+  one generic and switchable (a named `REGPU_*` A/B switch) so it can go upstream.
   A patch that only adds logging and changes no rendering or timing needs no
   switch; say so in the plan (as for `regpu-memexport-draw-count.patch`).
   Edits made directly in `<build>/_deps/regpu-src` are lost on the next patch
@@ -179,7 +278,10 @@ Create `patches/rexglue-graphics-system-abstraction.patch`. See the plan's
       Vulkan SP_02 and on the D3D12 normal sequence (frontend through SP_01),
       and 0 exporting shaders across all 34 shader databases. CPU reads were
       not traced because there are no exports to trace.
-- [ ] Record visible defects of the ReXGlue baseline.
+- [x] Record visible defects of the ReXGlue baseline. The inventory is in
+      `docs/Implementation/KnownIssues.md`; the ReXGlue Vulkan baseline can
+      omit first-person weapons and rigged or skinned models, and those
+      rendering fixes are explicitly deferred.
 - [ ] **Done when:** repeat runs give identical guest-state digests at the
       checkpoints, or the nondeterminism is characterized and a tolerance is
       written into the plan's R5 gate; every measurement field is populated
@@ -230,25 +332,56 @@ before them is done.
   translator census of the
   2,767 SP_02 `Single.res` shader containers (reuse the shader-database
   parser; commit no game data), draw/resolve count comparison with the oracle,
-  full texture hashing first, narrowest traced `resolveWriteback` policy,
-  the stronger far-scene haze seen in ReXGlue's SP_02 frame (R4, "Frame
-  defect"),
-  per-level export census, validation of title through SP_02 and shutdown.
+  full texture hashing first, broader validation of the traced 256x32 RGBA32F
+  `resolveWriteback` policy and the native `k_16`, standalone `k_5_6_5`, and
+  texture-weight fixes, per-level export census, validation of title through
+  SP_02 and shutdown.
 - **R6 performance**: five runs per backend under the R0 profile; pass needs
   at least 15% less GPU-emulation CPU and 10% better p99 than the best
   ReXGlue backend, no median regression above 3%, all above noise. If it
   fails, keep generic findings as ReXGlue research and stop maintaining
   ReGPU. Read the plan's R6 note on the R0 baseline first: the 30 fps game
   pacing hides renderer gains in the median, five runs cannot resolve a
-  10% p99 gain, so the CPU criterion decides the gate.
-- **R7 warm-up**: BFBC2-only static shader list and pipeline manifest, atomic
-  revisioned caches, `bootScreen` progress UI.
+  10% p99 gain, so the CPU criterion decides the gate. A separate three-run,
+  60-second exploratory D3D12 scale sweep is now recorded under R6: 1x is
+  capped/tied, warm 2x is capped/tied, and ReGPU holds 29.972 FPS at 4x
+  versus ReXGlue's 19.976 FPS, but ReGPU uses 23-44% more command CPU per
+  frame with its original empty-ring polling. A later 1x diagnostic replaces
+  that polling with a notified wait and cuts command CPU by 60.8%; it does not
+  start or clear the formal R6 gate because full worker accounting,
+  correctness, five-run backend comparisons, stable p99 evidence, and free
+  play remain outstanding.
+- **R7 warm-up (SP_02 shader phase passes)**: the BFBC2-only active-level and
+  shared-UI static list, automatic local pipeline manifest, and atomic
+  revisioned caches are implemented. Balanced lossless cache optimization is
+  default-on and reduced the measured cache by 60.6% without warm-cache
+  growth. The measured warm route has no new shader or pipeline entries. A
+  host `bootScreen`, reviewed BFBC2 pipeline seed, maximum-profile timing, and
+  broader-route validation remain.
 - **R8 FSR 1**, then **R9 FSR 3/DLSS super resolution** (explicit BFBC2
   scene-resolve boundary, not the first full-screen resolve; no frame
   generation).
-- **R10 hardening**, if approved: real stop-and-join, plugin decision,
-  launcher Developer-tab exposure, `REGPU_DEBUG` policy, hardware matrix,
-  packaging and `d3dcompiler_47.dll` decision.
+- **R10 hardening**, approved:
+  - [x] Item 1, real stop-and-join: implementation and deterministic tests are
+        complete in `regpu-zzz-stop-lifecycle.patch`. `regpu::Stop()` wakes
+        and joins ReGPU's guest, GPU, renderer, presenter, debug, scan, and log
+        workers; BFBC2 waits for and releases its `XHostThread` objects instead
+        of parking them until process exit. The optimized target, public API
+        link check, headless lifecycle test, optional debug/async-log paths,
+        and clean patch reapplication pass. The approved optimized SP_02 close
+        (`run-20261104-210154-006b17ad`) joined both guest threads and every
+        ReGPU worker, saved caches, and exited after `WM_CLOSE`; no parked
+        thread, post-gate callback, or shutdown watchdog appeared. The lone
+        post-module-unload `BaseHeap::Release` line matches the documented
+        ReXGlue-only baseline and was not produced by a lingering ReGPU thread.
+  - [ ] Plugin decision.
+  - [ ] Launcher Developer-tab exposure.
+  - [ ] `REGPU_DEBUG` policy.
+  - [ ] Hardware/failure matrix. AMD, Intel, and other-CPU coverage is
+        explicitly deferred because those systems are unavailable; continue
+        local NVIDIA/CPU validation.
+  - [ ] Packaging, notices, support/recovery documentation, and the
+        `d3dcompiler_47.dll` decision.
 
 ## Deferred
 

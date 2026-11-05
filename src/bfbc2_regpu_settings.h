@@ -31,4 +31,13 @@ struct GpuSystemRequest {
 std::optional<GpuSystem> ResolveGpuSystem(const GpuSystemRequest& request,
                                           std::string& error);
 
+// BFBC2 relies on the Xenos fetch gamma metadata for material textures. Returns
+// the process-environment default to install, or null when the user supplied an
+// explicit REGPU_TEXTURE_GAMMA override.
+const char* ReGpuTextureGammaDefault(bool has_environment_override);
+
+// Applies the default through the C runtime environment used by ReGPU's
+// getenv calls. Returns false and supplies the CRT error code on failure.
+bool ApplyReGpuTextureGammaDefault(int& error_code);
+
 }  // namespace bfbc2

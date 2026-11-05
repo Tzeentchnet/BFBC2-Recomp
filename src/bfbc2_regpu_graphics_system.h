@@ -5,16 +5,25 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <string_view>
 
 #include <rex/system/interfaces/graphics.h>
 
 namespace bfbc2 {
+
+struct EffectivePackageView;
 
 // The SDK's X_STATUS_* macros name X_STATUS unqualified.
 using rex::X_STATUS;
 
 // The pinned ReGPU commit (BFBC2_REGPU_REVISION in cmake/bfbc2_regpu.cmake).
 const char* ReGpuRevision();
+
+// Supplies the effective package view used by ReGPU's first-boot static shader
+// scan. The view is copied because ReGPU scans it asynchronously.
+void ConfigureReGpuStaticShaderScan(const EffectivePackageView& package_view,
+                                    const std::filesystem::path& game_data_root,
+                                    std::string_view level_directory);
 
 // IGraphicsSystem over standalone ReGPU: ReGPU runs the command processor,
 // translates shaders, and presents into ReXApp's host window. ReGPU's host
@@ -44,8 +53,8 @@ class ReGpuGraphicsSystem final : public rex::system::IGraphicsSystem {
   void InitializeShaderStorage(const std::filesystem::path& cache_root, uint32_t title_id,
                                bool blocking) override;
 
-  // Closes the shutdown gate and saves ReGPU's caches. Call when the window
-  // starts closing, before it is destroyed; Shutdown calls it too.
+  // Closes the shutdown gate, stops and joins ReGPU, saves its caches, and
+  // releases its host-thread references. Shutdown calls it too.
   void BeginShutdown();
   void Shutdown() override;
 

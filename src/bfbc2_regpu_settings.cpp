@@ -1,5 +1,7 @@
 #include "bfbc2_regpu_settings.h"
 
+#include <cstdlib>
+
 namespace bfbc2 {
 
 std::optional<GpuSystem> ParseGpuSystem(std::string_view value) {
@@ -52,6 +54,27 @@ std::optional<GpuSystem> ResolveGpuSystem(const GpuSystemRequest& request,
     return std::nullopt;
   }
   return system;
+}
+
+const char* ReGpuTextureGammaDefault(bool has_environment_override) {
+  return has_environment_override ? nullptr : "1";
+}
+
+bool ApplyReGpuTextureGammaDefault(int& error_code) {
+  constexpr char kEnvironment[] = "REGPU_TEXTURE_GAMMA";
+  char* current_value = nullptr;
+  size_t current_size = 0;
+  error_code = _dupenv_s(&current_value, &current_size, kEnvironment);
+  if (error_code != 0) {
+    return false;
+  }
+  const char* value = ReGpuTextureGammaDefault(current_value != nullptr);
+  std::free(current_value);
+  if (!value) {
+    return true;
+  }
+  error_code = _putenv_s(kEnvironment, value);
+  return error_code == 0;
 }
 
 }  // namespace bfbc2

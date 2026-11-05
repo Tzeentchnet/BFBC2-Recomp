@@ -12,14 +12,18 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <exception>
 #include <iterator>
 #include <mutex>
+#include <optional>
+#include <span>
 #include <string>
 #include <system_error>
+#include <unordered_set>
 #include <vector>
 
 #include <regpu/driver.h>
@@ -37,7 +41,11 @@
 #include <rex/system/xvideo.h>
 #include <rex/ui/window.h>
 
+#include "bfbc2_fbrb.h"
 #include "bfbc2_host_diagnostics.h"
+#include "bfbc2_package_manifest.h"
+#include "bfbc2_regpu_settings.h"
+#include "bfbc2_shader_database.h"
 
 REXCVAR_DEFINE_INT32(bfbc2_regpu_force_terminate_after_swaps, 0, "BFBC2/Debug",
                      "ReGPU only: call std::terminate after this many presented frames "
@@ -59,6 +67,9 @@ constexpr uint32_t kGpuRegisterBase = 0x7FC80000;
 constexpr uint32_t kPhysicalPageSize = 64 * 1024;
 constexpr uint32_t kCpRbRptr = 0x01C4;
 constexpr uint32_t kCpRbWptr = 0x01C5;
+constexpr uint32_t kSnowParticleLightingWidth = 256;
+constexpr uint32_t kSnowParticleLightingHeight = 32;
+constexpr uint32_t kXenosFormatRgba32Float = 38;
 
 // State used by ReGPU's callbacks. File-scope rather than members: ReGPU's
 // threads cannot be stopped and may call in after the adapter is destroyed.
@@ -68,6 +79,11 @@ rex::system::KernelState* g_kernel_state = nullptr;
 std::atomic<bool> g_shutting_down{false};
 std::atomic<bool> g_instance_exists{false};
 std::atomic<uint64_t> g_swaps{0};
+
+std::mutex g_static_shader_mutex;
+std::optional<EffectivePackageView> g_static_shader_packages;
+std::filesystem::path g_static_shader_shared_package;
+std::string g_static_shader_level;
 
 // Ring lifecycle, for the R4 check that a module's new ring replaces the old
 // one without stale packets. The generation counts VdInitializeRingBuffer
@@ -89,23 +105,171 @@ std::atomic<uint64_t> g_vblank_interrupts{0};
 std::atomic<uint64_t> g_cp_interrupts{0};
 
 std::mutex g_threads_mutex;
-// Host-created guest threads. Their objects are never released: the threads
-// run until the process exits, because ReGPU has no stop-and-join API.
-std::vector<rex::system::object_ref<rex::system::XHostThread>>* g_threads = nullptr;
+std::unique_ptr<std::vector<rex::system::object_ref<rex::system::XHostThread>>> g_threads;
 
-// Never signaled: parks a ReGPU thread for good once shutdown begins, so it
-// cannot touch guest memory while the runtime tears it down.
-HANDLE ParkEvent() {
-  static HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-  return event;
+std::string FoldPackagePath(std::string_view value) {
+  std::string result(value);
+  std::replace(result.begin(), result.end(), '\\', '/');
+  std::transform(result.begin(), result.end(), result.begin(),
+                 [](unsigned char character) {
+                   if (character >= 'A' && character <= 'Z') {
+                     return static_cast<char>(character - 'A' + 'a');
+                   }
+                   return static_cast<char>(character);
+                 });
+  while (!result.empty() && result.back() == '/') {
+    result.pop_back();
+  }
+  return result;
 }
 
-[[noreturn]] void Park(const char* where) {
-  REXLOG_INFO("ReGPU: {} after shutdown began; parking thread {} until process exit", where,
-              GetCurrentThreadId());
-  for (;;) {
-    WaitForSingleObject(ParkEvent(), INFINITE);
+uint64_t ReGpuShaderHash(const regpu::ScannedShader& shader) {
+  uint64_t hash = 14695981039346656037ULL;
+  const auto bytes = std::as_bytes(std::span(shader.code));
+  for (std::byte value : bytes) {
+    hash ^= std::to_integer<uint8_t>(value);
+    hash *= 1099511628211ULL;
   }
+  return hash ^ uint64_t(shader.pixel);
+}
+
+std::vector<regpu::ScannedShader> HostStaticShaders() {
+  EffectivePackageView package_view;
+  std::filesystem::path shared_package;
+  std::string level_directory;
+  {
+    std::lock_guard lock(g_static_shader_mutex);
+    if (!g_static_shader_packages || g_static_shader_level.empty()) {
+      REXLOG_ERROR("ReGPU shader precache has no effective package view");
+      return {};
+    }
+    package_view = *g_static_shader_packages;
+    shared_package = g_static_shader_shared_package;
+    level_directory = g_static_shader_level;
+  }
+
+  const std::string shader_path = level_directory + "/shaders/single.res";
+  const std::string source_prefix = level_directory + "/";
+  constexpr std::string_view shared_shader_path =
+      "scenes/uibackground/shaders/single.res";
+  constexpr std::string_view shared_shader_source = "async/startup-00.fbrb";
+  if (!package_view.Find(shared_shader_source)) {
+    package_view.sources.push_back(
+        {.logical_path = std::string(shared_shader_source),
+         .host_path = std::move(shared_package)});
+  }
+  std::vector<regpu::ScannedShader> result;
+  std::unordered_set<uint64_t> seen;
+  size_t databases = 0;
+  size_t level_databases = 0;
+  size_t containers = 0;
+  size_t malformed = 0;
+
+  for (const EffectivePackageSource& source : package_view.sources) {
+    const std::string source_path = FoldPackagePath(source.logical_path);
+    if (!source_path.starts_with(source_prefix) &&
+        source_path != shared_shader_source) {
+      continue;
+    }
+
+    FbrbArchive archive;
+    std::string error;
+    if (!ReadFbrbArchiveIndex(source.host_path, archive, error)) {
+      REXLOG_WARN("ReGPU shader precache cannot index '{}': {}", source.host_path.string(),
+                  error);
+      continue;
+    }
+
+    const FbrbEntry* database_entry = nullptr;
+    for (const FbrbEntry& entry : archive.entries) {
+      if (entry.active != kFbrbActiveEntry) {
+        continue;
+      }
+      const std::string entry_path = FoldPackagePath(entry.path);
+      if (entry_path == shader_path || entry_path == shared_shader_path) {
+        database_entry = &entry;
+        break;
+      }
+    }
+    if (!database_entry) {
+      continue;
+    }
+    if (FoldPackagePath(database_entry->resource_type) != "dx9shaderdatabase") {
+      REXLOG_ERROR("ReGPU shader precache entry '{}' has resource type '{}'",
+                   database_entry->path, database_entry->resource_type);
+      continue;
+    }
+
+    std::vector<uint8_t> payload;
+    if (!ReadFbrbPayload(archive, archive.uncompressed_payload_size, payload, error)) {
+      REXLOG_ERROR("ReGPU shader precache cannot read '{}': {}", source.host_path.string(),
+                   error);
+      continue;
+    }
+    if (database_entry->payload_offset > payload.size() ||
+        database_entry->payload_size >
+            payload.size() - database_entry->payload_offset) {
+      REXLOG_ERROR("ReGPU shader precache entry '{}' exceeds its package payload",
+                   database_entry->path);
+      continue;
+    }
+
+    XenonShaderDatabase database;
+    const auto bytes =
+        std::span(payload).subspan(database_entry->payload_offset,
+                                   database_entry->payload_size);
+    if (!ParseXenonShaderDatabase(bytes, database, error)) {
+      REXLOG_ERROR("ReGPU shader precache cannot parse '{}': {}",
+                   database_entry->path, error);
+      continue;
+    }
+    ++databases;
+    if (FoldPackagePath(database_entry->path) == shader_path) {
+      ++level_databases;
+    }
+
+    const auto append = [&](const ShaderDatabaseShader& container, bool pixel) {
+      ++containers;
+      XenonShaderCode code;
+      std::string parse_error;
+      if (!ParseXenonShaderCode(container.code, code, parse_error) ||
+          code.ucode.empty()) {
+        ++malformed;
+        REXLOG_WARN("ReGPU shader precache skipped {} shader {} in '{}': {}",
+                    pixel ? "pixel" : "vertex", containers - 1,
+                    database_entry->path,
+                    parse_error.empty() ? "empty microcode" : parse_error);
+        return;
+      }
+
+      regpu::ScannedShader shader;
+      shader.pixel = pixel;
+      shader.code.reserve(code.ucode.size());
+      for (uint32_t word : code.ucode) {
+        shader.code.push_back(std::byteswap(word));
+      }
+      if (seen.insert(ReGpuShaderHash(shader)).second) {
+        result.push_back(std::move(shader));
+      }
+    };
+    for (const ShaderDatabaseShader& shader : database.vertex_shaders) {
+      append(shader, false);
+    }
+    for (const ShaderDatabaseShader& shader : database.pixel_shaders) {
+      append(shader, true);
+    }
+  }
+
+  if (!level_databases) {
+    REXLOG_ERROR("ReGPU shader precache found no '{}' in {} level package sources",
+                 shader_path, level_directory);
+    return {};
+  }
+  REXLOG_INFO(
+      "ReGPU shader precache found {} unique shaders in {} database(s) "
+      "({} containers, {} malformed) for '{}'",
+      result.size(), databases, containers, malformed, level_directory);
+  return result;
 }
 
 // Big-endian guest dword at a physical address; 0 when the address is 0.
@@ -127,11 +291,6 @@ void WriteRegisterThunk(void*, void*, uint32_t address, uint32_t value) {
 
 uint32_t HostAlloc(bool physical, uint32_t size, uint32_t align) {
   const char* address_class = physical ? "physical" : "virtual";
-  if (g_shutting_down.load(std::memory_order_acquire)) {
-    REXLOG_WARN("ReGPU: {} allocation of {} bytes (align {}) refused: shutdown began",
-                address_class, size, align);
-    return 0;
-  }
   uint32_t address = 0;
   if (physical) {
     auto* heap = g_memory->LookupHeapByType(true, kPhysicalPageSize);
@@ -154,8 +313,13 @@ uint32_t HostAlloc(bool physical, uint32_t size, uint32_t align) {
 }
 
 void HostCreateThread(const char* name, void (*body)(PPCContext&)) {
+  std::lock_guard lock(g_threads_mutex);
   if (g_shutting_down.load(std::memory_order_acquire)) {
     REXLOG_WARN("ReGPU: thread '{}' not created: shutdown began", name);
+    return;
+  }
+  if (!g_threads) {
+    REXLOG_ERROR("ReGPU: thread '{}' not created: host thread storage is unavailable", name);
     return;
   }
   auto thread = rex::system::object_ref<rex::system::XHostThread>(
@@ -171,16 +335,33 @@ void HostCreateThread(const char* name, void (*body)(PPCContext&)) {
     return;
   }
   REXLOG_INFO("ReGPU: started guest thread '{}'", name);
-  std::lock_guard lock(g_threads_mutex);
   g_threads->push_back(std::move(thread));
 }
 
-uint32_t HostCurrentPcr() {
-  // ReGPU writes the CPU number into the PCR before each interrupt: the first
-  // guest-memory access of a dispatch, so the gate stops it here.
-  if (g_shutting_down.load(std::memory_order_acquire)) {
-    Park("interrupt dispatch");
+void HostJoinThreads() {
+  std::vector<rex::system::object_ref<rex::system::XHostThread>> threads;
+  {
+    std::lock_guard lock(g_threads_mutex);
+    if (!g_threads) {
+      return;
+    }
+    threads.swap(*g_threads);
   }
+  for (const auto& thread : threads) {
+    const X_STATUS status = thread->Wait(0, 0, 0, nullptr);
+    if (XFAILED(status)) {
+      REXLOG_ERROR("ReGPU: waiting for guest thread '{}' failed ({:08X})",
+                   thread->name(), status);
+    }
+  }
+  REXLOG_INFO("ReGPU: joined {} guest thread(s)", threads.size());
+  {
+    std::lock_guard lock(g_threads_mutex);
+    g_threads.reset();
+  }
+}
+
+uint32_t HostCurrentPcr() {
   return rex::system::XThread::GetCurrentThread()->pcr_ptr();
 }
 
@@ -200,6 +381,27 @@ void HostGuestCall(PPCContext& ctx, uint32_t address) {
                                                                       std::memory_order_relaxed);
   uint64_t args[] = {ctx.r3.u64, ctx.r4.u64};
   g_dispatcher->ExecuteInterrupt(thread_state, address, args, std::size(args));
+}
+
+regpu::Writeback HostResolveWriteback(const regpu::ResolveCopy& copy) {
+  static const bool disabled =
+      GetEnvironmentVariableW(L"REGPU_NO_GPU_VERTEX_RESOLVE_WRITEBACK", nullptr, 0) != 0;
+  if (disabled || copy.depth || copy.width != kSnowParticleLightingWidth ||
+      copy.height != kSnowParticleLightingHeight ||
+      copy.format != kXenosFormatRgba32Float || copy.samples != 1 || copy.top != 0 ||
+      copy.bottom != static_cast<int32_t>(kSnowParticleLightingHeight)) {
+    return {};
+  }
+
+  static std::once_flag logged;
+  std::call_once(logged, [] {
+    REXLOG_INFO(
+        "ReGPU: immediately writing back the 256x32 RGBA32F resolve consumed as "
+        "snow-particle vertex data");
+  });
+  regpu::Writeback writeback;
+  writeback.mode = regpu::Writeback::Mode::Now;
+  return writeback;
 }
 
 // ExecuteInterrupt holds the global critical region, so no lock is taken
@@ -371,6 +573,16 @@ const char* ReGpuRevision() {
   return BFBC2_REGPU_REVISION;
 }
 
+void ConfigureReGpuStaticShaderScan(const EffectivePackageView& package_view,
+                                    const std::filesystem::path& game_data_root,
+                                    std::string_view level_directory) {
+  std::lock_guard lock(g_static_shader_mutex);
+  g_static_shader_packages = package_view;
+  g_static_shader_shared_package =
+      game_data_root / "dist" / "xenon" / "async" / "startup-00.fbrb";
+  g_static_shader_level = FoldPackagePath(level_directory);
+}
+
 ReGpuGraphicsSystem::ReGpuGraphicsSystem() {
   if (g_instance_exists.exchange(true)) {
     REX_FATAL("Only one ReGPU graphics system may exist");
@@ -400,10 +612,18 @@ X_STATUS ReGpuGraphicsSystem::SetupGuestGpu(rex::runtime::FunctionDispatcher* fu
     return X_STATUS_UNSUCCESSFUL;
   }
 
+  int texture_gamma_error = 0;
+  if (!ApplyReGpuTextureGammaDefault(texture_gamma_error)) {
+    REXLOG_ERROR("ReGPU: cannot enable BFBC2's texture gamma policy (CRT error {})",
+                 texture_gamma_error);
+    return X_STATUS_UNSUCCESSFUL;
+  }
+
   g_memory = function_dispatcher->memory();
   g_dispatcher = function_dispatcher;
   g_kernel_state = kernel_state;
-  g_threads = new std::vector<rex::system::object_ref<rex::system::XHostThread>>();
+  g_threads =
+      std::make_unique<std::vector<rex::system::object_ref<rex::system::XHostThread>>>();
 
   if (!g_memory->AddVirtualMappedRange(kGpuRegisterBase, 0xFFFF0000, 0x0000FFFF, nullptr,
                                        &ReadRegisterThunk, &WriteRegisterThunk)) {
@@ -415,13 +635,18 @@ X_STATUS ReGpuGraphicsSystem::SetupGuestGpu(rex::runtime::FunctionDispatcher* fu
   rex::kernel::xboxkrnl::VdQueryVideoMode(&video_mode);
   const uint32_t width = video_mode.display_width;
   const uint32_t height = video_mode.display_height;
+  const uint32_t resolution_scale =
+      uint32_t(std::clamp(rex::cvar::Query<int32_t>("resolution_scale"), 1, 7));
+  const uint32_t render_width = width * resolution_scale;
+  const uint32_t render_height = height * resolution_scale;
   const double refresh_hz = float(video_mode.refresh_rate);
   const double configured_guest_vblank_hz =
       rex::cvar::Query<double>("bfbc2_regpu_guest_vblank_hz");
   const double guest_vblank_hz =
       configured_guest_vblank_hz > 0.0 ? configured_guest_vblank_hz : refresh_hz;
 
-  const std::filesystem::path user_dir = runtime->cache_root() / "regpu" / ReGpuRevision() /
+  const std::filesystem::path user_dir = runtime->cache_root() / "regpu" /
+                                         BFBC2_REGPU_CACHE_REVISION /
                                          fmt::format("{:08X}", kTitleId);
   std::error_code error;
   std::filesystem::create_directories(user_dir, error);
@@ -432,8 +657,8 @@ X_STATUS ReGpuGraphicsSystem::SetupGuestGpu(rex::runtime::FunctionDispatcher* fu
   }
 
   regpu::Config& config = regpu::GetConfig();
-  config.width = width;
-  config.height = height;
+  config.width = render_width;
+  config.height = render_height;
   config.aspectW = 0;
   config.aspectH = 0;
   config.fullscreen = false;  // the host window owns fullscreen
@@ -458,6 +683,7 @@ X_STATUS ReGpuGraphicsSystem::SetupGuestGpu(rex::runtime::FunctionDispatcher* fu
   host.physicalSection = nullptr;  // the safe copy path
   host.alloc = &HostAlloc;
   host.createThread = &HostCreateThread;
+  host.joinThreads = &HostJoinThreads;
   host.currentPcr = &HostCurrentPcr;
   host.guestCall = &HostGuestCall;
   host.interruptLockAcquire = &HostInterruptLockAcquire;
@@ -468,18 +694,27 @@ X_STATUS ReGpuGraphicsSystem::SetupGuestGpu(rex::runtime::FunctionDispatcher* fu
   host.logThreadStacks = &HostLogThreadStacks;
   host.currentStack = &HostCurrentStack;
   host.slowFrame = &HostSlowFrame;
-  // Left unset until BFBC2 evidence asks for them: resolveWriteback,
-  // rewriteShader, onDraw, clearBeforeDraw, staticShaders, pipelineSeed,
-  // bootScreen.
+  host.staticShaders = &HostStaticShaders;
+  // ReGPU evaluates its explicit diagnostic size list only when the host
+  // callback is null, so let that opt-in override the BFBC2 policy.
+  if (GetEnvironmentVariableW(L"REGPU_RESOLVE_WRITEBACK", nullptr, 0) == 0) {
+    host.resolveWriteback = &HostResolveWriteback;
+  }
+  // Left unset until BFBC2 evidence asks for them: rewriteShader, onDraw,
+  // clearBeforeDraw, pipelineSeed, bootScreen.
 
   std::string adapter, driver;
   DefaultAdapter(adapter, driver);
   REXLOG_INFO(
-      "Graphics system: ReGPU {} (experimental, D3D12); adapter '{}', driver {}; output "
-      "{}x{}, vsync {}, frame cap {}, video refresh {:.2f} Hz, guest vblank {:.2f} Hz; cache "
-      "'{}'; REGPU_* switches: {}",
-      ReGpuRevision(), adapter, driver, width, height, config.vsync ? "on" : "off",
-      config.maxFps, refresh_hz, guest_vblank_hz, user_dir.string(), ReGpuSwitchesInEffect());
+      "Graphics system: ReGPU {} (experimental, D3D12); adapter '{}', driver "
+      "{}; output "
+      "{}x{} at {}x scale (guest/host window {}x{}), vsync {}, frame cap {}, "
+      "video refresh "
+      "{:.2f} Hz, guest vblank {:.2f} Hz; cache '{}'; REGPU_* switches: {}",
+      ReGpuRevision(), adapter, driver, render_width, render_height,
+      resolution_scale, width, height, config.vsync ? "on" : "off",
+      config.maxFps, refresh_hz, guest_vblank_hz, user_dir.string(),
+      ReGpuSwitchesInEffect());
   if (width != 1280 || height != 720) {
     REXLOG_WARN("ReGPU assumes the title draws at 1280x720; the guest video mode is {}x{}",
                 width, height);
@@ -489,8 +724,7 @@ X_STATUS ReGpuGraphicsSystem::SetupGuestGpu(rex::runtime::FunctionDispatcher* fu
   regpu::driver::SetRefreshRate(guest_vblank_hz);
   EnsureTerminateHandler();
   started_ = true;
-  REXLOG_INFO("ReGPU started on the host window; it has no stop-and-join API, so its threads "
-              "run until the process exits");
+  REXLOG_INFO("ReGPU started on the host window with stop-and-join lifecycle support");
   return X_STATUS_SUCCESS;
 }
 
@@ -551,20 +785,19 @@ void ReGpuGraphicsSystem::BeginShutdown() {
   if (!started_ || g_shutting_down.exchange(true, std::memory_order_acq_rel)) {
     return;
   }
-  REXLOG_INFO("ReGPU: shutdown began after {} presented frames; guest calls and new guest "
-              "threads are now no-ops",
+  REXLOG_INFO("ReGPU: shutdown began after {} presented frames; stopping GPU work",
               g_swaps.load());
-  regpu::SaveCaches();
-  REXLOG_INFO("ReGPU: caches saved");
+  regpu::Stop();
+  regpu::GetHost() = {};
+  g_memory = nullptr;
+  g_dispatcher = nullptr;
+  g_kernel_state = nullptr;
+  started_ = false;
+  REXLOG_INFO("ReGPU: stopped; caches saved and all guest threads joined");
 }
 
 void ReGpuGraphicsSystem::Shutdown() {
   BeginShutdown();
-  if (started_) {
-    std::lock_guard lock(g_threads_mutex);
-    REXLOG_INFO("ReGPU: {} guest threads left parked (no stop-and-join API)",
-                g_threads ? g_threads->size() : 0);
-  }
 }
 
 }  // namespace bfbc2

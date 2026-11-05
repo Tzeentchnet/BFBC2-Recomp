@@ -233,6 +233,13 @@ void Bfbc2RecompApp::OnPostLoadXexImage() {
     REX_FATAL("Cannot register BFBC2 package-manifest aliases");
     return;
   }
+#if BFBC2_HAS_REGPU
+  if (gpu_system_ == bfbc2::GpuSystem::kReGpu) {
+    bfbc2::ConfigureReGpuStaticShaderScan(
+        package_view_, runtime()->game_data_root(),
+        rex::cvar::Query<std::string>("package_overlay_level"));
+  }
+#endif
 
   if (!measurement_digest_.Start(
           *runtime(), gpu_system_ == bfbc2::GpuSystem::kReXGlue)) {
@@ -297,8 +304,8 @@ void Bfbc2RecompApp::OnCreateDialogs(rex::ui::ImGuiDrawer *drawer) {
 
 void Bfbc2RecompApp::OnShutdown() {
 #if BFBC2_HAS_REGPU
-  // Before the window goes away: ReGPU saves its caches while its device and
-  // swap chain still have a window.
+  // Before the window goes away: stop and join ReGPU while its guest runtime,
+  // D3D12 device, and swap chain are still valid.
   if (auto *regpu = runtime() ? dynamic_cast<bfbc2::ReGpuGraphicsSystem *>(
                                     runtime()->graphics_system())
                               : nullptr) {

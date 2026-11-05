@@ -206,6 +206,44 @@ With a default pack present, compare a normal D3D12 mission-2 run against
 replacements; the disabled run should not load the pack. A zero launcher exit
 alone does not establish a clean shutdown; see [Known issues](./KnownIssues.md#test-window-shutdown).
 
+## ReGPU lifecycle
+
+The ReGPU-enabled optimized build provides two deterministic lifecycle checks:
+
+```powershell
+cmake --build out\build\regpu-relwithdebinfo --target regpu_linkcheck regpu_lifecycle_test
+.\out\build\regpu-relwithdebinfo\_deps\regpu-build\regpu_lifecycle_test.exe
+```
+
+`regpu_lifecycle_test` runs headless, starts the actual ReGPU command-processor
+and interrupt loops through a fake host, verifies both host-created threads are
+joined, and calls `regpu::Stop()` twice. It must exit 0 and log
+`lifecycle: all ReGPU threads joined`. Exercise the optional owned threads with:
+
+```powershell
+$env:REGPU_DEBUG = '1'
+$env:REGPU_DEBUG_PORT = '47341'
+$env:REGPU_LOG_ASYNC = '1'
+.\out\build\regpu-relwithdebinfo\_deps\regpu-build\regpu_lifecycle_test.exe
+```
+
+For in-game acceptance, close an optimized ReGPU run normally rather than
+terminating it. Require the BFBC2 log to report that guest threads joined and
+ReGPU stopped with caches saved. Reject parked-thread messages, callbacks after
+the shutdown gate, shutdown-watchdog output, or a `BaseHeap::Release` error
+caused by a lingering ReGPU thread. Exit code 0 alone is insufficient.
+
+The accepted optimized SP_02 run is `run-20261104-210154-006b17ad`, with
+ReGPU log `regpu-20261104-210154-1fa6b85f`. `WM_CLOSE` was accepted after about
+64 seconds and 1,676 presented frames. The log reports
+`ReGPU: joined 2 guest thread(s)`, `lifecycle: all ReGPU threads joined`, and
+`ReGPU: stopped; caches saved and all guest threads joined`; shutdown completed
+in about 269 ms and the launcher returned success. No parked thread, post-gate
+callback, or watchdog was logged. A later `BaseHeap::Release failed because
+address is not a region start` line follows `game.xex` unload and matches
+earlier ReXGlue-only runs, so it is not classified as a lingering ReGPU-thread
+failure.
+
 `-RefreshSharedMemoryEachFrame` is an opt-in comparison that discards
 CPU-backed GPU-memory cache entries each frame; it may change rendering or
 timing and is not an established fix. `-TraceGpuFrameAfterIntroSeconds 12`
@@ -267,10 +305,13 @@ swaps 3000 and 6000, then has `complete:true` at swap 9000. The launcher stops
 only the process it started after observing that final report, and uses a
 420-second safety timeout unless one is specified.
 
-The report includes output and adapter/driver identity; frame count and
-median/p95/p99 frame time; command-processor, worker, and game-thread CPU;
-mean GPU time and timestamp sample count; draw and resolve totals; upload
-components; and peak dedicated/shared process memory. Each metric is either
+The report includes output and requested render-resolution identity; the
+measurement-window start, target duration, and measured frame count; mean,
+median, p95, p99, and maximum frame time; average FPS and reciprocal
+frame-time FPS equivalents; command-processor, worker, and game-thread CPU
+including milliseconds per measured frame; mean GPU time and timestamp sample
+count; draw and resolve totals; upload components; and peak dedicated/shared
+process memory plus adapter/driver identity. Each metric is either
 `status:"ok"` or `status:"missing"` with a reason. ReXGlue's complete upload
 total is missing because shared-memory upload bytes are not counted, though
 its observed texture and deferred-copy components are retained. ReGPU's GPU,
@@ -292,6 +333,194 @@ diagnostic fingerprints, not as a tolerant similarity metric. Stable
 campaign/output metadata remains exact, and R5 stays blocked until normalized
 state components and a measured visual tolerance replace monolithic SHA
 equality.
+
+## 60-second resolution performance profile
+
+Use the performance profile for a short, steady-state comparison after the
+fixed route has finished:
+
+```powershell
+.\scripts\Start-GameplayTest.ps1 -PerformanceProfile -GpuBackend d3d12 `
+  -ResolutionScale 1
+.\scripts\Start-GameplayTest.ps1 -PerformanceProfile -GpuBackend d3d12 `
+  -ResolutionScale 2
+.\scripts\Start-GameplayTest.ps1 -PerformanceProfile -GpuBackend d3d12 `
+  -ResolutionScale 4
+
+.\scripts\Start-ReGPUTest.ps1 -PerformanceProfile -ResolutionScale 1
+.\scripts\Start-ReGPUTest.ps1 -PerformanceProfile -ResolutionScale 2
+.\scripts\Start-ReGPUTest.ps1 -PerformanceProfile -ResolutionScale 4
+```
+
+The profile keeps the R0 route, RelWithDebInfo default, pacing, input,
+readback, and override settings, but permits only 1x, 2x, or 4x. It starts
+collecting after guest swap 1800 and completes after 60 measured wall-clock
+seconds. Startup, loading, and the scripted camera route are therefore outside
+the reported window. Swap 9000 remains only a safety digest checkpoint; the
+duration-complete atomic report normally stops the process near swap 3600 at
+30 FPS. The report's absolute `frame_count` may consequently be below
+`final_swap`; use `measurement_window.measured_frame_count` for the measured
+sample.
+
+ReXGlue applies the scale to its internal draw targets while retaining the
+1280x720 presentation window. ReGPU has no separate internal-scale API, so
+the adapter maps the same request to `regpu::Config.width` and `height`. This
+scales ReGPU's complete drawing/output path to 1280x720, 2560x1440, or
+5120x2880 while the host window remains 1280x720. The comparison is the
+closest available equivalent, but the two scale controls are not strictly
+identical. Verify ReXGlue's `D3D12 effective config:
+draw_resolution_scale=...` line and ReGPU's `Graphics system: ReGPU ... output
+... at ... scale` plus `scene at 100% of ...` lines before accepting a run.
+
+The three-trial 2026-11-04 D3D12/ReGPU sweep, executable hashes, run IDs, and
+results are recorded in
+[the ReGPU plan](./ReGPUPlan.md#exploratory-resolution-sweep-2026-11-04).
+It is a bounded comparison, not the formal R6 gate.
+
+For ReGPU's internal CPU-stage diagnostics, add `REGPU_PERF=1` through the
+launcher rather than setting ambient variables:
+
+```powershell
+.\scripts\Start-ReGPUTest.ps1 -PerformanceProfile -ResolutionScale 1 `
+  -ReGPUSwitch "REGPU_PERF=1"
+```
+
+The BFBC2 ReGPU patch stack normally blocks the command processor when its
+ring is empty. Add `REGPU_NO_CP_WAIT=1` to the same `-ReGPUSwitch` array only
+for a rollback A/B against the former `Sleep(0)` polling behavior.
+`REGPU_NO_R16_TEXTURES=1` restores the old unsupported-format fallback for
+Xenos `k_16` textures; use it only to A/B the native R16 terrain fix.
+`REGPU_565_R_HIGH=1` restores ReGPU's former high-bit-red interpretation for
+standalone Xenos `k_5_6_5` textures; use it only to A/B the corrected red/blue
+channel order. `REGPU_NO_TEXTURE_WEIGHTS=1` restores the former zero result for
+1D/2D texture-weight queries. `REGPU_NO_RGBA32F_TEXTURES=1` restores the
+unsupported-format fallback for native Xenos RGBA32F textures.
+`REGPU_NO_GPU_VERTEX_RESOLVE_WRITEBACK=1` disables BFBC2's immediate
+writeback of the full 256x32 RGBA32F particle-lighting resolve. The rollback
+leaves its later vertex-fetch range zero and restores the overly blue SP_02
+snow atmosphere. ReGPU's explicit `REGPU_RESOLVE_WRITEBACK=WxH,...`
+diagnostic list takes precedence over this host policy when supplied.
+`REGPU_NO_RESOLVE_LAYOUT_FALLBACK=1` restores ReGPU's former direct host-image
+shortcut when a current tiled resolve is deliberately fetched as linear data.
+Use it only for an A/B of the snow-feedback layout fix; with writeback active,
+the accepted path decodes the authoritative guest bytes according to the
+fetch declaration.
+The BFBC2 adapter also defaults `REGPU_TEXTURE_GAMMA` to `1`, which honors
+the guest fetch metadata's per-component gamma flags and corrects the
+first-person rifle-scope material. Supply `REGPU_TEXTURE_GAMMA=0` only for a
+rollback A/B against the former overly bright scope. Because the translated
+shader already contains both branches, this switch does not require a fresh
+shader or pipeline cache.
+The adapter must apply this default through `_putenv_s`: ReGPU reads the C
+runtime environment with `getenv`, and `SetEnvironmentVariable` alone can make
+the host log show `1` while leaving every shader gamma mask zero. Build and
+run `bfbc2_regpu_settings_test` to cover both the real process default and an
+explicit `0` override.
+The accepted corrected run `run-20261104-224648-49a28607` captured mask
+`0x7` on scope slots 3, 5, and 6. Its post-glass lens value was
+`(0.0513, 0.0296, 0.0588)`, versus ReXGlue's
+`(0.0447, 0.0274, 0.0560)`. The user accepted the dark scope and confirmed
+neutral, stable snow. Frames 600, 1,200, and captured frame 1,128 had 0
+skipped draws, and normal close joined every ReGPU worker after 1,477 frames.
+The accepted optimized SP_02 run `run-20261104-214721-b5082ea0` used no
+rollback switches. The user observed neutral snow with no localized flashing;
+the F12 capture's scalar feedback spanned all 256 columns, frames 600, 1,200,
+and captured frame 1,252 reported 0 skipped draws, the last 20-second interval
+held 30.0 FPS, and normal close joined both ReGPU guest threads.
+`REGPU_DIRECT_DYNAMIC=1` is an unsafe diagnostic, not an accepted default: it
+lets the GPU read changing guest buffers directly and can race a guest
+overwrite. Use it only with explicit visual and overwrite validation.
+
+The ReGPU cache directory includes a short hash of the translation-affecting
+`patches/regpu-*.patch` stack. Changing one of those patches therefore creates
+a fresh shader/pipeline namespace instead of silently reusing bytecode from
+the pinned upstream revision's previous local patch set. The backward-
+compatible cache-format patch is deliberately excluded from that hash so it
+can atomically migrate the preceding raw cache in place.
+
+ReGPU also scans the active level and shared startup UI shader databases
+behind its first-swap progress hold. The first launch of a new patch namespace
+can take several minutes. Pay that cost before gameplay with the dedicated
+prewarm launcher:
+
+```powershell
+# One level; SP_02 is the default.
+.\scripts\Start-ReGPUPrewarm.ps1 -Level SP_02
+
+# Disable the default lossless cache optimization and restore raw storage.
+.\scripts\Start-ReGPUPrewarm.ps1 -Level SP_02 -OptimizeShaderCache:$false
+
+# Smallest cache; can take hours and rebuilds pipeline states on every launch.
+.\scripts\Start-ReGPUPrewarm.ps1 -Level SP_02 `
+  -ShaderCacheOptimization Maximum
+
+# Print the selected package levels without launching.
+.\scripts\Start-ReGPUPrewarm.ps1 -AllLevels -ListOnly
+
+# Explicitly prewarm every discovered playable package level.
+.\scripts\Start-ReGPUPrewarm.ps1 -AllLevels
+```
+
+The one-level mode selects the requested package overlay without scheduling a
+campaign. It requires a valid scanner result with zero malformed containers,
+waits for the terminal `static shaders` result, rejects compiler and cache
+write failures, and stops only its launched process. The default timeout is
+900 seconds per level. `-AllLevels` currently discovers 33 packages and
+excludes `mp_common` and `sp_common`; a cold run can take hours, so it is
+never implied by the default command.
+
+`-OptimizeShaderCache` defaults to `$true` with the `Balanced` profile.
+Balanced storage uses checksum-protected XPRESS-Huffman files
+(`*.dxbc.rgc` and `pipelines.bin.rgc`), keeps the fast unoptimized runtime
+compiler and persistent pipeline library, and caps the compressed pipeline
+file at 256 MiB. Existing raw entries are read, validated, compressed through
+unique temporary files, atomically published, and only then removed. A plain
+`shader-cache.profile` marker persists the selection for normal launches.
+Set `REGPU_PIPELINE_CACHE_MAX_MB=0` for an unlimited pipeline file or another
+integer MiB limit for diagnostics.
+
+`Maximum` uses the slower D3D optimizer, keeps only optimized
+`*.o.dxbc.rgc`, uses LZMS storage, and disables the persistent pipeline
+library. It is an explicit disk-minimization mode, not the normal performance
+profile. Switching back to `Balanced` reuses valid optimized bytecode and
+restores pipeline persistence as states are rebuilt. The explicit opt-out
+uses legacy raw files while retaining read compatibility with compressed
+entries during migration.
+
+Each optimized level writes an atomic inventory under
+`shadercache/inventories/`. The final selected level prunes DXBC keys absent
+from every level inventory, the current runtime manifest, and the set touched
+in the current session; shared and startup-created keys are retained. A
+missing, empty, malformed, or unreadable inventory aborts pruning without
+deleting cache entries. Do not pass
+`REGPU_NO_PRECOMPILE`, `REGPU_NO_STATIC_SHADERS`, or
+`REGPU_OPTIMIZE_SHADERS` to the prewarm launcher. The profile, inventory, and
+prune environment variables are launcher-owned as well.
+
+Use a normal second launch with `REGPU_PERF=1` to verify the resulting warm
+gameplay path:
+
+```powershell
+.\scripts\Start-ReGPUTest.ps1 `
+  -BuildDirectory out\build\regpu-relwithdebinfo `
+  -Level SP_02 -TimeoutSeconds 60 `
+  -ReGPUSwitch "REGPU_PERF=1"
+```
+
+For the validated balanced SP_02 cache, expect the core log to report two databases,
+2,826 containers, 2,727 unique shaders, and zero malformed containers. The
+ReGPU log should report `0 to compile` after database preparation and should
+rebuild the recorded manifest pipelines before gameplay. Compare the counts
+of `.dxbc.rgc`, `.ucode`, temporary files, and `pipelines.manifest` lines
+before and after the route; a fully warm measured route should not change
+them. The measured migration reduced the local cache from 497,630,476 bytes
+(474.58 MiB) to 196,138,702 bytes (187.05 MiB), a 60.6% reduction. The final
+cache has 2,437 compressed DXBC files totaling 39.37 MiB and a 146.70 MiB
+compressed pipeline library. A second prewarm completed at ReGPU time
+5.4 seconds with no file-count or byte change.
+`REGPU_NO_STATIC_SHADERS=1` skips the database scan and static precompile for
+rollback testing. It does not disable normal first-use shader or pipeline
+discovery.
 
 ## Native static-renderer smoke test
 
@@ -470,6 +699,7 @@ defects still reproduced after this change, and their cause remains unknown.
 
 ```powershell
 cmake --build out\build\win-amd64-debug --target bfbc2_ppc_fpscr_test bfbc2_thread_fpscr_test bfbc2_shared_memory_test bfbc2_texture_invalidation_test bfbc2_readback_policy_test bfbc2_d3d12_fence_test bfbc2_texture_override_test bfbc2_d3d12_texture_override_test bfbc2_guest_memory_test bfbc2_measurement_digest_test
+cmake --build out\build\regpu-relwithdebinfo --target regpu_cache_test regpu_resolve_layout_test
 .\out\build\win-amd64-debug\bfbc2_ppc_fpscr_test.exe
 .\out\build\win-amd64-debug\bfbc2_thread_fpscr_test.exe --no-ppc_scalar_flush_denormals
 .\out\build\win-amd64-debug\bfbc2_thread_fpscr_test.exe --ppc_scalar_flush_denormals=true
@@ -482,8 +712,11 @@ cmake --build out\build\win-amd64-debug --target bfbc2_ppc_fpscr_test bfbc2_thre
 .\out\build\win-amd64-debug\bfbc2_d3d12_texture_override_test.exe
 .\out\build\win-amd64-debug\bfbc2_guest_memory_test.exe
 .\out\build\win-amd64-debug\bfbc2_measurement_digest_test.exe
+.\out\build\regpu-relwithdebinfo\_deps\regpu-build\regpu_cache_test.exe
+.\out\build\regpu-relwithdebinfo\_deps\regpu-build\regpu_resolve_layout_test.exe
 python -B -m unittest discover -s tests -p test_pc_texture_export.py
 Invoke-Pester .\tests\Start-GameplayTest.Tests.ps1
+Invoke-Pester .\tests\Start-ReGPUPrewarm.Tests.ps1
 Invoke-Pester .\tests\PhysicalMemoryWatch.Tests.ps1
 ```
 

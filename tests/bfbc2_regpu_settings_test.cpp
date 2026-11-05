@@ -1,6 +1,8 @@
 #include "bfbc2_regpu_settings.h"
 
 #include <cstdio>
+#include <cstdlib>
+#include <optional>
 #include <string>
 
 namespace {
@@ -17,6 +19,15 @@ bool Check(bool condition, const char* expression, int line) {
     if (!Check((expression), #expression, __LINE__)) \
       return 1;                                       \
   } while (false)
+
+bool ReadEnvironment(const char* name, std::optional<std::string>& value) {
+  char* current = nullptr;
+  size_t size = 0;
+  const int error = _dupenv_s(&current, &size, name);
+  value = current ? std::optional<std::string>(current) : std::nullopt;
+  std::free(current);
+  return error == 0;
+}
 
 }  // namespace
 
@@ -59,6 +70,26 @@ int main() {
   error.clear();
   CHECK(!bfbc2::ResolveGpuSystem({"regpu", "d3d12", "overlay", true}, error));
   CHECK(error.find("native renderer") != std::string::npos);
+
+  CHECK(std::string(bfbc2::ReGpuTextureGammaDefault(false)) == "1");
+  CHECK(bfbc2::ReGpuTextureGammaDefault(true) == nullptr);
+  constexpr char kTextureGammaEnvironment[] = "REGPU_TEXTURE_GAMMA";
+  std::optional<std::string> saved_texture_gamma;
+  CHECK(ReadEnvironment(kTextureGammaEnvironment, saved_texture_gamma));
+  CHECK(_putenv_s(kTextureGammaEnvironment, "") == 0);
+  int environment_error = -1;
+  CHECK(bfbc2::ApplyReGpuTextureGammaDefault(environment_error));
+  CHECK(environment_error == 0);
+  std::optional<std::string> applied_texture_gamma;
+  CHECK(ReadEnvironment(kTextureGammaEnvironment, applied_texture_gamma));
+  CHECK(applied_texture_gamma == "1");
+  CHECK(_putenv_s(kTextureGammaEnvironment, "0") == 0);
+  CHECK(bfbc2::ApplyReGpuTextureGammaDefault(environment_error));
+  std::optional<std::string> overridden_texture_gamma;
+  CHECK(ReadEnvironment(kTextureGammaEnvironment, overridden_texture_gamma));
+  CHECK(overridden_texture_gamma == "0");
+  CHECK(_putenv_s(kTextureGammaEnvironment,
+                  saved_texture_gamma ? saved_texture_gamma->c_str() : "") == 0);
 
   std::puts("bfbc2_regpu_settings_test passed");
   return 0;

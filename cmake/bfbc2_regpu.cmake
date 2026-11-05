@@ -111,11 +111,27 @@ file(GLOB _bfbc2_regpu_patches CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/patches/re
 list(SORT _bfbc2_regpu_patches)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_bfbc2_regpu_patches})
 set(_bfbc2_regpu_patch_stamp "")
+set(_bfbc2_regpu_cache_patch_stamp "")
+set(_bfbc2_regpu_cache_neutral_patches
+    "regpu-zz-shader-cache-optimization.patch"
+    "regpu-zzz-stop-lifecycle.patch"
+    "regpu-zzzz-resolve-fetch-layout.patch")
 foreach(_patch IN LISTS _bfbc2_regpu_patches)
     file(SHA256 "${_patch}" _hash)
     string(APPEND _bfbc2_regpu_patch_stamp "${_hash}")
+    get_filename_component(_patch_name "${_patch}" NAME)
+    # Storage, lifecycle, and resolved-texture selection patches do not change
+    # translated shaders or pipeline compatibility, so preserve the preceding
+    # cache namespace.
+    if(NOT _patch_name IN_LIST _bfbc2_regpu_cache_neutral_patches)
+        string(APPEND _bfbc2_regpu_cache_patch_stamp "${_hash}")
+    endif()
 endforeach()
 string(SHA256 _bfbc2_regpu_patch_stamp "${_bfbc2_regpu_patch_stamp}")
+string(SHA256 _bfbc2_regpu_cache_patch_stamp "${_bfbc2_regpu_cache_patch_stamp}")
+string(SUBSTRING "${_bfbc2_regpu_cache_patch_stamp}" 0 12 _bfbc2_regpu_patch_id)
+set(BFBC2_REGPU_CACHE_REVISION
+    "${BFBC2_REGPU_REVISION}-${_bfbc2_regpu_patch_id}")
 string(REPLACE ";" "|" _bfbc2_regpu_patch_list "${_bfbc2_regpu_patches}")
 
 include(FetchContent)
