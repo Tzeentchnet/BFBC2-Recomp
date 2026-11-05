@@ -21,9 +21,11 @@ class Runtime;
 namespace bfbc2 {
 
 struct MeasurementPercentiles {
+  double mean = 0.0;
   double median = 0.0;
   double p95 = 0.0;
   double p99 = 0.0;
+  double maximum = 0.0;
 };
 
 std::optional<MeasurementPercentiles> CalculateMeasurementPercentiles(
@@ -75,6 +77,8 @@ class MeasurementReport final {
     std::string driver;
   };
 
+  void BeginMeasurementWindow();
+  bool MeasurementDurationReached() const;
   void SampleThreadCpu(bool baseline);
   void SampleGpuMemory();
   bool WriteReport(uint64_t swap_index, bool complete);
@@ -89,7 +93,13 @@ class MeasurementReport final {
   bool thread_cpu_supported_ = false;
   bool started_ = false;
   bool completed_ = false;
+  bool measurement_window_active_ = false;
+  bool duration_completion_pending_ = false;
   uint64_t final_swap_ = 0;
+  uint64_t measurement_start_swap_ = 0;
+  uint64_t measured_frame_count_ = 0;
+  double measurement_duration_seconds_ = 0.0;
+  int32_t requested_resolution_scale_ = 1;
   uint32_t output_width_ = 0;
   uint32_t output_height_ = 0;
   Clock::time_point start_time_{};

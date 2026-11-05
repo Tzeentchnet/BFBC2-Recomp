@@ -38,6 +38,10 @@ param(
     # Defaults to RelWithDebInfo unless -BuildPreset or -ExecutablePath is set.
     [switch]$MeasurementProfile,
 
+    # Fixed-route, steady-state performance profile. Metrics start after swap
+    # 1800 and cover 60 wall-clock seconds at 1x, 2x, or 4x resolution.
+    [switch]$PerformanceProfile,
+
     [ValidateSet("none", "fast", "some", "full", "auto")]
     [string]$ReadbackResolve = "fast",
 
@@ -99,6 +103,13 @@ param(
     [ValidatePattern("^SP_[0-9]{2}$")]
     [string]$Level = "SP_01",
 
+    # Preparation-only launchers can select a package overlay without
+    # scheduling the single-player campaign path.
+    [ValidatePattern("^levels/[A-Za-z0-9_]+$")]
+    [string]$PackageOverlayLevel = "",
+
+    [switch]$SkipCampaignStart,
+
     # Extra "Category.Property value" lines for the isolated game settings
     # copy, e.g. "Client.DebugMenuOnLThumb true".
     [ValidatePattern("^[A-Za-z]+\.[A-Za-z0-9]+ [^\r\n]+$")]
@@ -106,11 +117,95 @@ param(
 
     # Extra --cvar=value arguments appended after the generated ones.
     [ValidatePattern("^--[a-z0-9_]+(=.*)?$")]
-    [string[]]$ExtraArguments = @()
+    [string[]]$ExtraArguments = @(),
+
+    # Launcher automation hook: stop successfully once this file matches the
+    # supplied regular expression. Both values must be supplied together.
+    [string]$CompletionLogPath,
+
+    [string]$CompletionLogPattern,
+
+    # Optional evidence that must exist in the normal run log before the
+    # completion condition is accepted.
+    [string]$RequiredRunLogPattern,
+
+    [string]$CompletionDescription = "requested completion condition"
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+function Test-LogPattern {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path,
+
+        [Parameter(Mandatory)]
+        [regex]$Pattern
+    )
+
+    if (-not [System.IO.File]::Exists($Path)) {
+        return $false
+    }
+
+    $stream = $null
+    $reader = $null
+    try {
+        $stream = [System.IO.File]::Open(
+            $Path,
+            [System.IO.FileMode]::Open,
+            [System.IO.FileAccess]::Read,
+            [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+        )
+        $reader = [System.IO.StreamReader]::new($stream)
+        $stream = $null
+        return $Pattern.IsMatch($reader.ReadToEnd())
+    } catch [System.IO.IOException] {
+        return $false
+    } finally {
+        if ($null -ne $reader) {
+            $reader.Dispose()
+        } elseif ($null -ne $stream) {
+            $stream.Dispose()
+        }
+    }
+}
+
+if ($MeasurementProfile -and $PerformanceProfile) {
+    throw "-MeasurementProfile and -PerformanceProfile cannot be combined."
+}
+$profileEnabled = $MeasurementProfile -or $PerformanceProfile
+$profileSwitchName = if ($PerformanceProfile) { "PerformanceProfile" } else { "MeasurementProfile" }
+$hasCompletionPath = -not [string]::IsNullOrWhiteSpace($CompletionLogPath)
+$hasCompletionPattern = -not [string]::IsNullOrWhiteSpace($CompletionLogPattern)
+if ($hasCompletionPath -ne $hasCompletionPattern) {
+    throw "-CompletionLogPath and -CompletionLogPattern must be supplied together."
+}
+$completionEnabled = $hasCompletionPath
+if (-not [string]::IsNullOrWhiteSpace($RequiredRunLogPattern) -and -not $completionEnabled) {
+    throw "-RequiredRunLogPattern requires -CompletionLogPath and -CompletionLogPattern."
+}
+if ($completionEnabled -and $profileEnabled) {
+    throw "Log completion cannot be combined with a measurement or performance profile."
+}
+$completionRegex = $null
+$requiredRunRegex = $null
+try {
+    if ($completionEnabled) {
+        $completionRegex = [regex]::new(
+            $CompletionLogPattern,
+            [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
+        )
+    }
+    if (-not [string]::IsNullOrWhiteSpace($RequiredRunLogPattern)) {
+        $requiredRunRegex = [regex]::new(
+            $RequiredRunLogPattern,
+            [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
+        )
+    }
+} catch [System.ArgumentException] {
+    throw "Invalid completion regular expression: $($_.Exception.Message)"
+}
 
 if (($DisableTiledSharedMemory -or $DisableBindlessResources -or $UseFuzzyAlphaEpsilon) -and
     $GpuBackend -ne "d3d12") {
@@ -132,11 +227,11 @@ if ($DisableTextureOverrides -and -not [string]::IsNullOrWhiteSpace($TextureOver
     throw "-DisableTextureOverrides cannot be combined with -TextureOverrideDirectory."
 }
 $introSkipLevels = @("SP_02", "SP_04")
-if (-not $MeasurementProfile -and $TraceGpuFrameAfterIntroSeconds -gt 0 -and
+if (-not $profileEnabled -and $TraceGpuFrameAfterIntroSeconds -gt 0 -and
     ($Level -notin $introSkipLevels -or $KeepIntro)) {
     throw "-TraceGpuFrameAfterIntroSeconds requires the automatic SP_02 or SP_04 intro skip."
 }
-if (-not $MeasurementProfile -and $StickScript -and
+if (-not $profileEnabled -and $StickScript -and
     ($Level -notin $introSkipLevels -or $KeepIntro)) {
     throw "-StickScript requires the automatic SP_02 or SP_04 intro skip."
 }
@@ -146,55 +241,68 @@ if (($SurveyTarget -or $SurveyTargetLabel) -and -not $Survey) {
 if ($Survey -and $NativeRenderMode -ne "overlay") {
     throw "-Survey requires -NativeRenderMode overlay."
 }
-if (-not $MeasurementProfile -and $StickScriptAfterIntroSeconds -gt 0 -and -not $StickScript) {
+if (-not $profileEnabled -and $StickScriptAfterIntroSeconds -gt 0 -and -not $StickScript) {
     throw "-StickScriptAfterIntroSeconds requires -StickScript."
 }
 if ($HighDpiAware -and [Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
     throw "-HighDpiAware requires Windows."
+}
+if (-not [string]::IsNullOrWhiteSpace($PackageOverlayLevel) -and -not $SkipCampaignStart) {
+    throw "-PackageOverlayLevel requires -SkipCampaignStart so --campaign_level cannot override it."
+}
+if ($SkipCampaignStart -and ($profileEnabled -or $CampaignHoldMilliseconds -gt 0)) {
+    throw "-SkipCampaignStart cannot be combined with profiles or -CampaignHoldMilliseconds."
 }
 $measurementStickScript =
     "ly=32767@8000;@2000;rx=24000@300;@1500;rx=24000@300;@1500;" +
     "rx=24000@300;@1500;rx=24000@300;@1500;rx=24000@200;@1500;" +
     "ry=-24000@300;@1500;ry=-24000@300;@1500;ry=-24000@300;@1500;" +
     "ry=-24000@200;@1500"
-if ($MeasurementProfile) {
+if ($profileEnabled) {
     if ($GpuBackend -eq "auto") {
-        throw "-MeasurementProfile requires -GpuBackend d3d12 or vulkan."
+        throw "-$profileSwitchName requires -GpuBackend d3d12 or vulkan."
     }
     if ($PSBoundParameters.ContainsKey("Level") -and $Level -ne "SP_02") {
-        throw "-MeasurementProfile uses the fixed SP_02 route."
+        throw "-$profileSwitchName uses the fixed SP_02 route."
     }
     if ($KeepIntro) {
-        throw "-MeasurementProfile requires the confirmed SP_02 intro skip."
+        throw "-$profileSwitchName requires the confirmed SP_02 intro skip."
     }
     if ($NativeRenderMode -ne "off") {
-        throw "-MeasurementProfile requires -NativeRenderMode off."
+        throw "-$profileSwitchName requires -NativeRenderMode off."
     }
     if ($PSBoundParameters.ContainsKey("ResolutionScale") -and $ResolutionScale -ne 1) {
-        throw "-MeasurementProfile requires -ResolutionScale 1."
+        if ($MeasurementProfile) {
+            throw "-MeasurementProfile requires -ResolutionScale 1."
+        }
+        if ($ResolutionScale -notin @(2, 4)) {
+            throw "-PerformanceProfile supports -ResolutionScale 1, 2, or 4."
+        }
     }
     if ($ReadbackResolve -ne "fast") {
-        throw "-MeasurementProfile fixes -ReadbackResolve fast."
+        throw "-$profileSwitchName fixes -ReadbackResolve fast."
     }
     if ($StickScript -or $StickScriptAfterIntroSeconds -gt 0) {
-        throw "-MeasurementProfile owns the fixed stick route."
+        throw "-$profileSwitchName owns the fixed stick route."
     }
     if (-not [string]::IsNullOrWhiteSpace($TextureOverrideDirectory)) {
-        throw "-MeasurementProfile disables texture overrides."
+        throw "-$profileSwitchName disables texture overrides."
     }
     if ($CampaignHoldMilliseconds -gt 0 -or $HighDpiAware -or
         $DisableTiledSharedMemory -or $DisableBindlessResources -or
         $UseFuzzyAlphaEpsilon -or $RefreshSharedMemoryEachFrame -or
         $TraceGpuFrameAfterIntroSeconds -gt 0 -or $Survey -or
         $ExtraSettings.Count -gt 0) {
-        throw "-MeasurementProfile cannot be combined with rendering, route, or settings variations."
+        throw "-$profileSwitchName cannot be combined with rendering, route, or settings variations."
     }
 
     $managedArguments = @(
         "auto_skip_mission_intro",
         "bfbc2_measurement_digest",
         "bfbc2_measurement_digest_checkpoints",
+        "bfbc2_measurement_report_duration_seconds",
         "bfbc2_measurement_report_path",
+        "bfbc2_measurement_report_start_swap",
         "bfbc2_native_render_mode",
         "campaign_level",
         "d3d12_gpu_timestamp_buckets",
@@ -222,7 +330,7 @@ if ($MeasurementProfile) {
             $name = $name.Substring(3)
         }
         if ($name -in $managedArguments) {
-            throw "-MeasurementProfile owns --$name; use the profile parameter instead."
+            throw "-$profileSwitchName owns --$name; use the profile parameter instead."
         }
     }
     $managedEnvironmentVariables = @(
@@ -236,13 +344,15 @@ if ($MeasurementProfile) {
     )
     if ($environmentOverrides.Count -gt 0) {
         throw (
-            "-MeasurementProfile cannot override ambient runtime settings. Unset: " +
+            "-$profileSwitchName cannot override ambient runtime settings. Unset: " +
             ($environmentOverrides -join ", ")
         )
     }
 
     $Level = "SP_02"
-    $ResolutionScale = 1
+    if ($MeasurementProfile) {
+        $ResolutionScale = 1
+    }
     $DisableTextureOverrides = $true
     $DisableMnkMode = $true
     $StickScript = $measurementStickScript
@@ -262,7 +372,7 @@ if ($TraceGuestMemory -and $null -ne $guestMemoryEnvironment -and
     throw "REX_GUEST_PHYSICAL_MEMORY_TRACE takes precedence over -TraceGuestMemory. Unset it or use true, 1, or yes."
 }
 $explicitResolutionScale =
-    $MeasurementProfile -or $PSBoundParameters.ContainsKey("ResolutionScale")
+    $profileEnabled -or $PSBoundParameters.ContainsKey("ResolutionScale")
 if ($explicitResolutionScale) {
     $conflictingScaleEnvironment = @(
         foreach ($name in @("REX_RESOLUTION_SCALE", "REX_DRAW_RESOLUTION_SCALE_X", "REX_DRAW_RESOLUTION_SCALE_Y")) {
@@ -382,21 +492,38 @@ try {
         "--game_data_root=`"$resolvedGameDataRoot`""
         "--gameplay_test_settings_root=`"$settingsDirectory`""
         "--skip_splash=true"
-        "--auto_start_campaign=true"
-        "--campaign_level=$Level"
-        "--auto_start_campaign_hold_ms=$CampaignHoldMilliseconds"
         "--no-fullscreen"
         "--resolution_scale=$ResolutionScale"
         "--readback_resolve=$($ReadbackResolve.ToLowerInvariant())"
         "--presenter_present_cadence_log=true"
     )
-    if ($MeasurementProfile) {
+    if ($SkipCampaignStart) {
+        $arguments += "--auto_start_campaign=false"
+        if (-not [string]::IsNullOrWhiteSpace($PackageOverlayLevel)) {
+            $arguments += "--package_overlay_level=$PackageOverlayLevel"
+        }
+    } else {
+        $arguments += @(
+            "--auto_start_campaign=true"
+            "--campaign_level=$Level"
+            "--auto_start_campaign_hold_ms=$CampaignHoldMilliseconds"
+        )
+    }
+    if ($profileEnabled) {
         $arguments += "--no-vsync"
         $arguments += "--no-d3d12_present_frame_limiter"
         $arguments += "--no-vblank_no_vsync_use_present_limiter"
         $arguments += "--vblank_host_clock_pacing=true"
         $arguments += "--bfbc2_measurement_digest=true"
-        $arguments += "--bfbc2_measurement_digest_checkpoints=3000,6000,9000"
+        if ($MeasurementProfile) {
+            $arguments += "--bfbc2_measurement_digest_checkpoints=3000,6000,9000"
+            $arguments += "--bfbc2_measurement_report_start_swap=0"
+            $arguments += "--bfbc2_measurement_report_duration_seconds=0"
+        } else {
+            $arguments += "--bfbc2_measurement_digest_checkpoints=9000"
+            $arguments += "--bfbc2_measurement_report_start_swap=1800"
+            $arguments += "--bfbc2_measurement_report_duration_seconds=60"
+        }
         $arguments += "--bfbc2_measurement_report_path=`"$measurementReportFile`""
         $arguments += "--d3d12_gpu_timestamp_buckets=true"
         $arguments += "--vulkan_gpu_timestamp_buckets=true"
@@ -442,7 +569,7 @@ try {
         if ($NativeRenderAllowSubstituteMaterials) {
             $arguments += "--bfbc2_native_render_allow_substitute_materials=true"
         }
-    } elseif ($MeasurementProfile) {
+    } elseif ($profileEnabled) {
         $arguments += "--bfbc2_native_render_mode=off"
     }
     if ($DisableTiledSharedMemory) {
@@ -536,6 +663,10 @@ try {
         Write-Host "  Profile:    R0 measurement (vsync off, uncapped, 1000 Hz no-vsync guest cadence)"
         Write-Host "  Digests:    guest state and presented source at swaps 3000, 6000, and 9000"
         Write-Host "  Report:     $measurementReportFile"
+    } elseif ($PerformanceProfile) {
+        Write-Host "  Profile:    performance comparison (vsync off, uncapped, 1000 Hz no-vsync guest cadence)"
+        Write-Host "  Window:     60 seconds after swap 1800; startup and the fixed route are excluded"
+        Write-Host "  Report:     $measurementReportFile"
     }
     if ($NativeRenderMode -ne "off") {
         Write-Host "  Native:     $NativeRenderMode (full emulated stream preserved)"
@@ -615,6 +746,9 @@ try {
     $abortReport = Join-Path $RepoRoot "bfbc2_abort_report.txt"
     $arguments += "--log_file=`"$logFile`""
     Write-Host "  Log:        $logFile"
+    if ($completionEnabled) {
+        Write-Host "  Complete:   $CompletionDescription"
+    }
 
     $processStartTime = [DateTime]::UtcNow
     $previousCompatLayer = [Environment]::GetEnvironmentVariable("__COMPAT_LAYER", "Process")
@@ -645,7 +779,46 @@ try {
     }
     Write-Host "  Process:    $($process.Id)"
     $measurementCompleted = $false
-    if ($MeasurementProfile) {
+    $completionMatched = $false
+    if ($completionEnabled) {
+        $waitTimer = [System.Diagnostics.Stopwatch]::StartNew()
+        try {
+            while ($true) {
+                if (Test-LogPattern -Path $CompletionLogPath -Pattern $completionRegex) {
+                    $completionMatched = $true
+                    break
+                }
+                if ($process.WaitForExit(250)) {
+                    break
+                }
+                if ($waitTimer.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+                    break
+                }
+            }
+            if (-not $completionMatched) {
+                $completionMatched =
+                    Test-LogPattern -Path $CompletionLogPath -Pattern $completionRegex
+            }
+            if ($completionMatched) {
+                $process.Refresh()
+                if (-not $process.HasExited) {
+                    Stop-Process -Id $process.Id
+                    $process.WaitForExit()
+                }
+            }
+        } catch {
+            $process.Refresh()
+            if (-not $process.HasExited) {
+                Stop-Process -Id $process.Id
+                $process.WaitForExit()
+            }
+            throw
+        } finally {
+            $waitTimer.Stop()
+        }
+        $process.Refresh()
+        $timedOut = -not $completionMatched -and -not $process.HasExited
+    } elseif ($profileEnabled) {
         $waitTimer = [System.Diagnostics.Stopwatch]::StartNew()
         try {
             while (-not $process.WaitForExit(1000)) {
@@ -722,9 +895,22 @@ try {
     }
 
     if ($timedOut) {
+        if ($completionEnabled) {
+            throw "$CompletionDescription timed out after $TimeoutSeconds seconds " +
+                "(completion log: $CompletionLogPath; run log: $logFile)."
+        }
         throw "BFBC2 gameplay test timed out after $TimeoutSeconds seconds (log: $logFile)."
     }
-    if ($MeasurementProfile -and -not $measurementCompleted) {
+    if ($completionMatched) {
+        if ($null -ne $requiredRunRegex -and
+            -not (Test-LogPattern -Path $logFile -Pattern $requiredRunRegex)) {
+            throw "$CompletionDescription matched, but its required run-log evidence is missing " +
+                "(completion log: $CompletionLogPath; run log: $logFile)."
+        }
+        Write-Host "  Complete:   $CompletionDescription"
+        return
+    }
+    if ($profileEnabled -and -not $measurementCompleted) {
         throw "BFBC2 exited before completing the measurement report: $measurementReportFile"
     }
     if ($measurementCompleted) {
@@ -742,6 +928,10 @@ try {
             default { "unclassified" }
         }
         throw "BFBC2 exited with code $code [$kind] (log: $logFile)."
+    }
+    if ($completionEnabled) {
+        throw "BFBC2 exited before $CompletionDescription " +
+            "(completion log: $CompletionLogPath; run log: $logFile)."
     }
 } finally {
     if ($createdSettingsFile -and (Test-Path -LiteralPath $settingsPath -PathType Leaf)) {

@@ -9,7 +9,9 @@ Describe "Start-GameplayTest" {
             "REX_AUTO_SKIP_MISSION_INTRO",
             "REX_BFBC2_MEASUREMENT_DIGEST",
             "REX_BFBC2_MEASUREMENT_DIGEST_CHECKPOINTS",
+            "REX_BFBC2_MEASUREMENT_REPORT_DURATION_SECONDS",
             "REX_BFBC2_MEASUREMENT_REPORT_PATH",
+            "REX_BFBC2_MEASUREMENT_REPORT_START_SWAP",
             "REX_BFBC2_NATIVE_RENDER_MODE",
             "REX_BFBC2_REGPU_GUEST_VBLANK_HZ",
             "REX_CAMPAIGN_LEVEL",
@@ -69,6 +71,9 @@ Describe "Start-GameplayTest" {
             AlterSnapshot = $false
             CompatLayerAtLaunch = $null
             MeasurementReportPath = $null
+            CompletionLogPath = $null
+            CompletionLogContent = $null
+            RunLogContent = $null
             Process = $null
         }
         $global:bfbc2LauncherTest.Process = [pscustomobject]@{
@@ -85,6 +90,14 @@ Describe "Start-GameplayTest" {
                     "changed by process"
                 )
                 $global:bfbc2LauncherTest.AlterSnapshot = $false
+            }
+            if ($milliseconds -ge 0 -and
+                $null -ne $global:bfbc2LauncherTest.CompletionLogContent) {
+                [System.IO.File]::WriteAllText(
+                    $global:bfbc2LauncherTest.CompletionLogPath,
+                    $global:bfbc2LauncherTest.CompletionLogContent
+                )
+                $global:bfbc2LauncherTest.CompletionLogContent = $null
             }
             if ($global:bfbc2LauncherTest.Timeout -and $milliseconds -ge 0) {
                 return $false
@@ -120,6 +133,19 @@ Describe "Start-GameplayTest" {
                 [System.IO.File]::WriteAllText(
                     $global:bfbc2LauncherTest.MeasurementReportPath,
                     '{"complete":true,"frame_count":9000}'
+                )
+            }
+            $runLogArgument = @($ArgumentList | Where-Object {
+                $_ -like "--log_file=*"
+            })
+            if ($runLogArgument.Count -gt 0 -and
+                $null -ne $global:bfbc2LauncherTest.RunLogContent) {
+                $runLogPath = $runLogArgument[0].Substring(
+                    "--log_file=".Length
+                ).Trim('"')
+                [System.IO.File]::WriteAllText(
+                    $runLogPath,
+                    $global:bfbc2LauncherTest.RunLogContent
                 )
             }
             if ($global:bfbc2LauncherTest.LaunchFailure) {
@@ -241,6 +267,8 @@ Describe "Start-GameplayTest" {
         ($arguments -contains "--bfbc2_measurement_digest=true") | Should Be $true
         ($arguments -contains `
             "--bfbc2_measurement_digest_checkpoints=3000,6000,9000") | Should Be $true
+        ($arguments -contains "--bfbc2_measurement_report_start_swap=0") | Should Be $true
+        ($arguments -contains "--bfbc2_measurement_report_duration_seconds=0") | Should Be $true
         ($arguments -match '^--bfbc2_measurement_report_path=".+"$').Count |
             Should Be 1
         ($arguments -contains "--d3d12_gpu_timestamp_buckets=true") | Should Be $true
@@ -257,6 +285,27 @@ Describe "Start-GameplayTest" {
         ($arguments -contains "--vblank_no_vsync_use_present_limiter=true") | Should Be $false
     }
 
+    It "uses a 60-second steady-state performance profile at the requested scale" {
+        & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+            -PerformanceProfile -GpuBackend d3d12 -ResolutionScale 4
+
+        $arguments = $global:bfbc2LauncherTest.LaunchArguments
+        ($arguments -contains "--campaign_level=SP_02") | Should Be $true
+        ($arguments -contains "--gpu_backend=d3d12") | Should Be $true
+        ($arguments -contains "--resolution_scale=4") | Should Be $true
+        ($arguments -contains "--draw_resolution_scale_x=4") | Should Be $true
+        ($arguments -contains "--draw_resolution_scale_y=4") | Should Be $true
+        ($arguments -contains "--bfbc2_measurement_digest=true") | Should Be $true
+        ($arguments -contains "--bfbc2_measurement_digest_checkpoints=9000") | Should Be $true
+        ($arguments -contains "--bfbc2_measurement_report_start_swap=1800") | Should Be $true
+        ($arguments -contains "--bfbc2_measurement_report_duration_seconds=60") | Should Be $true
+        ($arguments -match '^--bfbc2_measurement_report_path=".+"$').Count |
+            Should Be 1
+        ($arguments -contains "--gameplay_stick_script_after_intro_ms=3000") | Should Be $true
+        ($arguments -contains "--no-vsync") | Should Be $true
+        ($arguments -contains "--no-texture_overrides") | Should Be $true
+    }
+
     It "stops successfully when the final measurement report is complete" {
         $global:bfbc2LauncherTest.Timeout = $true
 
@@ -269,6 +318,73 @@ Describe "Start-GameplayTest" {
         }
     }
 
+    It "stops successfully when a required completion log condition is met" {
+        $completionLog = Join-Path $script:fixtureRoot "regpu.log"
+        $global:bfbc2LauncherTest.Timeout = $true
+        $global:bfbc2LauncherTest.CompletionLogPath = $completionLog
+        $global:bfbc2LauncherTest.CompletionLogContent =
+            "[ 4.2] static shaders: 42 new, 0 to compile"
+        $global:bfbc2LauncherTest.RunLogContent =
+            "ReGPU shader precache found 42 unique shaders in 1 database(s)"
+
+        & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+            -CompletionLogPath $completionLog `
+            -CompletionLogPattern "static shaders: [0-9]+ new, 0 to compile" `
+            -RequiredRunLogPattern "shader precache found 42 unique shaders" `
+            -CompletionDescription "shader prewarm" -TimeoutSeconds 10
+
+        $global:bfbc2LauncherTest.Process.HasExited | Should Be $true
+        Assert-MockCalled Stop-Process -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Id -eq $global:bfbc2LauncherTest.Process.Id
+        }
+    }
+
+    It "rejects incomplete or unsupported completion configuration" {
+        $completionLog = Join-Path $script:fixtureRoot "regpu.log"
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -CompletionLogPath $completionLog } |
+            Should Throw "must be supplied together"
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -RequiredRunLogPattern "required" } |
+            Should Throw "requires -CompletionLogPath"
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -CompletionLogPath $completionLog -CompletionLogPattern "[" } |
+            Should Throw "Invalid completion regular expression"
+        $global:bfbc2LauncherTest.LaunchArguments.Count | Should Be 0
+    }
+
+    It "rejects completion when required run-log evidence is absent" {
+        $completionLog = Join-Path $script:fixtureRoot "regpu.log"
+        $global:bfbc2LauncherTest.Timeout = $true
+        $global:bfbc2LauncherTest.CompletionLogPath = $completionLog
+        $global:bfbc2LauncherTest.CompletionLogContent = "prewarm complete"
+
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -CompletionLogPath $completionLog -CompletionLogPattern "prewarm complete" `
+              -RequiredRunLogPattern "scanner evidence" `
+              -CompletionDescription "shader prewarm" -TimeoutSeconds 10 } |
+            Should Throw "required run-log evidence is missing"
+        $global:bfbc2LauncherTest.Process.HasExited | Should Be $true
+    }
+
+    It "supports a preparation-only package overlay without a campaign" {
+        & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+            -PackageOverlayLevel "levels/mp_001" -SkipCampaignStart -KeepIntro
+
+        $arguments = $global:bfbc2LauncherTest.LaunchArguments
+        ($arguments -contains "--package_overlay_level=levels/mp_001") | Should Be $true
+        ($arguments -contains "--auto_start_campaign=false") | Should Be $true
+        ($arguments -match "^--campaign_level=").Count | Should Be 0
+        ($arguments -contains "--no-auto_skip_mission_intro") | Should Be $true
+    }
+
+    It "rejects a package overlay that a campaign would override" {
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -PackageOverlayLevel "levels/mp_001" } |
+            Should Throw "requires -SkipCampaignStart"
+        $global:bfbc2LauncherTest.LaunchArguments.Count | Should Be 0
+    }
+
     It "rejects attempts to vary measurement-profile invariants" {
         { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
               -MeasurementProfile } |
@@ -276,6 +392,12 @@ Describe "Start-GameplayTest" {
         { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
               -MeasurementProfile -GpuBackend d3d12 -Level SP_04 } |
             Should Throw "uses the fixed SP_02 route"
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -MeasurementProfile -PerformanceProfile -GpuBackend d3d12 } |
+            Should Throw "cannot be combined"
+        { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
+              -PerformanceProfile -GpuBackend d3d12 -ResolutionScale 3 } |
+            Should Throw "supports -ResolutionScale 1, 2, or 4"
         { & $launcher -GameDataRoot $script:gameRoot -ExecutablePath $script:executable `
               -MeasurementProfile -GpuBackend d3d12 -ReadbackResolve full } |
             Should Throw "fixes -ReadbackResolve fast"

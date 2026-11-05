@@ -28,9 +28,11 @@ int main() {
   const auto percentiles =
       bfbc2::CalculateMeasurementPercentiles(timing_samples);
   CHECK(percentiles.has_value());
+  CHECK(std::abs(percentiles->mean - 3.0) < 0.000001);
   CHECK(std::abs(percentiles->median - 3.0) < 0.000001);
   CHECK(std::abs(percentiles->p95 - 4.8) < 0.000001);
   CHECK(std::abs(percentiles->p99 - 4.96) < 0.000001);
+  CHECK(std::abs(percentiles->maximum - 5.0) < 0.000001);
   CHECK(!bfbc2::CalculateMeasurementPercentiles({}));
   const std::array<double, 1> invalid_timing = {
       std::numeric_limits<double>::quiet_NaN()};

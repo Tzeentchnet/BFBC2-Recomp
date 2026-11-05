@@ -17,6 +17,7 @@
 #include <iterator>
 #include <limits>
 #include <locale>
+#include <numeric>
 #include <sstream>
 #include <system_error>
 
@@ -41,6 +42,17 @@
 REXCVAR_DEFINE_STRING(
     bfbc2_measurement_report_path, "", "BFBC2/Measurement",
     "Path for the atomic JSON report written at measurement checkpoints")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(
+    bfbc2_measurement_report_start_swap, 0, "BFBC2/Measurement",
+    "Start collecting report metrics after this guest swap (0 = process start)")
+    .range(0, 1000000)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(bfbc2_measurement_report_duration_seconds, 0,
+                     "BFBC2/Measurement",
+                     "Complete the report after this many measured wall-clock "
+                     "seconds (0 = final checkpoint)")
+    .range(0, 3600)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 namespace bfbc2 {
@@ -180,10 +192,14 @@ std::optional<MeasurementPercentiles> CalculateMeasurementPercentiles(
     sorted.push_back(sample);
   }
   std::sort(sorted.begin(), sorted.end());
+  const double mean = std::accumulate(sorted.begin(), sorted.end(), 0.0) /
+                      double(sorted.size());
   return MeasurementPercentiles{
+      mean,
       Percentile(sorted, 0.5),
       Percentile(sorted, 0.95),
       Percentile(sorted, 0.99),
+      sorted.back(),
   };
 }
 
@@ -241,10 +257,23 @@ bool MeasurementReport::Start(rex::Runtime& runtime, std::string backend,
   thread_cpu_supported_ = true;
 #endif
   final_swap_ = checkpoints.back();
-  start_time_ = Clock::now();
+  measurement_start_swap_ =
+      uint64_t(REXCVAR_GET(bfbc2_measurement_report_start_swap));
+  measurement_duration_seconds_ =
+      double(REXCVAR_GET(bfbc2_measurement_report_duration_seconds));
+  requested_resolution_scale_ =
+      std::clamp(rex::cvar::Query<int32_t>("resolution_scale"), 1, 7);
+  if (measurement_start_swap_ >= final_swap_) {
+    REXLOG_ERROR(
+        "[Measurement] report start swap {} must be before final checkpoint {}",
+        measurement_start_swap_, final_swap_);
+    Reset();
+    return false;
+  }
   started_ = true;
-  SampleThreadCpu(true);
-  SampleGpuMemory();
+  if (!measurement_start_swap_) {
+    BeginMeasurementWindow();
+  }
 
   if (!report_path_.empty() && !WriteReport(0, false)) {
     Reset();
@@ -252,9 +281,10 @@ bool MeasurementReport::Start(rex::Runtime& runtime, std::string backend,
   }
   REXLOG_INFO(
       "[Measurement] report initialized for backend '{}' at '{}' "
-      "(final swap {}; ReGPU-only counters are reported missing)",
+      "(start after swap {}, duration {} seconds, final checkpoint {}; "
+      "ReGPU-only counters are reported missing)",
       backend_, report_path_.empty() ? "<log only>" : report_path_.string(),
-      final_swap_);
+      measurement_start_swap_, measurement_duration_seconds_, final_swap_);
   return true;
 }
 
@@ -266,15 +296,23 @@ void MeasurementReport::OnGuestFrame(
     return;
   }
 
+  output_width_ = observation.frontbuffer_width;
+  output_height_ = observation.frontbuffer_height;
+  if (!measurement_window_active_) {
+    if (swap_index <= measurement_start_swap_) {
+      return;
+    }
+    BeginMeasurementWindow();
+  }
+
   const Clock::time_point now = Clock::now();
+  ++measured_frame_count_;
   if (last_frame_time_) {
     frame_times_ms_.push_back(
         std::chrono::duration<double, std::milli>(now - *last_frame_time_)
             .count());
   }
   last_frame_time_ = now;
-  output_width_ = observation.frontbuffer_width;
-  output_height_ = observation.frontbuffer_height;
 
   if (swap_index == 1 ||
       swap_index % kThreadAndMemorySampleInterval == 0 || checkpoint) {
@@ -282,17 +320,27 @@ void MeasurementReport::OnGuestFrame(
     SampleGpuMemory();
   }
 
+  if (MeasurementDurationReached()) {
+    if (has_command_swap_observer_) {
+      duration_completion_pending_ = true;
+    } else {
+      SampleThreadCpu(false);
+      SampleGpuMemory();
+      WriteReport(swap_index, true);
+    }
+  }
 }
 
 void MeasurementReport::OnGuestCheckpoint(uint64_t swap_index) {
   if (!started_ || completed_ || has_command_swap_observer_) {
     return;
   }
-  WriteReport(swap_index, swap_index == final_swap_);
+  WriteReport(swap_index,
+              !measurement_duration_seconds_ && swap_index == final_swap_);
 }
 
 void MeasurementReport::OnCommandSwap(uint64_t swap_index, bool checkpoint) {
-  if (!started_ || completed_) {
+  if (!started_ || completed_ || !measurement_window_active_) {
     return;
   }
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
@@ -318,10 +366,14 @@ void MeasurementReport::OnCommandSwap(uint64_t swap_index, bool checkpoint) {
   }
 #endif
 
-  if (checkpoint) {
+  if (checkpoint || duration_completion_pending_) {
     SampleThreadCpu(false);
     SampleGpuMemory();
-    WriteReport(swap_index, swap_index == final_swap_);
+    const bool complete =
+        duration_completion_pending_ ||
+        (!measurement_duration_seconds_ && swap_index == final_swap_);
+    WriteReport(swap_index, complete);
+    duration_completion_pending_ = false;
   }
 }
 
@@ -329,12 +381,44 @@ void MeasurementReport::Shutdown(uint64_t guest_swap_count) {
   if (!started_) {
     return;
   }
-  if (!completed_ && guest_swap_count) {
+  if (!completed_ && guest_swap_count && measurement_window_active_) {
     SampleThreadCpu(false);
     SampleGpuMemory();
     WriteReport(guest_swap_count, false);
   }
   Reset();
+}
+
+void MeasurementReport::BeginMeasurementWindow() {
+  measurement_window_active_ = true;
+  duration_completion_pending_ = false;
+  measured_frame_count_ = 0;
+  last_frame_time_.reset();
+  frame_times_ms_.clear();
+  thread_records_.clear();
+  draw_count_ = 0;
+  resolve_count_ = 0;
+  texture_upload_bytes_ = 0;
+  deferred_buffer_copy_bytes_ = 0;
+  gpu_time_us_ = 0;
+  gpu_time_samples_ = 0;
+  dedicated_memory_available_ = false;
+  shared_memory_available_ = false;
+  peak_dedicated_memory_bytes_ = 0;
+  peak_shared_memory_bytes_ = 0;
+  gpu_memory_missing_reason_.clear();
+  SampleThreadCpu(true);
+  SampleGpuMemory();
+  start_time_ = Clock::now();
+  REXLOG_INFO(
+      "[Measurement] report window started after swap {} for {} seconds",
+      measurement_start_swap_, measurement_duration_seconds_);
+}
+
+bool MeasurementReport::MeasurementDurationReached() const {
+  return measurement_window_active_ && measurement_duration_seconds_ > 0.0 &&
+         std::chrono::duration<double>(Clock::now() - start_time_).count() >=
+             measurement_duration_seconds_;
 }
 
 void MeasurementReport::SampleThreadCpu(bool baseline) {
@@ -512,17 +596,18 @@ bool MeasurementReport::WriteReport(uint64_t swap_index, bool complete) {
       CalculateMeasurementPercentiles(frame_times_ms_);
   REXLOG_INFO(
       "[Measurement] report swap={} complete={} frame_samples={} "
-      "median_ms={} p95_ms={} p99_ms={} gpu_mean_ms={} draws={} resolves={} "
-      "path='{}'",
+      "average_fps={} median_ms={} p95_ms={} p99_ms={} gpu_mean_ms={} "
+      "draws={} resolves={} path='{}'",
       swap_index, complete, frame_times_ms_.size(),
-      frame_percentiles ? std::to_string(frame_percentiles->median)
-                        : "missing",
+      frame_percentiles && frame_percentiles->mean > 0.0
+          ? std::to_string(1000.0 / frame_percentiles->mean)
+          : "missing",
+      frame_percentiles ? std::to_string(frame_percentiles->median) : "missing",
       frame_percentiles ? std::to_string(frame_percentiles->p95) : "missing",
       frame_percentiles ? std::to_string(frame_percentiles->p99) : "missing",
-      gpu_time_samples_
-          ? std::to_string(double(gpu_time_us_) /
-                           double(gpu_time_samples_) / 1000.0)
-          : "missing",
+      gpu_time_samples_ ? std::to_string(double(gpu_time_us_) /
+                                         double(gpu_time_samples_) / 1000.0)
+                        : "missing",
       counter_metrics_available_ ? std::to_string(draw_count_) : "missing",
       counter_metrics_available_ ? std::to_string(resolve_count_) : "missing",
       report_path_.empty() ? "<log only>" : report_path_.string());
@@ -536,7 +621,9 @@ std::string MeasurementReport::BuildReportJson(uint64_t swap_index,
   output.imbue(std::locale::classic());
   output << std::setprecision(9);
   const double wall_seconds =
-      std::chrono::duration<double>(Clock::now() - start_time_).count();
+      measurement_window_active_
+          ? std::chrono::duration<double>(Clock::now() - start_time_).count()
+          : 0.0;
   const auto frame_percentiles =
       CalculateMeasurementPercentiles(frame_times_ms_);
 
@@ -546,6 +633,11 @@ std::string MeasurementReport::BuildReportJson(uint64_t swap_index,
          << "  \"backend\":" << JsonString(backend_) << ",\n"
          << "  \"final_swap\":" << final_swap_ << ",\n"
          << "  \"frame_count\":" << swap_index << ",\n"
+         << "  \"measurement_window\":{\"start_after_swap\":"
+         << measurement_start_swap_
+         << ",\"target_duration_seconds\":" << measurement_duration_seconds_
+         << ",\"started\":" << (measurement_window_active_ ? "true" : "false")
+         << ",\"measured_frame_count\":" << measured_frame_count_ << "},\n"
          << "  \"wall_time_seconds\":" << wall_seconds << ",\n"
          << "  \"output\":";
   if (output_width_ && output_height_) {
@@ -554,16 +646,48 @@ std::string MeasurementReport::BuildReportJson(uint64_t swap_index,
   } else {
     WriteMissingMetric(output, "no guest frame dimensions were observed");
   }
+  output << ",\n  \"requested_render_resolution\":";
+  if (output_width_ && output_height_) {
+    output << "{\"status\":\"ok\",\"scale\":" << requested_resolution_scale_
+           << ",\"width\":"
+           << uint64_t(output_width_) * uint64_t(requested_resolution_scale_)
+           << ",\"height\":"
+           << uint64_t(output_height_) * uint64_t(requested_resolution_scale_)
+           << '}';
+  } else {
+    WriteMissingMetric(output, "no guest frame dimensions were observed");
+  }
   output << ",\n  \"frame_time_ms\":";
   if (frame_percentiles) {
     output << "{\"status\":\"ok\",\"samples\":" << frame_times_ms_.size()
+           << ",\"mean\":" << frame_percentiles->mean
            << ",\"median\":" << frame_percentiles->median
            << ",\"p95\":" << frame_percentiles->p95
-           << ",\"p99\":" << frame_percentiles->p99 << '}';
+           << ",\"p99\":" << frame_percentiles->p99
+           << ",\"maximum\":" << frame_percentiles->maximum << '}';
   } else {
     WriteMissingMetric(output, frame_times_ms_.empty()
                                    ? "fewer than two guest frames were observed"
                                    : "a frame-time sample was invalid");
+  }
+  output << ",\n  \"fps\":";
+  if (frame_percentiles && frame_percentiles->mean > 0.0 &&
+      frame_percentiles->median > 0.0 && frame_percentiles->p95 > 0.0 &&
+      frame_percentiles->p99 > 0.0 && frame_percentiles->maximum > 0.0) {
+    output << "{\"status\":\"ok\",\"average\":"
+           << 1000.0 / frame_percentiles->mean
+           << ",\"median_frame_time_equivalent\":"
+           << 1000.0 / frame_percentiles->median
+           << ",\"p95_frame_time_equivalent\":"
+           << 1000.0 / frame_percentiles->p95
+           << ",\"p99_frame_time_equivalent\":"
+           << 1000.0 / frame_percentiles->p99
+           << ",\"maximum_frame_time_equivalent\":"
+           << 1000.0 / frame_percentiles->maximum << '}';
+  } else {
+    WriteMissingMetric(output, frame_times_ms_.empty()
+                                   ? "fewer than two guest frames were observed"
+                                   : "a frame-time sample was zero or invalid");
   }
 
   output << ",\n  \"thread_cpu\":{\n";
@@ -598,6 +722,11 @@ std::string MeasurementReport::BuildReportJson(uint64_t swap_index,
                      ? double(aggregate_cpu) /
                            (wall_seconds * kFileTimeTicksPerSecond) * 100.0
                      : 0.0)
+             << ",\"aggregate_cpu_ms_per_frame\":"
+             << (measured_frame_count_
+                     ? double(aggregate_cpu) / kFileTimeTicksPerSecond *
+                           1000.0 / double(measured_frame_count_)
+                     : 0.0)
              << ",\"threads\":[";
       for (size_t thread_index = 0; thread_index < matches.size();
            ++thread_index) {
@@ -606,14 +735,19 @@ std::string MeasurementReport::BuildReportJson(uint64_t swap_index,
         }
         const ThreadRecord& record = *matches[thread_index];
         output << "{\"id\":" << record.id
-               << ",\"name\":" << JsonString(record.name)
-               << ",\"cpu_seconds\":"
+               << ",\"name\":" << JsonString(record.name) << ",\"cpu_seconds\":"
                << double(record.measured_cpu_time_100ns) /
                       kFileTimeTicksPerSecond
                << ",\"average_percent\":"
                << (wall_seconds > 0.0
                        ? double(record.measured_cpu_time_100ns) /
                              (wall_seconds * kFileTimeTicksPerSecond) * 100.0
+                       : 0.0)
+               << ",\"cpu_ms_per_frame\":"
+               << (measured_frame_count_
+                       ? double(record.measured_cpu_time_100ns) /
+                             kFileTimeTicksPerSecond * 1000.0 /
+                             double(measured_frame_count_)
                        : 0.0)
                << '}';
       }
@@ -719,7 +853,13 @@ void MeasurementReport::Reset() {
   thread_cpu_supported_ = false;
   started_ = false;
   completed_ = false;
+  measurement_window_active_ = false;
+  duration_completion_pending_ = false;
   final_swap_ = 0;
+  measurement_start_swap_ = 0;
+  measured_frame_count_ = 0;
+  measurement_duration_seconds_ = 0.0;
+  requested_resolution_scale_ = 1;
   output_width_ = 0;
   output_height_ = 0;
   start_time_ = {};

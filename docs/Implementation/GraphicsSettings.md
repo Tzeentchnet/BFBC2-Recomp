@@ -55,6 +55,23 @@ native size simultaneously. Resize or maximize the game window after it opens
 to use more of the screen; the presentation surface will resize, not prove
 the size of the game's internal targets.
 
+### ReGPU comparison scaling
+
+`Start-ReGPUTest.ps1 -PerformanceProfile -ResolutionScale 1|2|4` uses the
+same setting for the ReGPU comparison path. ReGPU does not expose a distinct
+internal draw-scale field. The BFBC2 adapter therefore multiplies
+`regpu::Config.width` and `height`, making ReGPU draw/output at 1280x720,
+2560x1440, or 5120x2880 while the existing host window remains 1280x720.
+This scales the whole ReGPU output path, including HUD and post-processing,
+whereas ReXGlue's control scales guest draw targets. Treat it as the closest
+available performance comparison rather than identical renderer semantics.
+
+The ReGPU startup log records both sizes, for example `output 5120x2880 at 4x
+scale (guest/host window 1280x720)`. Its renderer log must also say `scene at
+100% of 5120x2880`; otherwise the requested trial is invalid. The fixed
+performance profile and interpretation are documented in
+[testing](./Testing.md#60-second-resolution-performance-profile).
+
 On Windows with display scaling above 100%, the optional `-HighDpiAware`
 switch requests a high-DPI compatibility layer for the game process:
 
