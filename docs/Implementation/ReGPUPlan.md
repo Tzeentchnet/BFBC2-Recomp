@@ -1,9 +1,9 @@
 # BFBC2 ReGPU Feasibility and Integration Plan
 
-Last updated: 2026-11-04
+Last updated: 2026-11-10
 
-Status: proposed, default-off experimental track. ReXGlue D3D12/Vulkan remains
-the default renderer and visual oracle. This plan does not replace the
+Status: implemented, default-off experimental track. ReXGlue D3D12/Vulkan
+remains the default renderer and visual oracle. This plan does not replace the
 [native rendering plan](./NativeRenderingPlan.md), whose long-term purpose is
 to remove Xenos emulation through Frostbite-specific scene reconstruction.
 
@@ -44,29 +44,31 @@ the only renderer-related reason to take on that runtime migration.
 ### Game-agnostic implementation
 
 The implementation source of truth is
-[zer0ducksgiven/ReGPU `57143cb7`](https://github.com/zer0ducksgiven/ReGPU/tree/57143cb79e8dd4de7b776c70867313cd0b1862f2)
+[zer0ducksgiven/ReGPU `3fc85761`](https://github.com/zer0ducksgiven/ReGPU/tree/3fc857614b9d4db7f5e6e83bb03ce875f95e8b69)
 (MIT):
 
-- [`CMakeLists.txt`](https://github.com/zer0ducksgiven/ReGPU/blob/57143cb79e8dd4de7b776c70867313cd0b1862f2/CMakeLists.txt)
+- [`CMakeLists.txt`](https://github.com/zer0ducksgiven/ReGPU/blob/3fc857614b9d4db7f5e6e83bb03ce875f95e8b69/CMakeLists.txt)
   defines `REGPU_GUEST_ABI=rexglue`, optional FSR 3 and DLSS builds, and the
   Clang/D3D12 requirements.
-- [`include/regpu/regpu.h`](https://github.com/zer0ducksgiven/ReGPU/blob/57143cb79e8dd4de7b776c70867313cd0b1862f2/include/regpu/regpu.h)
+- [`include/regpu/regpu.h`](https://github.com/zer0ducksgiven/ReGPU/blob/3fc857614b9d4db7f5e6e83bb03ce875f95e8b69/include/regpu/regpu.h)
   defines the renderer configuration and host callback contract.
-- [`include/regpu/driver.h`](https://github.com/zer0ducksgiven/ReGPU/blob/57143cb79e8dd4de7b776c70867313cd0b1862f2/include/regpu/driver.h)
+- [`include/regpu/driver.h`](https://github.com/zer0ducksgiven/ReGPU/blob/3fc857614b9d4db7f5e6e83bb03ce875f95e8b69/include/regpu/driver.h)
   is the ReXGlue-facing bridge for ring setup, interrupts, refresh rate, live
   switches, and register MMIO.
-- [`src/gpu/renderer.cpp`](https://github.com/zer0ducksgiven/ReGPU/blob/57143cb79e8dd4de7b776c70867313cd0b1862f2/src/gpu/renderer.cpp)
+- [`src/gpu/renderer.cpp`](https://github.com/zer0ducksgiven/ReGPU/blob/3fc857614b9d4db7f5e6e83bb03ce875f95e8b69/src/gpu/renderer.cpp)
   implements D3D12 rendering, resolves, texture caching, frame pacing, and the
   temporal-input reconstruction.
-- [`src/gpu/hlsl.cpp`](https://github.com/zer0ducksgiven/ReGPU/blob/57143cb79e8dd4de7b776c70867313cd0b1862f2/src/gpu/hlsl.cpp)
+- [`src/gpu/hlsl.cpp`](https://github.com/zer0ducksgiven/ReGPU/blob/3fc857614b9d4db7f5e6e83bb03ce875f95e8b69/src/gpu/hlsl.cpp)
   contains the game-agnostic Xenos-to-HLSL translator and records unsupported
   memory exports.
-- [`src/gpu/fsr3.cpp`](https://github.com/zer0ducksgiven/ReGPU/blob/57143cb79e8dd4de7b776c70867313cd0b1862f2/src/gpu/fsr3.cpp)
-  and [`src/gpu/dlss.cpp`](https://github.com/zer0ducksgiven/ReGPU/blob/57143cb79e8dd4de7b776c70867313cd0b1862f2/src/gpu/dlss.cpp)
+- [`src/gpu/fsr3.cpp`](https://github.com/zer0ducksgiven/ReGPU/blob/3fc857614b9d4db7f5e6e83bb03ce875f95e8b69/src/gpu/fsr3.cpp)
+  and [`src/gpu/dlss.cpp`](https://github.com/zer0ducksgiven/ReGPU/blob/3fc857614b9d4db7f5e6e83bb03ce875f95e8b69/src/gpu/dlss.cpp)
   show the optional temporal-upscaler inputs and vendor runtime boundaries.
 
-Pin this exact standalone revision for the spike. Do not begin from a
-title-vendored fork. It was the repository head when this plan was audited.
+Pin this exact standalone revision. Do not begin from a title-vendored fork.
+It was the repository head when the mainline refresh was reviewed on
+2026-11-10. Dated results below that name `57143cb7` remain historical
+evidence from the prior pin; they have not been relabeled as new-pin results.
 
 The [native rendering plan](./NativeRenderingPlan.md#reference-and-licensing-boundary)
 records older ReGPU `5924641b` and PGR4-ReGPU `752dcff7` revisions as
@@ -87,10 +89,10 @@ is the primary title-integration reference:
   issue about 5,000 draws per frame.
 - Draw workers, early fences, asynchronous command-list splits, lean fetch,
   and direct dynamic buffers are enabled only with PGR4-specific evidence.
-- PGR4's current fork adds a 1 GiB texture budget, texture-pool fixes,
-  truthful-fence handling, and overwrite diagnostics that are not all present
-  in standalone ReGPU. These live in the vendored renderer, not in
-  `regpu_host.cpp`; the texture budget was not re-verified for this plan.
+- PGR4's fork introduced the 1 GiB texture budget, texture-pool fixes, and
+  truthful-fence work. The reviewed standalone `3fc85761` now contains the
+  generic texture-budget/eviction and fence/interrupt changes, but
+  title-coupled policies and measurements still must not be copied.
 - PGR4 forwards ReGPU's interrupt-lock callbacks to a real guest interrupt
   lock. BFBC2's no-op choice below is a deliberate divergence.
 - PGR4 currently disables its normal FSR 1 selection because menus were drawn
@@ -108,6 +110,56 @@ proves that the ReGPU host contract can be implemented on ReXGlue. That
 repository is GPL-3.0, so its adapter is behavioral reference only unless this
 project deliberately accepts the license obligation. Implement BFBC2's host
 bridge against ReGPU's MIT API and BFBC2's own ReXGlue interfaces.
+
+### Mainline refresh, 2026-11-10
+
+BFBC2 moved from `57143cb79e8dd4de7b776c70867313cd0b1862f2` to
+`3fc857614b9d4db7f5e6e83bb03ce875f95e8b69` after reviewing all 15
+intervening commits. The adopted upstream work includes:
+
+- texture eviction, free-block splitting, a default 1 GiB texture budget,
+  category memory reporting, and `REGPU_TEXTURE_BUDGET_MB` /
+  `REGPU_NO_TEXTURE_EVICT` controls;
+- host-GPU-complete fences, interrupt handling that no longer waits behind
+  those fences, worker-recorded occlusion queries, compile-thread wakeups for
+  parked shaders, and explicit pipeline-creation failures;
+- texture LOD modes, depth-only/color-surface interaction, upstream `k_16`
+  fallback support, gamma-signed plain-resolve fetches, compressed-cube
+  resolve exclusion, smaller vertex copies, and command replay at each new
+  view;
+- runtime fullscreen/MSAA setters; and
+- the Xenia-derived routine provenance and BSD-3-Clause notice added by the
+  new tip.
+
+All 11 BFBC2 ReGPU patches apply strictly, in filename order, to a fresh
+Windows checkout at the new pin. Nine patches are byte-identical to their
+old-pin versions. The R16 patch was rebased over upstream's new `k_16`
+entries while deliberately retaining BFBC2's native two-byte
+`DXGI_FORMAT_R16_UNORM` path and full terrain-height precision; upstream's
+rounded 16-to-8 decoder remains only the fallback. The dependent RGBA32F
+patch was rebased over that table. The new translation-affecting patch hash
+produces cache namespace
+`3fc857614b9d4db7f5e6e83bb03ce875f95e8b69-25d1d5f98690`.
+
+BFBC2 also defaults `REGPU_NO_SETTLED_SKIP` to `1`, so an opaque draw first
+encountered after the game is settled waits for its shader/pipeline rather
+than leaving a transient hole. `REGPU_NO_SETTLED_SKIP=0` is the explicit
+rollback. ReGPU's `LiveSwitch` treats every nonempty value, including `0`, as
+enabled, so the adapter removes that value from ReGPU's environment and logs
+the normalization. This policy does not disable the intentional first-use
+skip path for alpha-blended effects.
+
+Separately, official ReXGlue commit
+[`56cad34`](https://github.com/rexglue/rexglue-sdk/commit/56cad34b44557890ae4991cffe7aaa92432bb245)
+was adapted to the pinned Skate SDK as
+[`rexglue-physical-protect-range-validation.patch`](../../patches/rexglue-physical-protect-range-validation.patch).
+It validates both the translated parent range and physical alias before
+one-shot write-watch callbacks fire. The older SDK needs an additional
+`PhysicalHeap` friendship. A failed cross-region protection regression proves
+that the cached page remains valid and its deferred watch remains armed.
+The [upstream notes](../UpstreamNotes.md#regpu-integration-upstream-candidates)
+classify every remaining ReGPU patch as a focused PR, design issue, local
+diagnostic, or title policy; no upstream artifact was opened in this pass.
 
 ## Findings that drive this plan
 
@@ -216,6 +268,11 @@ Oracle data that depends on these tools must come from ReXGlue runs.
   that value by default while preserving `REGPU_TEXTURE_GAMMA=0` as a
   rollback. It uses `_putenv_s`, not only the Win32 environment API, because
   ReGPU reads the C-runtime environment through `getenv`.
+- Upstream can skip first-use alpha-blended draws and, once the game is
+  settled, opaque draws while their shaders or pipelines compile. BFBC2 keeps
+  blended-effect behavior but defaults `REGPU_NO_SETTLED_SKIP=1` to make
+  settled opaque draws wait. An explicit `0` restores upstream behavior
+  through the adapter normalization described above.
 - Fence timing that improves overlap can allow the title to overwrite memory
   before the host GPU consumes it. PGR4 needed overwrite tracing and a revised
   truthful-fence path.
@@ -316,8 +373,8 @@ Proposed dependency and cache locations:
   `<build>/_deps/fidelityfx-src` with only the FSR 1 shader headers and the
   license. ReGPU does not name a FidelityFX version; v2.0.0 through v2.4.0 all
   have the layout it checks, and v2.4.0 was chosen as the newest.
-- `cache/regpu/<ReGPU revision>/<title id>/` for ReGPU-owned shader and
-  pipeline caches.
+- `cache/regpu/<ReGPU revision>-<translation patch hash>/<title id>/` for
+  ReGPU-owned shader and pipeline caches.
 
 Do not share cache files with ReXGlue or between incompatible ReGPU revisions.
 
@@ -358,6 +415,9 @@ Runtime:
 - `Config::enhance=false`, `msaa=1`, `aspectW=aspectH=0`, and
   `upscaler=Off` during base bring-up. `uploadRingMB` stays at ReGPU's
   default until BFBC2 measurements justify a change.
+- Keep upstream's 1 GiB texture budget provisionally. Measure BFBC2 streaming
+  and eviction before setting a title-specific `REGPU_TEXTURE_BUDGET_MB`;
+  `REGPU_NO_TEXTURE_EVICT` is diagnostic only.
 - The active renderer, ReGPU revision, adapter, driver, output size, and
   every `REGPU_*` switch in effect are logged once.
 - After the first `driver::SetRefreshRate` call, the adapter reinstalls a
@@ -1183,9 +1243,11 @@ Tasks:
   `REGPU_NO_R16_TEXTURES=1`, `REGPU_565_R_HIGH=1`, and
   `REGPU_NO_TEXTURE_WEIGHTS=1`. Validate native Xenos `k_16` sampling,
   standalone `k_5_6_5` channel semantics, and 1D/2D texture weights across
-  levels, mips, collision, and shutdown. The missing geometry reproduced with
-  both CPU optimization switches rolled back, so do not treat it as an R6
-  regression.
+  levels, mips, collision, and shutdown. Upstream `3fc85761` now has an
+  8-bit `k_16` fallback, but BFBC2 intentionally retains native R16 upload so
+  terrain heightmaps do not lose precision. The missing geometry reproduced
+  with both CPU optimization switches rolled back, so do not treat it as an
+  R6 regression.
 - Validate the 256x32 RGBA32F writeback and resolved-fetch layout fix on
   broader routes, and measure its uncapped synchronization cost under R6. The
   first optimized SP_02 capture populated the
@@ -1523,6 +1585,68 @@ atomically migrate the existing namespace. The stop-and-join patch is also
 excluded because it changes no translation, pipeline state, or cache format.
 Translator and renderer patches still force a fresh shader and pipeline
 warm-up.
+
+#### Mainline refresh smoke validation (2026-11-10)
+
+This validates the new pin and rollback contract; it is not the five-run R6
+gate. The optimized build completed with two Ninja jobs after default
+parallelism exhausted memory while compiling generated game sources. Focused
+settings, shared-memory, link, cache, resolve-layout, lifecycle, debug/async
+lifecycle, and launcher tests passed.
+
+All three 60-second SP_02 reports used the NVIDIA GeForce RTX 5070, driver
+`32.0.16.1742`, at 1280x720:
+
+| Policy/cache | Report ID | Mean ms | p99 ms | Command CPU ms/frame | Dedicated/shared peak MiB |
+|---|---|---:|---:|---:|---:|
+| Default, cold namespace | `20261110-214926-4eb43ec6` | 44.033 | 46.244 | 16.587 | 1121.52 / 565.72 |
+| Default, warm namespace | `20261110-215550-4f30d753` | 33.322 | 41.891 | 10.743 | 1083.20 / 564.72 |
+| `REGPU_NO_SETTLED_SKIP=0` rollback | `20261110-220451-9454159e` | 33.334 | 41.648 | 12.240 | 1082.89 / 563.34 |
+
+The cold run loaded no pipeline library or manifest and compiled 2,727 static
+shaders in 197.2 seconds. That first-use delay caused the intro-skip window to
+expire and produced a 6.529-second maximum frame inside the measured window;
+the complete report still reached swap 9000. The warm run loaded a
+203,967,312-byte pipeline library, rebuilt 840 manifest pipelines, found 2,612
+scanned shaders with none left to compile, and sustained the 30 FPS route.
+The rollback run logged that explicit `0` was normalized and omitted from
+ReGPU's effective switch list, then completed with comparable warm timing.
+
+Two fresh isolated-profile Default -> Splash -> Game runs reached the verified
+SP_01 `CS_03` milestone and completed its `PROF_SAVE` cycle:
+
+- `normal-20261110-215811-1e84061a` replaced Splash ring #1 after 707 swaps
+  with equal read/write/writeback pointers and presented from Game ring #2
+  immediately. It emitted two 10-second no-swap diagnostics. The first stack
+  had the command processor in `WaitHoldingImpl` while many background shaders
+  took up to 11.4 seconds to compile; the second stack was inside the D3D12
+  driver during pipeline creation. Both waits recovered and the checkpoint
+  was saved.
+- `normal-20261110-220829-d971875c` used another fresh isolated profile,
+  replaced the drained ring after 712 swaps, reached the same checkpoint, and
+  emitted no no-swap diagnostic. The first run's warnings are therefore
+  recorded as recovered first-use compilation pauses, not a permanent hang,
+  but they are not erased from the acceptance record.
+
+Both normal runs reported one generic skipped draw in the sampled frame-1200
+and frame-1800 summaries, then zero in later sampled gameplay frames. Source
+audit confirms that this `skippedThisFrame` counter is separate from the
+shader/pipeline wait counter affected by `REGPU_NO_SETTLED_SKIP`; the exact
+generic reason was not traced. Do not describe the result as "zero skipped
+draws," and do not infer that the one draw was a settled opaque pipeline skip.
+No run contained a device-removal, fatal, shader/pipeline failure, cache
+failure, assertion, or out-of-memory diagnostic.
+
+The first normal run reported 171 MiB in 274 textures and two texture heaps,
+with 1,821 MiB total renderer video memory, 317 MiB resolved textures,
+15 MiB spares, and 6 MiB cubes. No texture eviction was observed. This bounded
+route is not enough to replace upstream's 1 GiB default with a BFBC2-specific
+budget.
+
+Manual terrain/collision/free-play and paired 565, snow, scope, HUD,
+transparency, weapon, and particle captures remain open. So do the ten-minute
+texture-streaming route, resize/fullscreen/MSAA coverage, and AMD/Intel
+hardware checks. They were deliberately deferred from this integration pass.
 
 The formal R6 gate remains untested. It still needs the required warm-cache
 backend set and repeat count, full ReGPU worker CPU accounting, correctness

@@ -1,7 +1,8 @@
-# Upstream SDK graphics notes
+# Upstream graphics and runtime notes
 
-Last assessed: 2026-11-01 (graphics fixes); 2026-11-02
-([native renderer and VFS patches](#native-renderer-and-vfs-patches))
+Last assessed: 2026-11-10 (ReGPU integration candidates and
+physical-protection callback ordering);
+2026-11-02 ([native renderer and VFS patches](#native-renderer-and-vfs-patches))
 
 The mission-2 rendering investigation found several general ReXGlue SDK
 correctness defects. They are candidates for upstream fixes, not BFBC2-specific
@@ -9,8 +10,8 @@ decompilation changes. Submit them as focused, independently tested changes
 rather than as one large graphics patch.
 
 These notes record the assessment at the date above. Branches, open PRs, and
-the local worktree may have changed since then. No graphics PR had been
-submitted as of this assessment.
+the local worktree may have changed since then. No BFBC2-authored upstream PR
+or issue had been submitted as of this assessment.
 
 ## Context and coordination
 
@@ -42,6 +43,55 @@ submitted as of this assessment.
 - The scalar-subnormal work is separate: see
   [fork PR #26](https://github.com/mchughalex/rexglue-skate3/pull/26) and
   [official PR #562](https://github.com/rexglue/rexglue-sdk/pull/562).
+- Official ReXGlue commit
+  [`56cad34`](https://github.com/rexglue/rexglue-sdk/commit/56cad34b44557890ae4991cffe7aaa92432bb245)
+  validates both sides of a physical protection request before callbacks can
+  consume one-shot write watches. BFBC2 carries a focused adaptation for the
+  older pinned Skate SDK; do not submit that compatibility friendship back to
+  a newer tree that does not need it.
+
+## ReGPU integration upstream candidates
+
+The 2026-11-10 mainline refresh initially found ReGPU's issue and pull-request
+lists empty. The two highest-rated code candidates were subsequently submitted
+as [ReGPU PR #1](https://github.com/zer0ducksgiven/ReGPU/pull/1) and
+[ReGPU PR #2](https://github.com/zer0ducksgiven/ReGPU/pull/2). Recheck the
+tracker immediately before filing any remaining candidate because the original
+empty-tracker observation is dated, not a reserved issue namespace.
+
+The complete BFBC2 patch stack still applies to ReGPU `3fc85761`. Its upstream
+disposition is:
+
+| Local change | Upstream action | Evidence and remaining work |
+| --- | --- | --- |
+| [Notified command-processor wait](../patches/regpu-command-processor-wait.patch) | Focused ReGPU PR | Generic ring-doorbell change with an immediate rollback. Three BFBC2 trials reduced command CPU by 60.8% without changing packet semantics. Rebase and repeat the benchmark against current main. |
+| [Foreign 1x MSAA view handling](../patches/regpu-foreign-1x-msaa-view.patch) | ReGPU PR after a focused regression | Fixes a generic 4x-view clear incorrectly covering only the top-left of a foreign 1x target. Add a minimal renderer test or reproducible trace that contains no game data. |
+| [Memory-export draw count](../patches/regpu-memexport-draw-count.patch) | Keep local unless upstream wants diagnostics | Logging-only census used to prove BFBC2 has zero exporting draws on validated routes. It does not implement memory exports. |
+| [Native R16 textures](../patches/regpu-r16-texture.patch) | [Open ReGPU PR #1](https://github.com/zer0ducksgiven/ReGPU/pull/1) | Submits the two-byte `DXGI_FORMAT_R16_UNORM` path with a focused format/source-size/fallback test. `REGPU_NO_NATIVE_R16=1` retains the decoded RGBA8 path for A/B testing and rollback. |
+| [Native RGBA32F textures](../patches/regpu-rgba32f-texture.patch) | Separate ReGPU PR after a format test | Generic native-format support, but it should not be coupled to the R16 review merely because the patches share a table. |
+| [Standalone 565 channel order](../patches/regpu-texture-565-channel-order.patch) | Issue or PR with conformance evidence | BFBC2 and ReXGlue evidence says standalone `k_5_6_5` has red in the low five bits, unlike BC endpoints. Because changing it may alter other titles, include an isolated payload test and call out compatibility risk. |
+| [1D/2D texture weights](../patches/regpu-texture-weights.patch) | ReGPU PR after translator tests | Implements previously zero `getWeights1D`/`getWeights2D` results. Add instruction-level expected-output tests before submission. |
+| [Atomic shader-cache publication](../patches/regpu-z-atomic-shader-cache.patch) | Focused ReGPU PR | Complete-file validation, unique temporary files, atomic rename, corrupt-entry removal, and rebuild behavior already have local cache tests. Rework only platform abstractions required by upstream. |
+| [Compressed/versioned shader cache](../patches/regpu-zz-shader-cache-optimization.patch) | Design issue first | The measured 60.6% disk reduction is useful, but the change is large, introduces profiles and Windows compression APIs, and changes cache migration/pruning policy. Agree on format and portability before proposing code. |
+| [Stop-and-join lifecycle](../patches/regpu-zzz-stop-lifecycle.patch) | [Open ReGPU PR #2](https://github.com/zer0ducksgiven/ReGPU/pull/2) | Submits public idempotent `Stop()`, optional `Host::joinThreads` coordination, ordered cache/resource teardown, and deterministic normal/debug/no-host-join/concurrent-stop coverage. |
+| [Resolve/fetch layout fallback](../patches/regpu-zzzz-resolve-fetch-layout.patch) | Design issue first | Correctly preserves BFBC2's tiled-resolve/linear-fetch reinterpretation, but choosing guest memory over a logical host image is subtle and needs cross-title rules and a generic test. |
+
+Two host-side findings need separate treatment:
+
+- ReGPU's `LiveSwitch` treats every nonempty value, including `"0"`, as
+  enabled. This forced
+  [the BFBC2 adapter](../src/bfbc2_regpu_settings.cpp) to remove an explicit
+  `REGPU_NO_SETTLED_SKIP=0` before ReGPU reads the environment. File a design
+  and documentation issue before changing global parsing semantics; existing
+  users may rely on presence-only switches.
+- Defaulting `REGPU_NO_SETTLED_SKIP=1` is BFBC2 policy, not a generic ReGPU
+  fix. Upstream already exposes the switch. Keep the default local unless
+  broader title evidence supports changing upstream behavior.
+
+Do not file the sampled one-draw frontend skip or the two recovered first-use
+compilation waits yet. The skip reason was not traced, and the waits did not
+reproduce in a second fresh-profile sequence. They are honest local caveats,
+not actionable upstream reports.
 
 ## Windows high-DPI presentation
 
@@ -113,14 +163,32 @@ GPU-written data; debug heap scribbling, however, is a write.
 The [shared-memory test](../tests/bfbc2_shared_memory_test.cpp) reproduced
 the missed upload before the fix and covers allocation modes, reserve and
 recommit, protection changes, 4 KiB, 64 KiB, and 16 MiB guest pages,
-GPU-written neighbors, and heap scribbling. The Windows
+GPU-written neighbors, and heap scribbling.
+
+Official commit `56cad34` fixes a related callback-ordering defect: the old
+`PhysicalHeap::Protect` could fire callbacks after validating one heap range,
+then fail when the translated parent or local alias range was invalid. A
+callback that consumed a deferred write watch could therefore invalidate a
+cached page even though protection never changed. The local
+[`rexglue-physical-protect-range-validation.patch`](../patches/rexglue-physical-protect-range-validation.patch)
+extracts `BaseHeap::CheckProtectRangeLocked`, preflights the parent and local
+ranges, and only then fires callbacks. The pinned SDK also needs
+`friend class PhysicalHeap`; this is an adaptation detail, not part of the
+generic behavior.
+
+`FailedProtectionPreservesDeferredWatches` reserves and commits one page, asks
+to protect two, verifies that the request fails, verifies no extra shared
+memory upload occurred, then writes the valid page and verifies its deferred
+watch still triggers an upload. The Windows
 [physical-watch test](../tests/PhysicalMemoryWatch.Tests.ps1) checks that a
 host protection failure terminates with an explicit fatal error.
 
-Treat this as a separate, higher-risk PR: review host-page granularity,
-locking, alias and watch lifetimes, and concurrent allocation/protection
-transitions on each supported platform. Discuss the current fatal-error
-policy with maintainers before upstreaming it.
+The callback-ordering fix is already official; keep only the older-SDK
+adaptation local. The broader deferred-alias implementation remains a
+separate, higher-risk PR: review host-page granularity, locking, alias and
+watch lifetimes, and concurrent allocation/protection transitions on each
+supported platform. Discuss the current fatal-error policy with maintainers
+before upstreaming it.
 
 ### 4. Delayed resolve readback
 
@@ -147,7 +215,10 @@ it is not a full GPU-draw test.
 
 Benchmark the per-draw cost on D3D12 and Vulkan and investigate whether
 watch-driven invalidation can preserve the optimization without sacrificing
-correctness. Submit this separately from the other fixes.
+correctness. Official issue
+[#510](https://github.com/rexglue/rexglue-sdk/issues/510) tracks the same stale
+vertex-buffer symptom. Do not open a duplicate; contribute the synthetic
+regression and a focused fix there after checking its current scope.
 
 ### 6. Fixed heap-allocation bounds
 
@@ -215,7 +286,7 @@ Do that before filing anything.
 | --- | --- | --- |
 | Native-render observers | Issue now; PR after the API settles | Skate SDK fork |
 | Primary ring-buffer module handoff | PR | Fork, then official SDK if applicable |
-| Graphics-system abstraction | Keep local until ReGPU R4; then PR | Fork |
+| Graphics-system abstraction | PR now that ReGPU R4 passed | Fork, then official SDK if applicable |
 | VFS longest-prefix symbolic links | PR | Fork, then official SDK if applicable |
 | VFS status codes | PR, adapted | Fork, then official SDK if applicable |
 | VFS full-path alias precedence | Issue first | Fork |
@@ -247,8 +318,11 @@ default, and removes the unchecked `static_cast`s in `xboxkrnl_video.cpp` and
 `ReXApp`. `GraphicsSystem` already implemented every method, so the stock
 D3D12 and Vulkan paths are unchanged. A unit test injects a fake system.
 
-This is a generic SDK change with no ReGPU types. It is a PR candidate for the
-fork once the ReGPU spike passes its R4 gate; until then, keep it local.
+This is a generic SDK change with no ReGPU types. The ReGPU R4 gate passed:
+two fresh-profile Default -> Splash -> Game sequences replaced the drained
+ring, reached the first SP_01 checkpoint, and completed its save cycle. Rebase
+the fake-system regression and patch against the current fork, then prepare a
+focused PR. Assess the official SDK interface separately before forwarding it.
 
 ### Native-render frame and draw observers
 

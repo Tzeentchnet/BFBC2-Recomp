@@ -5,19 +5,20 @@ PowerShell from the repository root and the Windows AMD64 debug preset.
 
 ## Known setup limitation
 
-As of 2026-11-02, the complete SDK patch sequence applies cleanly to the
+As of 2026-11-10, the complete SDK patch sequence applies cleanly to a fresh
 pinned `7eb0faf` base. The full-path VFS patch was regenerated to apply after
 the longest-match patch. The resulting tree matches the previously validated
 SDK commit; see
 [SDK reproducibility](./NativeRenderingPlan.md#sdk-reproducibility).
 
 Rerunning the initializer on an already initialized SDK is still not
-idempotent. It checks each patch in isolation. The texture-override patch
-modifies lines that the graphics memory and readback patch introduced, so the
-graphics patch fails both forward and reverse checks against the final tree,
-and the rerun stops there. Every other SDK patch reverse-checks cleanly, so
-none would be applied twice. Do not reset an existing initialized SDK to work
-around this. See [handoff.md](../../handoff.md) for earlier checks.
+idempotent. It checks each patch in isolation, but later synthetic-input
+packet-number changes overlap `rexglue-owned-synthetic-input.patch`, so that
+earlier patch can fail both forward and reverse checks against the final tree.
+Other final-tree overlaps have existed in earlier patch stacks as well. This
+does not affect clean initialization, and a failed rerun applies no duplicate
+patch. Do not reset an existing initialized SDK to work around it. See
+[handoff.md](../../handoff.md) for earlier checks.
 
 ## Supported disc
 
@@ -47,7 +48,9 @@ The [initializer](../../scripts/Initialize-Sdk.ps1) applies the project's
 reproducible SDK patches, including codegen, dynamic-module, guest-thread
 callback, precise scalar floating-point, and graphics changes.
 The experimental texture-override patch follows the graphics memory and
-readback patch in that sequence.
+readback patch in that sequence. The focused physical-protection range
+validation patch follows the graphics memory/readback patch and runs before
+the primary-ringbuffer handoff patch.
 
 The Skate SDK currently references an ImGui docking commit that was removed by
 an upstream history rewrite. The script uses a surviving docking revision from
@@ -105,7 +108,7 @@ Additional prerequisites when it is on:
   example `C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64`. The
   configure error names the newest one it finds.
 - Network access on the first configure of each build directory. CMake clones
-  ReGPU `57143cb7` and a sparse checkout of the FidelityFX SDK v2.4.0 FSR 1
+  ReGPU `3fc85761` and a sparse checkout of the FidelityFX SDK v2.4.0 FSR 1
   headers (about 1 MB) into `<build>/_deps`. To use an existing FidelityFX
   tree, set `BFBC2_REGPU_FFX` to its `Kits/FidelityFX` folder.
 - The ReGPU checkout in `<build>/_deps/regpu-src` belongs to the build. Its
@@ -124,6 +127,11 @@ the option off:
 cmake --preset win-amd64-debug -B out/build/regpu-debug -DBFBC2_ENABLE_REGPU=ON
 cmake --build out/build/regpu-debug --target regpu_linkcheck
 ```
+
+The generated game translation units can exhaust memory at Ninja's default
+parallelism in the optimized ReGPU build. If that occurs, resume the same
+build with `cmake --build out\build\regpu-relwithdebinfo --parallel 2`;
+completed objects are reused.
 
 The pinned SDK predates ReXGlue's `rex/ppc/func.h`, so ReGPU builds with a
 one-line compatibility header from `cmake/regpu_compat`.

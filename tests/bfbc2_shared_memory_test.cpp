@@ -464,6 +464,35 @@ bool DeferredWatchesSurviveProtectionChanges(rex::memory::Memory &memory) {
   return true;
 }
 
+bool FailedProtectionPreservesDeferredWatches(rex::memory::Memory &memory) {
+  auto *heap = static_cast<rex::memory::PhysicalHeap *>(
+      memory.LookupHeapByType(true, 4096));
+  CHECK(heap != nullptr);
+  const uint32_t page = uint32_t(rex::memory::page_size());
+  const uint32_t allocation =
+      rex::memory::kMemoryAllocationReserve | rex::memory::kMemoryAllocationCommit;
+  const uint32_t protection =
+      rex::memory::kMemoryProtectRead | rex::memory::kMemoryProtectWrite;
+  uint32_t address = 0;
+  CHECK(FindFreePhysicalRange(*heap, 2 * page, page, address));
+  const uint32_t physical = heap->GetPhysicalAddress(address);
+  PhysicalAllocationGuard guard{heap, address};
+  CHECK(heap->AllocFixed(address, page, page, allocation, protection));
+  guard.allocated = true;
+
+  TestSharedMemory shared(memory);
+  CHECK(shared.RequestRange(physical, page));
+  CHECK(shared.upload_count() == 1);
+  CHECK(!heap->Protect(address, 2 * page, protection));
+  CHECK(shared.RequestRange(physical, page));
+  CHECK(shared.upload_count() == 1);
+  *memory.TranslateVirtual(address) = 0x5C;
+  CHECK(shared.RequestRange(physical, page));
+  CHECK(shared.upload_count() == 2);
+  CHECK(guard.Release());
+  return true;
+}
+
 bool HeapScribbleInvalidatesDeferredWatches(rex::memory::Memory &memory) {
   auto *heap = static_cast<rex::memory::PhysicalHeap *>(
       memory.LookupHeapByType(true, 4096));
@@ -735,6 +764,8 @@ int main(int argc, char **argv) {
       DeferredWatchesSurviveReserveAndRecommit(*runtime.memory());
   const bool protection =
       DeferredWatchesSurviveProtectionChanges(*runtime.memory());
+  const bool failed_protection =
+      FailedProtectionPreservesDeferredWatches(*runtime.memory());
   const bool scribble = HeapScribbleInvalidatesDeferredWatches(*runtime.memory());
   const bool refresh_watches =
       RefreshNotifiesOnlyDiscardedCpuPages(*runtime.memory(), false);
@@ -745,7 +776,7 @@ int main(int argc, char **argv) {
   if (!heap_bounds || !cpu_only || !multiple_ranges || !no_stale_pages ||
       !cpu_invalidation || !texture_snapshots || !allocation_invalidation ||
       !deferred_fixed || !deferred_any || !deferred_range || !deferred_64k ||
-      !deferred_16m || !recommit || !protection || !scribble ||
+      !deferred_16m || !recommit || !protection || !failed_protection || !scribble ||
       !refresh_watches || !trace_watches || !vertex_buffers) {
     return EXIT_FAILURE;
   }

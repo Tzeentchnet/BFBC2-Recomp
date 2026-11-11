@@ -618,6 +618,20 @@ X_STATUS ReGpuGraphicsSystem::SetupGuestGpu(rex::runtime::FunctionDispatcher* fu
                  texture_gamma_error);
     return X_STATUS_UNSUCCESSFUL;
   }
+  int settled_draw_error = 0;
+  bool settled_skip_rollback = false;
+  if (!ApplyReGpuNoSettledSkipDefault(settled_draw_error,
+                                      settled_skip_rollback)) {
+    REXLOG_ERROR(
+        "ReGPU: cannot apply REGPU_NO_SETTLED_SKIP default (CRT error {})",
+        settled_draw_error);
+    return X_STATUS_UNSUCCESSFUL;
+  }
+  if (settled_skip_rollback) {
+    REXLOG_INFO(
+        "ReGPU: settled opaque draw skipping restored by explicit "
+        "REGPU_NO_SETTLED_SKIP=0 rollback");
+  }
 
   g_memory = function_dispatcher->memory();
   g_dispatcher = function_dispatcher;

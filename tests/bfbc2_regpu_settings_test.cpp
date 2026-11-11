@@ -91,6 +91,37 @@ int main() {
   CHECK(_putenv_s(kTextureGammaEnvironment,
                   saved_texture_gamma ? saved_texture_gamma->c_str() : "") == 0);
 
+  CHECK(std::string(bfbc2::ReGpuNoSettledSkipDefault(false)) == "1");
+  CHECK(bfbc2::ReGpuNoSettledSkipDefault(true) == nullptr);
+  constexpr char kNoSettledSkipEnvironment[] = "REGPU_NO_SETTLED_SKIP";
+  std::optional<std::string> saved_no_settled_skip;
+  CHECK(ReadEnvironment(kNoSettledSkipEnvironment, saved_no_settled_skip));
+  CHECK(_putenv_s(kNoSettledSkipEnvironment, "") == 0);
+  bool rollback_requested = true;
+  CHECK(
+      bfbc2::ApplyReGpuNoSettledSkipDefault(environment_error, rollback_requested));
+  CHECK(environment_error == 0);
+  CHECK(!rollback_requested);
+  std::optional<std::string> applied_no_settled_skip;
+  CHECK(ReadEnvironment(kNoSettledSkipEnvironment, applied_no_settled_skip));
+  CHECK(applied_no_settled_skip == "1");
+  CHECK(_putenv_s(kNoSettledSkipEnvironment, "0") == 0);
+  CHECK(
+      bfbc2::ApplyReGpuNoSettledSkipDefault(environment_error, rollback_requested));
+  CHECK(rollback_requested);
+  std::optional<std::string> normalized_no_settled_skip;
+  CHECK(ReadEnvironment(kNoSettledSkipEnvironment, normalized_no_settled_skip));
+  CHECK(!normalized_no_settled_skip);
+  CHECK(_putenv_s(kNoSettledSkipEnvironment, "1") == 0);
+  CHECK(
+      bfbc2::ApplyReGpuNoSettledSkipDefault(environment_error, rollback_requested));
+  CHECK(!rollback_requested);
+  std::optional<std::string> overridden_no_settled_skip;
+  CHECK(ReadEnvironment(kNoSettledSkipEnvironment, overridden_no_settled_skip));
+  CHECK(overridden_no_settled_skip == "1");
+  CHECK(_putenv_s(kNoSettledSkipEnvironment,
+                  saved_no_settled_skip ? saved_no_settled_skip->c_str() : "") == 0);
+
   std::puts("bfbc2_regpu_settings_test passed");
   return 0;
 }

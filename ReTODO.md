@@ -1,6 +1,6 @@
 # ReGPU TODO
 
-Last updated: 2026-11-04. Branch: `regpu-spike` (not merged to `main`).
+Last updated: 2026-11-10. Branch: `regpu-spike` (not merged to `main`).
 
 This list tracks what to do next on the ReGPU experiment. It is drawn from
 [ReGPUPlan.md](./docs/Implementation/ReGPUPlan.md), which is the reference
@@ -11,9 +11,26 @@ item changes, and delete items here once they are done.
 ## Where things stand
 
 - The feasibility plan is written and audited. Pins: standalone ReGPU
-  `57143cb7` (MIT, implementation source), PGR4-ReGPU `f9ee9401` (operational
+  `3fc85761` (MIT, implementation source), PGR4-ReGPU `f9ee9401` (operational
   reference only), FH1-ReImagined PR 622 (GPL-3.0, behavioral reference only;
-  do not copy code).
+  do not copy code). Results below that explicitly name `57143cb7` are
+  historical old-pin evidence and remain labeled that way.
+- The 2026-11-10 mainline refresh is integrated. All 15 commits through
+  `3fc857614b9d4db7f5e6e83bb03ce875f95e8b69` were reviewed. All 11 BFBC2
+  ReGPU patches apply strictly in filename order; only the R16 patch and its
+  dependent RGBA32F patch required rebasing. BFBC2 retains native
+  `R16_UNORM` terrain precision over upstream's 8-bit fallback. The active
+  cache namespace is
+  `3fc857614b9d4db7f5e6e83bb03ce875f95e8b69-25d1d5f98690`.
+- Settled opaque draws now wait by default through
+  `REGPU_NO_SETTLED_SKIP=1`. Explicit `REGPU_NO_SETTLED_SKIP=0` is normalized
+  to an unset upstream `LiveSwitch` and logged as the rollback. Focused
+  environment/default tests and a bounded rollback route pass.
+- Official ReXGlue `56cad34` is backported as
+  `rexglue-physical-protect-range-validation.patch`. It preflights both
+  physical protection ranges before one-shot callbacks. The shared-memory
+  regression proves failed protection neither invalidates the cached page nor
+  disarms its deferred write watch.
 - R1 is done. The ARM64/Linux rejection check is deferred (see Deferred).
   `BFBC2_ENABLE_REGPU` (default off) in
   [cmake/bfbc2_regpu.cmake](./cmake/bfbc2_regpu.cmake) fetches ReGPU and the
@@ -335,7 +352,11 @@ before them is done.
   full texture hashing first, broader validation of the traced 256x32 RGBA32F
   `resolveWriteback` policy and the native `k_16`, standalone `k_5_6_5`, and
   texture-weight fixes, per-level export census, validation of title through
-  SP_02 and shutdown.
+  SP_02 and shutdown. Two fresh-profile new-pin normal sequences reached and
+  saved the first SP_01 checkpoint. Their sampled frame-1200/frame-1800
+  summaries each contained one generic skipped draw; this is not ReGPU's
+  separate pipeline-wait counter, but its exact reason was not traced, so keep
+  it as an explicit caveat.
 - **R6 performance**: five runs per backend under the R0 profile; pass needs
   at least 15% less GPU-emulation CPU and 10% better p99 than the best
   ReXGlue backend, no median regression above 3%, all above noise. If it
@@ -350,7 +371,14 @@ before them is done.
   that polling with a notified wait and cuts command CPU by 60.8%; it does not
   start or clear the formal R6 gate because full worker accounting,
   correctness, five-run backend comparisons, stable p99 evidence, and free
-  play remain outstanding.
+  play remain outstanding. The new-pin smoke reports are
+  `20261110-214926-4eb43ec6` (cold),
+  `20261110-215550-4f30d753` (warm), and
+  `20261110-220451-9454159e` (settled-skip rollback). Warm default and rollback
+  both sustained about 30 FPS with p99 41.891 and 41.648 ms. The first SP_01
+  normal sequence emitted two recovered 10-second compilation/pipeline waits;
+  a second fresh-profile sequence completed without either warning. Neither
+  result clears the ten-minute streaming or formal performance gate.
 - **R7 warm-up (SP_02 shader phase passes)**: the BFBC2-only active-level and
   shared-UI static list, automatic local pipeline manifest, and atomic
   revisioned caches are implemented. Balanced lossless cache optimization is
@@ -384,6 +412,17 @@ before them is done.
         `d3dcompiler_47.dll` decision.
 
 ## Deferred
+
+### Mainline-refresh manual acceptance
+
+- [ ] Run at least ten minutes of texture-streaming/free-play coverage before
+      changing upstream's provisional 1 GiB texture budget.
+- [ ] Repeat terrain/collision/free-play visual checks and paired 565, snow,
+      scope gamma, HUD, transparency, weapon, and particle captures at the new
+      pin.
+- [ ] Exercise broader resize, fullscreen, MSAA, and AMD/Intel hardware
+      coverage. These gates were explicitly deferred from the bounded
+      2026-11-10 integration pass.
 
 ### R1: verify the non-AMD64 rejection
 

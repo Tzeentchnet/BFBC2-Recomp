@@ -25,6 +25,7 @@ $SdkUserProfileTracePatch = Join-Path $RepoRoot "patches\rexglue-user-profile-tr
 $SdkOwnedSyntheticInputPatch = Join-Path $RepoRoot "patches\rexglue-owned-synthetic-input.patch"
 $SdkScalarFpuPatch = Join-Path $RepoRoot "patches\rexglue-precise-scalar-fpu.patch"
 $SdkGraphicsPatch = Join-Path $RepoRoot "patches\rexglue-graphics-memory-and-readback.patch"
+$SdkProtectRangePatch = Join-Path $RepoRoot "patches\rexglue-physical-protect-range-validation.patch"
 $SdkPrimaryRingBufferPatch = Join-Path $RepoRoot "patches\rexglue-primary-ringbuffer-handoff.patch"
 $SdkTextureOverridePatch = Join-Path $RepoRoot "patches\rexglue-texture-overrides.patch"
 $SdkHandleTablePatch = Join-Path $RepoRoot "patches\rexglue-handle-table-and-io-diagnostics.patch"
@@ -150,6 +151,11 @@ Apply-GitPatch `
     -Repository $SdkPath `
     -PatchPath $SdkGraphicsPatch `
     -Description "ReXGlue graphics memory and readback synchronization"
+
+Apply-GitPatch `
+    -Repository $SdkPath `
+    -PatchPath $SdkProtectRangePatch `
+    -Description "ReXGlue physical protection range validation"
 
 Apply-GitPatch `
     -Repository $SdkPath `

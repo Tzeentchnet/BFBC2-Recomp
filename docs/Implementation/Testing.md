@@ -270,6 +270,53 @@ explicit tracing request. If the switch is omitted, the environment can
 still enable tracing. For direct executable launches, use
 `--guest_physical_memory_trace=true`.
 
+## ReGPU mainline integration smoke
+
+The adapter defaults `REGPU_NO_SETTLED_SKIP` to `1` before ReGPU starts.
+This makes settled opaque draws wait for first-use shader/pipeline work.
+Alpha-blended effects retain upstream's skippable behavior. ReGPU's
+`LiveSwitch` treats any nonempty value as enabled, so an explicit rollback
+must be passed as `REGPU_NO_SETTLED_SKIP=0`; the adapter removes it from the
+environment seen by ReGPU and logs:
+
+```text
+settled opaque draw skipping restored by explicit REGPU_NO_SETTLED_SKIP=0 rollback
+```
+
+Exercise the default, rollback, and real module transition with:
+
+```powershell
+.\scripts\Start-ReGPUTest.ps1 -PerformanceProfile -ResolutionScale 1
+.\scripts\Start-ReGPUTest.ps1 -PerformanceProfile -ResolutionScale 1 `
+  -ReGPUSwitch 'REGPU_NO_SETTLED_SKIP=0'
+.\scripts\Start-ReGPUTest.ps1 -NormalSequence -DriveToFirstCheckpoint `
+  -TimeoutSeconds 900
+```
+
+The 2026-11-10 new-pin reports are
+`measurement-20261110-214926-4eb43ec6.json` (cold),
+`measurement-20261110-215550-4f30d753.json` (warm), and
+`measurement-20261110-220451-9454159e.json` (rollback). The warm default and
+rollback runs completed at about 30 FPS with p99 41.891 and 41.648 ms. The
+cold namespace compiled 2,727 static shaders in 197.2 seconds; its startup
+delay caused the intro skip to expire, so do not use that run as warm-route
+timing.
+
+Two fresh isolated-profile normal sequences reached the verified SP_01
+`CS_03` milestone and completed its `PROF_SAVE` cycle:
+`normal-20261110-215811-1e84061a` and
+`normal-20261110-220829-d971875c`. The first emitted two recovered 10-second
+no-swap diagnostics while the command processor waited for shader/pipeline
+creation. The second emitted none. Both sampled one generic skipped draw in
+frame 1200 and frame 1800, then zero in later gameplay summaries. That
+generic counter is not ReGPU's pipeline-wait counter, but the exact skip
+reason was not traced; report it as an open caveat rather than claiming zero
+skipped draws.
+
+These are bounded integration checks, not the formal correctness/performance
+gate. The ten-minute texture-streaming run, paired visual captures, and
+broader resize/fullscreen/MSAA and hardware coverage remain manual.
+
 ## ReGPU R0 measurement profile
 
 Use the opt-in measurement mode for ReGPU-plan baseline and performance runs.
@@ -699,7 +746,7 @@ defects still reproduced after this change, and their cause remains unknown.
 
 ```powershell
 cmake --build out\build\win-amd64-debug --target bfbc2_ppc_fpscr_test bfbc2_thread_fpscr_test bfbc2_shared_memory_test bfbc2_texture_invalidation_test bfbc2_readback_policy_test bfbc2_d3d12_fence_test bfbc2_texture_override_test bfbc2_d3d12_texture_override_test bfbc2_guest_memory_test bfbc2_measurement_digest_test
-cmake --build out\build\regpu-relwithdebinfo --target regpu_cache_test regpu_resolve_layout_test
+cmake --build out\build\regpu-relwithdebinfo --target bfbc2_regpu_settings_test regpu_cache_test regpu_resolve_layout_test regpu_lifecycle_test
 .\out\build\win-amd64-debug\bfbc2_ppc_fpscr_test.exe
 .\out\build\win-amd64-debug\bfbc2_thread_fpscr_test.exe --no-ppc_scalar_flush_denormals
 .\out\build\win-amd64-debug\bfbc2_thread_fpscr_test.exe --ppc_scalar_flush_denormals=true
@@ -712,8 +759,10 @@ cmake --build out\build\regpu-relwithdebinfo --target regpu_cache_test regpu_res
 .\out\build\win-amd64-debug\bfbc2_d3d12_texture_override_test.exe
 .\out\build\win-amd64-debug\bfbc2_guest_memory_test.exe
 .\out\build\win-amd64-debug\bfbc2_measurement_digest_test.exe
+.\out\build\regpu-relwithdebinfo\bfbc2_regpu_settings_test.exe
 .\out\build\regpu-relwithdebinfo\_deps\regpu-build\regpu_cache_test.exe
 .\out\build\regpu-relwithdebinfo\_deps\regpu-build\regpu_resolve_layout_test.exe
+.\out\build\regpu-relwithdebinfo\_deps\regpu-build\regpu_lifecycle_test.exe
 python -B -m unittest discover -s tests -p test_pc_texture_export.py
 Invoke-Pester .\tests\Start-GameplayTest.Tests.ps1
 Invoke-Pester .\tests\Start-ReGPUPrewarm.Tests.ps1
@@ -794,6 +843,9 @@ batched and standalone texture invalidation, readback policy, and D3D12 fence
 signaling using a real WARP queue. On Windows, the physical-watch Pester test
 intentionally triggers a fatal host-protection error in a child process. These
 are focused regressions, not complete GPU-draw or visual integration tests.
+The shared-memory suite also attempts a protection range that crosses into an
+uncommitted page and proves the failed call neither invalidates the already
+cached physical page nor disarms its deferred write watch.
 The shared-memory test also checks valid fixed allocations at the heap boundary
 and rejects ranges beyond it. Its focused heap-bounds selector intentionally
 logs errors for invalid requests.

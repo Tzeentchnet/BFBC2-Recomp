@@ -1,6 +1,6 @@
 # Xbox 360 Recompilation Project Survey
 
-Last verified: 2026-11-03
+Last verified: 2026-11-10
 
 This document records implementation patterns from other Xbox 360 native
 recompilation projects that are applicable to Battlefield: Bad Company 2.
@@ -282,7 +282,7 @@ Do not transfer directly:
 
 ## ReGPU and GPU performance survey
 
-Reassessed: 2026-11-03. Question: is ReGPU a viable or easier way to get
+Reassessed: 2026-11-10. Question: is ReGPU a viable or easier way to get
 better performance and modern upscaling than ReXGlue's emulated Xenos path?
 
 **Decision: keep ReXGlue D3D12/Vulkan and the
@@ -299,7 +299,7 @@ gates are defined in the
 
 Surveyed revisions:
 
-- [ReGPU `57143cb7`](https://github.com/zer0ducksgiven/ReGPU/tree/57143cb79e8dd4de7b776c70867313cd0b1862f2).
+- [ReGPU `3fc85761`](https://github.com/zer0ducksgiven/ReGPU/tree/3fc857614b9d4db7f5e6e83bb03ce875f95e8b69).
 - [PGR4-ReGPU `f9ee9401`](https://github.com/zer0ducksgiven/PGR4-ReGPU/tree/f9ee9401f738e9f30d6e16e97c6b43a19356454c),
   which vendors ReGPU under `thirdparty/ReGPU`.
 - [ForzaHorizon1-ReImagined `2cb90efc`](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/tree/2cb90efca311f539eda2f76b56d4e4b4ea6091e0),
@@ -310,6 +310,16 @@ Surveyed revisions:
   (ReXGlue).
 - [pgr4-native `89705a9b`](https://github.com/safzanpirani/pgr4-native/tree/89705a9bef1a6e23ffcbde1a5d064c5eb4254dec)
   (ReXGlue).
+
+The 15 standalone ReGPU commits reviewed between the former BFBC2 pin
+`57143cb7` and `3fc85761` move several previously title-vendored ideas into
+mainline: bounded texture residency with a default 1 GiB budget, texture-heap
+reuse, host-GPU-complete fences without interrupt-thread stalls, worker-safe
+occlusion queries, shader-worker wakeups, LOD fixes, upstream `k_16` fallback
+support, resolve/cubemap fixes, and runtime fullscreen/MSAA setters. The tip
+also documents Xenia-derived routines and carries Xenia's BSD-3-Clause notice.
+BFBC2 rebased its complete 11-patch stack and retains a native `R16_UNORM`
+path because its terrain heightmap needs all 16 bits.
 
 ### What ReGPU is and is not
 
@@ -360,11 +370,12 @@ Recent project-reported measurements include:
   consequently investigating pipeline seeding in ReXGlue rather than treating
   ReGPU as an automatic average-frame-rate win.
 
-These are title- and machine-specific reports, not BFBC2 expectations. PGR4's
-latest vendored tree also differs from standalone ReGPU: it adds a 1 GiB
-texture-cache budget, texture-pool fixes, overwrite diagnostics, and a
-title-coupled truthful-fence strategy. Standalone ReGPU has changes not yet in
-that vendored copy. Results from one tree must not be attributed to the other.
+These are title- and machine-specific reports, not BFBC2 expectations.
+Standalone `3fc85761` now includes the generic 1 GiB texture budget, eviction,
+texture-pool, and truthful-fence/interrupt work that first appeared in related
+title integrations. PGR4 still has title-coupled policies and measurements,
+while standalone has changes not necessarily present in its vendored copy.
+Results from one tree must not be attributed to the other.
 
 ### ReXGlue hosting is now proven
 
@@ -417,9 +428,19 @@ default production backend.
   for immediate or deferred guest-memory writeback. FH1 needed its own policy;
   BFBC2 needs a traced policy rather than copying another title's rules.
 - **Fences, queries, and lifetime.** PGR4's recent exploded-geometry fix moved
-  fences back behind real host GPU completion and changed the title's wait
-  behavior separately. BFBC2 must validate ownership and overwrite timing,
-  occlusion queries, read pointers, and Splash-to-Game ring replacement.
+  fences back behind real host GPU completion; the generic fence, interrupt,
+  and worker-recorded query pieces are now in standalone ReGPU. BFBC2 must
+  still validate ownership and overwrite timing, read pointers, and
+  Splash-to-Game ring replacement.
+- **First-use draw policy.** Upstream can skip alpha-blended draws and settled
+  opaque draws while their shaders or pipelines build. BFBC2 defaults
+  `REGPU_NO_SETTLED_SKIP=1`, retaining blended-effect skips while making
+  settled opaque draws wait. Explicit `0` is normalized to an unset upstream
+  switch because ReGPU treats every nonempty value as enabled.
+- **Texture budget.** Mainline defaults to 1 GiB and supports
+  `REGPU_TEXTURE_BUDGET_MB` and `REGPU_NO_TEXTURE_EVICT`. BFBC2 keeps that
+  default provisionally; one bounded SP_01 sequence used 169-171 MiB of
+  ordinary textures with no eviction, which is not a streaming budget study.
 - **Coverage.** Proven on Forza Motorsport 2, Forza Motorsport 4, and PGR4.
   FH1 now proves ReXGlue hosting, but no Frostbite title has been tested.
 - **Pinned SDK gap.** BFBC2's `IGraphicsSystem` exposes only lifecycle methods.
@@ -563,6 +584,9 @@ correctness and cache work.
   retain the notice, as the
   [native rendering plan](./Implementation/NativeRenderingPlan.md#reference-and-licensing-boundary)
   requires.
+- ReGPU `3fc85761` identifies gamma conversion, texture tiling, and packed-mip
+  offset routines derived from Xenia. Xenia is BSD-3-Clause; BFBC2 retains
+  that notice in `THIRD_PARTY_NOTICES.txt`.
 - RecompiledHaloReach and pgr4-native are MIT.
 - ForzaHorizon1-ReImagined is GPL-3.0. Treat its adapter as behavioral
   reference unless this project's licensing deliberately accepts that
