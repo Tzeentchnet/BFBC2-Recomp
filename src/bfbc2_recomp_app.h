@@ -28,6 +28,7 @@ public:
     xex_image = "game:\\Default.xex";
   }
 
+  void OnPostInitLogging() override;
   void OnPreSetup(rex::RuntimeConfig &config) override;
   void OnPostLoadXexImage() override;
   void OnPostLaunchModule(rex::system::XThread *thread) override;

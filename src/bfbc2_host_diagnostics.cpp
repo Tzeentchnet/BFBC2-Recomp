@@ -22,6 +22,8 @@ namespace {
 
 constexpr int kMaxFrames = 64;
 
+wchar_t g_abort_report_path[32768] = {};
+
 // DbgHelp is single-threaded.
 std::mutex& SymbolMutex() {
   static std::mutex mutex;
@@ -127,9 +129,22 @@ int UnwindFrames(CONTEXT context, void** frames, int max_frames) {
 
 }  // namespace
 
+void SetAbortReportDirectory(const std::filesystem::path& directory) {
+  // Copied into a fixed buffer so the abort path needs no allocation.
+  const std::wstring path = (directory / "bfbc2_abort_report.txt").wstring();
+  if (path.size() >= std::size(g_abort_report_path)) {
+    return;
+  }
+  std::copy(path.begin(), path.end(), g_abort_report_path);
+  g_abort_report_path[path.size()] = L'\0';
+}
+
 void WriteAbortReport(const char* reason, const char* detail) {
   FILE* file = nullptr;
-  if (fopen_s(&file, "bfbc2_abort_report.txt", "a") != 0 || !file) {
+  if (g_abort_report_path[0] != L'\0') {
+    _wfopen_s(&file, g_abort_report_path, L"a");
+  }
+  if (!file && (fopen_s(&file, "bfbc2_abort_report.txt", "a") != 0 || !file)) {
     return;
   }
   std::fprintf(file, "=== %s ===\n%s\n", reason, detail ? detail : "");

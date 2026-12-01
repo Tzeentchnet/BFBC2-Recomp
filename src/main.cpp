@@ -142,6 +142,22 @@ struct AbortDiagnostics {
 
 } // namespace
 
+void Bfbc2RecompApp::OnPostInitLogging() {
+#ifdef _WIN32
+  // Keep abort reports beside the runtime log: the --log_file folder, or
+  // ReXGlue's default logs folder beside the executable.
+  const std::string log_file = rex::cvar::Query<std::string>("log_file");
+  std::error_code error;
+  const std::filesystem::path report_dir =
+      log_file.empty()
+          ? rex::filesystem::GetAppRootFolder() / "logs"
+          : std::filesystem::absolute(std::filesystem::path(log_file), error).parent_path();
+  if (!error && !report_dir.empty()) {
+    bfbc2::SetAbortReportDirectory(report_dir);
+  }
+#endif
+}
+
 void Bfbc2RecompApp::OnPreSetup(rex::RuntimeConfig &config) {
   const std::string gpu_system = REXCVAR_GET(bfbc2_gpu_system);
   const std::string gpu_backend = rex::cvar::Query<std::string>("gpu_backend");

@@ -743,7 +743,8 @@ try {
     $logFile = Join-Path $logDir "run-$runId.log"
     $stdoutFile = Join-Path $logDir "run-$runId.stdout.txt"
     $stderrFile = Join-Path $logDir "run-$runId.stderr.txt"
-    $abortReport = Join-Path $RepoRoot "bfbc2_abort_report.txt"
+    # The runtime writes abort reports beside its --log_file.
+    $abortReport = Join-Path $logDir "bfbc2_abort_report.txt"
     $arguments += "--log_file=`"$logFile`""
     Write-Host "  Log:        $logFile"
     if ($completionEnabled) {

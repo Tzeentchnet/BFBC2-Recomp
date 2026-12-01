@@ -4,6 +4,7 @@
 // that ReGPU's diagnostic callbacks ask for.
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -17,9 +18,14 @@ struct HostThreadCpuSample {
 };
 
 // Appends a reason, an optional detail, and the calling thread's symbolized
-// stack to bfbc2_abort_report.txt in the working directory. Writes directly
-// to the file because the ReXGlue logger may be unavailable at that point.
+// stack to bfbc2_abort_report.txt in the abort report directory, or in the
+// working directory until one is set or if it cannot be opened. Writes
+// directly to the file because the ReXGlue logger may be unavailable then.
 void WriteAbortReport(const char* reason, const char* detail);
+
+// Places later abort reports in this directory, beside the runtime log.
+// Call once logging is initialized, before any abort can be reported.
+void SetAbortReportDirectory(const std::filesystem::path& directory);
 
 // The calling thread's stack, one symbolized frame a line.
 std::string CurrentStackText(int max_frames);
