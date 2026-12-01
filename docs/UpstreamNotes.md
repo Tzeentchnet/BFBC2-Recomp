@@ -22,7 +22,7 @@ Status as of 2026-11-30:
 | Item | State | Follow-up |
 | --- | --- | --- |
 | [ReGPU PR #1](https://github.com/zer0ducksgiven/ReGPU/pull/1): native R16 textures | Merged 2026-11-12 | Done 2026-12-01: `regpu-r16-texture.patch` dropped with the move to `f45bc151`; the rollback switch is upstream's `REGPU_NO_NATIVE_R16=1`. |
-| [ReGPU PR #2](https://github.com/zer0ducksgiven/ReGPU/pull/2): stop-and-join lifecycle | Open; rebased and updated 2026-11-30, now mergeable | Changes requested on 2026-11-12; frame-rate numbers measured 2026-12-01, not yet posted; see [ReGPU PR #2 rework](#regpu-pr-2-rework). |
+| [ReGPU PR #2](https://github.com/zer0ducksgiven/ReGPU/pull/2): stop-and-join lifecycle | Open; rebased and updated 2026-11-30, now mergeable | Changes requested on 2026-11-12; frame-rate numbers [posted 2026-12-01](https://github.com/zer0ducksgiven/ReGPU/pull/2#issuecomment-7308561570); awaiting review; see [ReGPU PR #2 rework](#regpu-pr-2-rework). |
 | [ReXGlue #611](https://github.com/rexglue/rexglue-sdk/issues/611): numeric settings apply partial text | Closed, fixed by `5ac3d9f1` | None. |
 | [ReXGlue #612](https://github.com/rexglue/rexglue-sdk/issues/612): Vulkan presenter reuses semaphores | Open, but fixed by `18e458195` on `development` | The commit says `Closes #612`, but only merges into `main` close issues automatically. Close it by hand with a reference to the commit. |
 | [ReXGlue #613](https://github.com/rexglue/rexglue-sdk/issues/613): physical alias protection changes raw GPU view access | Closed, fixed by `5b8e119` | None. |
@@ -83,8 +83,16 @@ without it. BFBC2 runs at its own 30 FPS limit, so frame rate cannot show a
 small CPU cost; the CPU columns are the more sensitive measure. One run with
 the patch had a single 184.6 ms frame (its p99 was 34.26 ms). The report keeps
 no per-frame times, so it could not be traced. Runs without the patch also had
-single long frames, up to 74.9 ms. These numbers have not been posted to the
-PR yet.
+single long frames, up to 74.9 ms. The numbers were
+[posted to the PR](https://github.com/zer0ducksgiven/ReGPU/pull/2#issuecomment-7308561570)
+on 2026-12-01.
+
+Also on 2026-12-01, `f798d05` was pushed to the PR branch. It restores LF line
+endings: `1313bd4` and `a2365ac` had stored their files as CRLF, so GitHub
+showed about 22,000 changed lines. The PR is now 26 files, +1,239/-181. The
+`GpuStop` doorbell wake in BFBC2's patch is not in the PR, because upstream
+`main` has no doorbell. Submit it with the
+[notified command-processor wait](../patches/regpu-command-processor-wait.patch).
 
 The rebase exposed an existing ReGPU exit race, not caused by this PR. A
 host that calls `Start` and returns from `main` without `Stop` can fault
@@ -196,10 +204,8 @@ linkcheck, resolve-layout, texture and ucode tests and
 [2026-12-01 smoke runs](./Implementation/Testing.md#regpu-mainline-integration-smoke)
 passed in the game, including a window close through `regpu::Stop`.
 
-PR #2's head commits its files with CRLF line endings while ReGPU `main`
-stores LF, so GitHub shows whole-file changes (about 22,000 changed lines
-instead of about 1,200). Renormalize the branch to LF before asking for
-another review.
+PR #2's line endings were restored to LF on 2026-12-01 (`f798d05`); see
+[ReGPU PR #2 rework](#regpu-pr-2-rework).
 
 The upstream disposition of the remaining patches is:
 
