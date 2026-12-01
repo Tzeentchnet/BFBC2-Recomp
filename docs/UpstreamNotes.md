@@ -94,8 +94,8 @@ showed about 22,000 changed lines. The PR is now 26 files, +1,239/-181. The
 `main` has no doorbell. Submit it with the
 [notified command-processor wait](../patches/regpu-command-processor-wait.patch).
 
-Follow-up fixes in BFBC2's patch from a 2026-12-01 review, not yet pushed to
-the PR: `Stop` returns `bool`, `false` when a guest GPU thread was left
+Follow-up fixes from a 2026-12-01 review, in BFBC2's patch and pushed to the
+PR as `94aef4f` (no PR comment posted yet): `Stop` returns `bool`, `false` when a guest GPU thread was left
 running, so the host keeps its `Host` callbacks valid (BFBC2 does). The timeout
 branch still saves the caches. Guest GPU threads are counted as they start, not
 when `createThread` is called, so a thread the host never creates no longer
@@ -103,7 +103,8 @@ makes every stop wait out the timeout. The stop flag is set under the waiters'
 mutex, so a wake-up can't be lost. `RendererStop`'s queue-idle wait is bounded
 by the same timeout and leaves GPU objects unreleased if it runs out. The test
 adds `--host-declines-threads`, and `--stuck-guest-thread` now holds the thread
-inside `Host::guestCall`. All five modes pass.
+inside `Host::guestCall`. On the PR branch, built standalone with clang-cl,
+each of the five modes passed 20 of 20 runs.
 
 The rebase exposed an existing ReGPU exit race, not caused by this PR. A
 host that calls `Start` and returns from `main` without `Stop` can fault
