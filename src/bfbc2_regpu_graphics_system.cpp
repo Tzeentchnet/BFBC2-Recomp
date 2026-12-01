@@ -338,6 +338,7 @@ void HostCreateThread(const char* name, void (*body)(PPCContext&)) {
   g_threads->push_back(std::move(thread));
 }
 
+#if BFBC2_REGPU_STOP_LIFECYCLE
 void HostJoinThreads() {
   std::vector<rex::system::object_ref<rex::system::XHostThread>> threads;
   {
@@ -360,6 +361,7 @@ void HostJoinThreads() {
     g_threads.reset();
   }
 }
+#endif
 
 uint32_t HostCurrentPcr() {
   return rex::system::XThread::GetCurrentThread()->pcr_ptr();
@@ -811,7 +813,14 @@ void ReGpuGraphicsSystem::BeginShutdown() {
 #else
   REXLOG_INFO("ReGPU: shutdown began after {} presented frames; stopping GPU work",
               g_swaps.load());
-  regpu::Stop();
+  if (!regpu::Stop()) {
+    // A guest GPU thread (one stuck in the interrupt callback) is still running and can still
+    // call the Host functions, which use the kernel, memory and dispatcher: keep them all, and
+    // leave started_ set. The process's exit ends that thread.
+    REXLOG_WARN("ReGPU: stop timed out; caches saved, but a guest GPU thread is still running "
+                "(see regpu.log); its host state is kept until exit");
+    return;
+  }
   regpu::GetHost() = {};
   g_memory = nullptr;
   g_dispatcher = nullptr;

@@ -13,7 +13,7 @@ index b0a2ec6..9326216 100644
  add_executable(regpu_dis EXCLUDE_FROM_ALL tools/xenos_dis.cpp)
  target_include_directories(regpu_dis PRIVATE src)
 diff --git a/README.md b/README.md
-index f4af942..aa98998 100644
+index f4af942..ff3db31 100644
 --- a/README.md
 +++ b/README.md
 @@ -68,6 +68,7 @@ regpu::Host& host = regpu::GetHost();
@@ -24,7 +24,7 @@ index f4af942..aa98998 100644
  host.currentPcr = [] { return MyCurrentThread().pcr; };
  host.guestCall = [](PPCContext& ctx, uint32_t address) { MyGuestCall(ctx, address); };
  host.interruptLockAcquire = [](int cpu) { MyInterruptLock(cpu); };
-@@ -78,6 +79,12 @@ regpu::Start();   // window, device, command processor
+@@ -78,6 +79,14 @@ regpu::Start();   // window, device, command processor
  
  Your runtime already has these: they are the pieces any XenonRecomp port builds for its own threads
  and memory. ReGPU never touches the rest of the kernel (files, threads, XAM, audio), which stays yours.
@@ -33,15 +33,17 @@ index f4af942..aa98998 100644
 +graphics resources. A stopped ReGPU instance cannot be started again. Do not call it from a guest
 +thread or while holding the guest interrupt lock. If a guest GPU thread has not returned within
 +`REGPU_STOP_TIMEOUT_MS` (default 2000), for example because an interrupt callback never returns,
-+`Stop` logs it and returns without calling `joinThreads` or releasing the renderer.
++`Stop` logs it, saves the caches and returns `false` without calling `joinThreads` or releasing the
++renderer. That thread can still call `Host`'s functions, so keep them and what they use valid. `true`
++means no ReGPU or guest GPU thread is left running.
  
  The renderer currently assumes the game draws at 1280x720, as most Xbox 360 games do (see
  [`docs/xenos-notes.md`](docs/xenos-notes.md)).
 diff --git a/include/regpu/regpu.h b/include/regpu/regpu.h
-index 3ec0740..4db9b35 100644
+index 3ec0740..c484753 100644
 --- a/include/regpu/regpu.h
 +++ b/include/regpu/regpu.h
-@@ -185,14 +185,28 @@ struct Host
+@@ -185,14 +185,32 @@ struct Host
      void (*logThreadStacks)(const char* why) = nullptr;
      std::string (*currentStack)(int maxFrames) = nullptr;
      void (*slowFrame)(double ms) = nullptr;
@@ -66,12 +68,16 @@ index 3ec0740..4db9b35 100644
 +// or another lock such a thread can wait for: Stop waits for those threads. The wait is bounded
 +// (REGPU_STOP_TIMEOUT_MS, default 2000): a guest GPU thread still running at the deadline, such as
 +// one stuck in an interrupt callback, is logged and left running, joinThreads is not called, and
-+// the renderer and presenter are not released.
-+void Stop();
++// the renderer and presenter are not released; the caches are still saved. Returns false then (and
++// from every later call): that thread can still call Host's functions, so the host must keep them,
++// and what they use, valid. True: no ReGPU or guest GPU thread is left running. Also bounded by
++// REGPU_STOP_TIMEOUT_MS: the wait for the GPU queue to finish (graphics objects are not released if
++// it has not; Stop still returns true).
++bool Stop();
  // The debug server's controller (REGPU_DEBUG=1; tools/regpuctl.py press/hold/stick/trigger): the game
  // merges it into player 1's pad where it reads XInput (XInputGetState / XamInputGetState). False when
  // nothing is held. Buttons use the XInput bits.
-@@ -219,7 +233,7 @@ void LogCrashContext();
+@@ -219,7 +237,7 @@ void LogCrashContext();
  // The game draws its 3D view wider than 16:9 itself (a widescreen patch): ReGPU then leaves its
  // field of view alone instead of widening it (Hor+) at wide resolutions.
  void SetGameWidescreen(bool on);
@@ -552,7 +558,7 @@ index dc8f423..7779b8b 100644
 +// after the GPU is idle.
 +void Fsr3Shutdown();
 diff --git a/src/gpu/gpu.cpp b/src/gpu/gpu.cpp
-index 269c514..03e2c5c 100644
+index 269c514..bcfc465 100644
 --- a/src/gpu/gpu.cpp
 +++ b/src/gpu/gpu.cpp
 @@ -13,10 +13,12 @@
@@ -568,7 +574,7 @@ index 269c514..03e2c5c 100644
  #include "render/presenter.h"
  #include "live_switch.h"
  #include "settings.h"
-@@ -120,9 +122,20 @@ struct Gpu
+@@ -120,9 +122,24 @@ struct Gpu
  
  Gpu g_gpu;
  bool g_trace = getenv("REGPU_GPUTRACE") != nullptr;
@@ -580,7 +586,11 @@ index 269c514..03e2c5c 100644
 +HANDLE g_drawWorkerHandle = nullptr;
 +std::mutex g_guestThreadMutex;
 +std::condition_variable g_guestThreadCv;
++// Guest GPU threads running their loop. Counted as each one starts: createThread reports nothing,
++// and a host may create a thread late or not at all (once its own shutdown has begun).
 +uint32_t g_guestThreads = 0;
++// Set by GpuStop: a guest GPU thread that starts after it returns at once, uncounted.
++bool g_guestThreadsClosed = false;
  
  void RaiseInterrupt(uint32_t source, uint32_t cpu)
  {
@@ -589,7 +599,7 @@ index 269c514..03e2c5c 100644
      {
          std::lock_guard lock(g_gpu.interruptMutex);
          g_gpu.pendingInterrupts.push_back({ source, cpu });
-@@ -151,6 +164,7 @@ std::vector<uint8_t> g_file(0x8000 * 4);       // the worker's register file (re
+@@ -151,6 +168,7 @@ std::vector<uint8_t> g_file(0x8000 * 4);       // the worker's register file (re
  // Read when the command processor starts (a host may set REGPU_DRAW_THREAD before regpu::Start).
  bool g_enabled = false;
  std::atomic<bool> g_started{ false };
@@ -597,7 +607,7 @@ index 269c514..03e2c5c 100644
  
  // Space for a record of `words` payload words; returns where to write it.
  uint32_t* Begin(uint32_t type, uint32_t words)
-@@ -199,7 +213,7 @@ void Drain()
+@@ -199,7 +217,7 @@ void Drain()
          g_tail.wait(tail, std::memory_order_acquire);
  }
  
@@ -606,7 +616,7 @@ index 269c514..03e2c5c 100644
  
  void LogRegs(uint32_t index, const uint32_t* valuesBE, uint32_t count)
  {
-@@ -558,8 +572,11 @@ void WorkerLoop()
+@@ -558,8 +576,11 @@ void WorkerLoop()
      {
          uint64_t tail = work::g_tail.load(std::memory_order_relaxed);
          uint64_t head;
@@ -619,7 +629,7 @@ index 269c514..03e2c5c 100644
          // Everything published so far, then let the command processor know.
          while (tail != head)
          {
-@@ -632,11 +649,22 @@ void InterruptLoop(PPCContext& ctx)
+@@ -632,11 +653,22 @@ void InterruptLoop(PPCContext& ctx)
          std::vector<std::pair<uint32_t, uint32_t>> sources;
          {
              std::unique_lock lock(g_gpu.interruptMutex);
@@ -643,7 +653,7 @@ index 269c514..03e2c5c 100644
      }
  }
  
-@@ -671,6 +699,9 @@ struct Write
+@@ -671,6 +703,9 @@ struct Write
  std::mutex g_mutex;
  std::condition_variable g_cv, g_done;
  std::deque<Write> g_queue;
@@ -653,7 +663,7 @@ index 269c514..03e2c5c 100644
  
  void Main()
  {
-@@ -678,7 +709,9 @@ void Main()
+@@ -678,7 +713,9 @@ void Main()
      std::unique_lock lock(g_mutex);
      for (;;)
      {
@@ -664,7 +674,7 @@ index 269c514..03e2c5c 100644
          const Write w = g_queue.front();
          lock.unlock();
          RendererFenceWait(w.fence, event);
-@@ -691,11 +724,14 @@ void Main()
+@@ -691,11 +728,14 @@ void Main()
          g_queue.pop_front(); // after the write: Add sees it pending until then, keeping the order
          g_done.notify_all();
      }
@@ -679,7 +689,7 @@ index 269c514..03e2c5c 100644
      if (!fence && g_queue.empty())
      {
          if (raw)
-@@ -704,8 +740,11 @@ void Add(uint64_t fence, uint32_t address, uint32_t value, bool raw)
+@@ -704,8 +744,11 @@ void Add(uint64_t fence, uint32_t address, uint32_t value, bool raw)
              WriteBackNow(address, value);
          return;
      }
@@ -693,7 +703,7 @@ index 269c514..03e2c5c 100644
      if (!fence)
          fence = g_queue.back().fence;
      g_queue.push_back({ fence, address, value, raw });
-@@ -718,6 +757,18 @@ void Drain()
+@@ -718,6 +761,18 @@ void Drain()
      std::unique_lock lock(g_mutex);
      g_done.wait(lock, [] { return g_queue.empty(); });
  }
@@ -712,7 +722,7 @@ index 269c514..03e2c5c 100644
  }
  
  // Completion signals other than fence writes keep their order behind the fence writes still waiting
-@@ -1173,6 +1224,8 @@ uint32_t ExecutePacket(uint32_t ptr)
+@@ -1173,6 +1228,8 @@ uint32_t ExecutePacket(uint32_t ptr)
          static const int spinMs = getenv("REGPU_CP_SPIN_MS") ? atoi(getenv("REGPU_CP_SPIN_MS")) : 100;
          for (int tries = 0;; tries++)
          {
@@ -721,7 +731,7 @@ index 269c514..03e2c5c 100644
              const uint32_t value = (info & 0x10) ? ReadBack(arg(1)) : Reg(arg(1));
              if (WaitCompare(info & 7, value & arg(3), arg(2)))
                  break;
-@@ -1492,31 +1545,28 @@ void CommandProcessorLoop(PPCContext& ctx)
+@@ -1492,31 +1549,28 @@ void CommandProcessorLoop(PPCContext& ctx)
      if (work::g_enabled)
      {
          memcpy(work::g_file.data(), gpureg::LiveFile(), work::g_file.size());
@@ -760,7 +770,7 @@ index 269c514..03e2c5c 100644
      {
          uint32_t base, size, generation;
          {
-@@ -1527,7 +1577,7 @@ void CommandProcessorLoop(PPCContext& ctx)
+@@ -1527,7 +1581,7 @@ void CommandProcessorLoop(PPCContext& ctx)
          }
          if (!base || !size)
          {
@@ -769,7 +779,7 @@ index 269c514..03e2c5c 100644
              continue;
          }
          const uint64_t ringDoorbell = g_gpu.ringDoorbell.load(std::memory_order_acquire);
-@@ -1546,8 +1596,11 @@ void CommandProcessorLoop(PPCContext& ctx)
+@@ -1546,8 +1600,11 @@ void CommandProcessorLoop(PPCContext& ctx)
                  idleSince = std::chrono::steady_clock::now();
              }
              // The doorbell is sampled before WPTR so a write between either load and this wait
@@ -782,7 +792,7 @@ index 269c514..03e2c5c 100644
              if (noWait)
                  Sleep(0);
              else
-@@ -1568,7 +1621,7 @@ void CommandProcessorLoop(PPCContext& ctx)
+@@ -1568,7 +1625,7 @@ void CommandProcessorLoop(PPCContext& ctx)
              }
          }
          bool replaced = false;
@@ -791,7 +801,7 @@ index 269c514..03e2c5c 100644
          {
  
              // A packet may wrap past the end of the ring: run it from a
-@@ -1612,6 +1665,27 @@ void CommandProcessorLoop(PPCContext& ctx)
+@@ -1612,6 +1669,40 @@ void CommandProcessorLoop(PPCContext& ctx)
      }
  }
  
@@ -804,14 +814,27 @@ index 269c514..03e2c5c 100644
 +    g_guestThreadCv.notify_all();
 +}
 +
++bool GuestThreadStarted()
++{
++    std::lock_guard lock(g_guestThreadMutex);
++    if (g_guestThreadsClosed)
++        return false;
++    g_guestThreads++;
++    return true;
++}
++
 +void InterruptThreadEntry(PPCContext& ctx)
 +{
++    if (!GuestThreadStarted())
++        return;
 +    InterruptLoop(ctx);
 +    GuestThreadFinished();
 +}
 +
 +void CommandProcessorThreadEntry(PPCContext& ctx)
 +{
++    if (!GuestThreadStarted())
++        return;
 +    CommandProcessorLoop(ctx);
 +    GuestThreadFinished();
 +}
@@ -819,7 +842,7 @@ index 269c514..03e2c5c 100644
  // Frames per second the game may present: max FPS, or the display's refresh rate if lower
  // and vsync is on.
  // Follows the settings as they change (regpu::SetFrameLimit: a host's options screen).
-@@ -1633,7 +1707,7 @@ void VblankLoop()
+@@ -1633,7 +1724,7 @@ void VblankLoop()
  {
      SetThreadDescription(GetCurrentThread(), L"gpu vblank");
      auto next = Clock::now();
@@ -828,7 +851,7 @@ index 269c514..03e2c5c 100644
      {
          // The title presents on vblanks: every one in gameplay, often every second one in menus. It
          // keeps game time by the clock, not by frames, so vblanks run at twice the frame cap
-@@ -1649,6 +1723,8 @@ void VblankLoop()
+@@ -1649,6 +1740,8 @@ void VblankLoop()
              std::this_thread::sleep_until(next);
          else
              PreciseSleepUntil(next, 200);
@@ -837,7 +860,7 @@ index 269c514..03e2c5c 100644
          RaiseInterrupt(0, 2);
      }
  }
-@@ -1664,16 +1740,88 @@ void GpuInit()
+@@ -1664,16 +1757,88 @@ void GpuInit()
      SetReg(0x194C, 0x000002D0); // D1MODE_V_COUNTER
      SetReg(0x1961, 0x050002D0); // D1MODE_VIEWPORT_SIZE 1280x720
      SetReg(0x0F01, 0x0000200E); // RB_BC_CONTROL
@@ -854,7 +877,6 @@ index 269c514..03e2c5c 100644
      g_gpu.interruptThread = true;
 -    regpu::GetHost().createThread("gpu vblank irq", InterruptLoop);
 -    regpu::GetHost().createThread("gpu command processor", CommandProcessorLoop);
-+    g_guestThreads = 2;
 +    regpu::GetHost().createThread("gpu vblank irq", InterruptThreadEntry);
 +    regpu::GetHost().createThread("gpu command processor", CommandProcessorThreadEntry);
 +}
@@ -863,7 +885,8 @@ index 269c514..03e2c5c 100644
 +// its loop by the deadline: one stuck in a guest interrupt callback that never returns. That thread
 +// is left running: the host's joinThreads is not called (it would wait for it), and the work ring,
 +// the draw thread and the rest of the GPU state it can still reach stay as they are.
-+// REGPU_STOP_TIMEOUT_MS: the deadline (default 2000).
++// REGPU_STOP_TIMEOUT_MS: the deadline (default 2000). Only threads that have started count: one the
++// host never created, or that starts after this, does not hold Stop up (it returns without running).
 +bool GpuStop()
 +{
 +    // Wakes a command processor waiting on an empty ring.
@@ -871,12 +894,12 @@ index 269c514..03e2c5c 100644
 +    g_gpu.ringDoorbell.notify_all();
 +    g_gpu.interruptCv.notify_all();
 +
-+    static const char* timeoutEnv = getenv("REGPU_STOP_TIMEOUT_MS");
-+    const auto timeout = std::chrono::milliseconds(timeoutEnv ? std::clamp(atoi(timeoutEnv), 0, 600000) : 2000);
++    const auto timeout = ReGpuStopTimeout();
 +    bool guestThreadsStarted = false;
 +    uint32_t stillRunning = 0;
 +    {
 +        std::unique_lock lock(g_guestThreadMutex);
++        g_guestThreadsClosed = true;
 +        guestThreadsStarted = g_gpu.interruptThread;
 +        g_guestThreadCv.wait_for(lock, timeout, [] { return g_guestThreads == 0; });
 +        stillRunning = g_guestThreads;
@@ -930,7 +953,7 @@ index 269c514..03e2c5c 100644
  }
  
  uint64_t GpuSwapCount() { return g_gpu.swaps; }
-@@ -1704,6 +1852,8 @@ namespace
+@@ -1704,6 +1869,8 @@ namespace
  // The command processor reached a swap: the frame so far goes to the screen.
  void PresentSwap(uint64_t frame, uint32_t frontBuffer)
  {
@@ -939,7 +962,7 @@ index 269c514..03e2c5c 100644
      seg::Flush();
      seg::EndFrame();
      seg::g_tile = RendererTile{};
-@@ -1723,6 +1873,8 @@ void PresentSwap(uint64_t frame, uint32_t frontBuffer)
+@@ -1723,6 +1890,8 @@ void PresentSwap(uint64_t frame, uint32_t frontBuffer)
  // XE_SWAP): the hang watchdog and the frame limiter.
  void PaceSwap(uint64_t frame)
  {
@@ -948,7 +971,7 @@ index 269c514..03e2c5c 100644
      if (frame == 1 || (frame & (frame - 1)) == 0 || frame % 60 == 0)
          Log("gpu: swap #%llu", (unsigned long long)frame);
      // Watchdog: no swap for 10 s once the title has started presenting logs every thread's stack
-@@ -1731,13 +1883,15 @@ void PaceSwap(uint64_t frame)
+@@ -1731,13 +1900,15 @@ void PaceSwap(uint64_t frame)
      lastSwap.store(frame, std::memory_order_relaxed);
      static std::once_flag watchdog;
      std::call_once(watchdog, [] {
@@ -967,7 +990,7 @@ index 269c514..03e2c5c 100644
                  const uint64_t now = lastSwap.load(std::memory_order_relaxed);
                  still = now == seen ? still + 1 : 0;
                  if (now != seen)
-@@ -1752,7 +1906,7 @@ void PaceSwap(uint64_t frame)
+@@ -1752,7 +1923,7 @@ void PaceSwap(uint64_t frame)
                      regpu::GetHost().logThreadStacks("no swap for 10 s");
                  }
              }
@@ -976,7 +999,7 @@ index 269c514..03e2c5c 100644
      });
      // Frame limiter (settings: max FPS, the display's refresh with vsync): the title's render
      // thread waits for its next frame slot. Vblanks run faster than the cap, so menus (which
-@@ -1786,6 +1940,8 @@ void regpu::SetFrameLimit(uint32_t maxFps, bool vsync)
+@@ -1786,6 +1957,8 @@ void regpu::SetFrameLimit(uint32_t maxFps, bool vsync)
  
  void regpu::driver::SetInterruptCallback(uint32_t callback, uint32_t userData)
  {
@@ -985,7 +1008,7 @@ index 269c514..03e2c5c 100644
      g_gpu.interruptCallback = callback;
      g_gpu.interruptData = userData;
      Log("gpu: interrupt callback %08X data %08X", callback, userData);
-@@ -1794,6 +1950,8 @@ void regpu::driver::SetInterruptCallback(uint32_t callback, uint32_t userData)
+@@ -1794,6 +1967,8 @@ void regpu::driver::SetInterruptCallback(uint32_t callback, uint32_t userData)
  
  void regpu::driver::InitializeRingBuffer(uint32_t ptr, uint32_t sizeLog2)
  {
@@ -994,7 +1017,7 @@ index 269c514..03e2c5c 100644
      // (physical address, log2 of size in qwords? - size = 1 << (log2 + 3) bytes)
      // A new ring starts empty: both pointers back to 0, as the kernel resets the CP. Without the
      // write pointer reset, the CP would run the new ring's stale contents up to the old one's.
-@@ -1813,6 +1971,8 @@ void regpu::driver::InitializeRingBuffer(uint32_t ptr, uint32_t sizeLog2)
+@@ -1813,6 +1988,8 @@ void regpu::driver::InitializeRingBuffer(uint32_t ptr, uint32_t sizeLog2)
  
  void regpu::driver::EnableReadPointerWriteBack(uint32_t ptr, uint32_t blockSizeLog2)
  {
@@ -1003,7 +1026,7 @@ index 269c514..03e2c5c 100644
      g_gpu.rptrWriteback = PhysToGuest(ptr & 0x1FFFFFFF);
      Log("gpu: rptr writeback at %08X (from %08X), block log2 %u", g_gpu.rptrWriteback.load(), ptr, blockSizeLog2);
  }
-@@ -1838,6 +1998,8 @@ uint32_t regpu::driver::ReadRegister(uint32_t index)
+@@ -1838,6 +2015,8 @@ uint32_t regpu::driver::ReadRegister(uint32_t index)
  
  void regpu::driver::WriteRegister(uint32_t index, uint32_t value)
  {
@@ -1070,7 +1093,7 @@ index db4e81c..fc379f0 100644
                  m_queue.pop_front();
                  m_busy = true;
 diff --git a/src/gpu/renderer.cpp b/src/gpu/renderer.cpp
-index b1fd893..5a64429 100644
+index b1fd893..af6cf68 100644
 --- a/src/gpu/renderer.cpp
 +++ b/src/gpu/renderer.cpp
 @@ -19,6 +19,7 @@
@@ -1763,25 +1786,28 @@ index b1fd893..5a64429 100644
      std::vector<uint32_t>& code = type == 0 ? C().vsCode : C().psCode;
      code.assign(microcodeBE, microcodeBE + ucode::UsedDwords(microcodeBE, dwords));
      (type == 0 ? C().vsHash : C().psHash) = Fnv(code.data(), code.size() * 4) ^ type;
-@@ -9320,7 +9509,7 @@ void QueueInStream(std::vector<ID3D12CommandList*> lists)
+@@ -9320,7 +9509,8 @@ void QueueInStream(std::vector<ID3D12CommandList*> lists)
  }
  
  // Waits until everything submitted to the queue so far has finished.
 -void WaitForQueueIdle()
-+void WaitForQueueIdle(DWORD timeoutMs = 2000)
++// False if the queue had not finished by the deadline.
++bool WaitForQueueIdle(DWORD timeoutMs = 2000)
  {
      g_r.recorder.Real(); // (hand-offs still in the replay stream queue their lists first)
      SubmitLists(0, nullptr); // (queued lists first: the signal follows them)
-@@ -9328,7 +9517,7 @@ void WaitForQueueIdle()
+@@ -9328,8 +9518,9 @@ void WaitForQueueIdle()
      g_r.queue->Signal(g_r.fence.Get(), value);
      if (g_r.fence->GetCompletedValue() < value)
      {
 -        WaitFenceValue(value, 2000);
 +        WaitFenceValue(value, timeoutMs);
      }
++    return g_r.fence->GetCompletedValue() >= value;
  }
  
-@@ -9693,6 +9882,8 @@ struct Workers
+ // A D3D query's count to the readback buffer. Resolved together at the frame's end (one copy over
+@@ -9693,6 +9884,8 @@ struct Workers
      std::vector<ID3D12GraphicsCommandList*> lists;
      std::vector<uint64_t> pieceNs; // REGPU_TRACE_PIECES
      std::vector<uint32_t> pieceThread;
@@ -1790,7 +1816,7 @@ index b1fd893..5a64429 100644
  } g_workers;
  
  // One piece on this thread, with a worker context of its own.
-@@ -9737,7 +9928,11 @@ void WorkerMain()
+@@ -9737,7 +9930,11 @@ void WorkerMain()
      {
          {
              std::unique_lock lock(g_workers.mutex);
@@ -1803,7 +1829,7 @@ index b1fd893..5a64429 100644
              seen = g_workers.generation;
          }
          for (uint32_t i; (i = g_workers.next.fetch_add(1)) < g_workers.count;)
-@@ -9783,6 +9978,21 @@ uint32_t RendererDrawWorkers()
+@@ -9783,6 +9980,21 @@ uint32_t RendererDrawWorkers()
      return n;
  }
  
@@ -1825,7 +1851,7 @@ index b1fd893..5a64429 100644
  bool RendererParallelReady()
  {
      // REGPU_NO_DRAW_WORKERS: the pool stays, draws go serial (A/B live, "switch REGPU_NO_DRAW_WORKERS 1")
-@@ -10268,7 +10478,7 @@ void RendererRunPieces(uint32_t n, const std::function<void(uint32_t)>& translat
+@@ -10268,7 +10480,7 @@ void RendererRunPieces(uint32_t n, const std::function<void(uint32_t)>& translat
              // compiler can run on these threads, and they need far more than 1 MB.
              for (uint32_t i = 0; i < RendererDrawWorkers(); i++)
                  if (HANDLE h = CreateThread(nullptr, 16u << 20, [](void*) -> DWORD { WorkerMain(); return 0; }, nullptr, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr))
@@ -1834,7 +1860,7 @@ index b1fd893..5a64429 100644
          }
          g_workers.job = &translate;
          g_workers.count = n;
-@@ -10318,6 +10528,8 @@ void RendererRunPieces(uint32_t n, const std::function<void(uint32_t)>& translat
+@@ -10318,6 +10530,8 @@ void RendererRunPieces(uint32_t n, const std::function<void(uint32_t)>& translat
  
  void RendererOnDraw(uint32_t initiator, uint32_t dmaBase, uint32_t dmaSize)
  {
@@ -1843,7 +1869,7 @@ index b1fd893..5a64429 100644
      if (g_gpuShaders)
          PassMark("vs %08X ps %08X", uint32_t(C().vsHash), uint32_t(C().psHash));
      if (!g_perfTiming)
-@@ -12166,8 +12378,12 @@ void BenchmarkWriteReport(const char* path)
+@@ -12166,8 +12380,12 @@ void BenchmarkWriteReport(const char* path)
  void RendererOnSwapImpl(uint64_t frameNumber, uint32_t frontBuffer);
  void RendererOnSwap(uint64_t frameNumber, uint32_t frontBuffer)
  {
@@ -1856,7 +1882,7 @@ index b1fd893..5a64429 100644
      const auto now = std::chrono::steady_clock::now();
      g_perf.swapSeconds += std::chrono::duration<double>(now - t0).count();
      g_perf.frames++;
-@@ -12316,13 +12532,13 @@ bool g_precompileDone = false;
+@@ -12316,13 +12534,13 @@ bool g_precompileDone = false;
  void BuildSeedPipelines()
  {
      const regpu::Host& host = regpu::GetHost();
@@ -1872,7 +1898,7 @@ index b1fd893..5a64429 100644
      {
          const char* end = strchr(p, '\n');
          const std::string line(p, end ? end : p + strlen(p));
-@@ -12361,16 +12577,19 @@ void BuildSeedPipelines()
+@@ -12361,16 +12579,19 @@ void BuildSeedPipelines()
      std::vector<uint8_t> frame;
      size_t next = 0, failed = 0;
      auto lastShown = std::chrono::steady_clock::time_point{};
@@ -1895,7 +1921,7 @@ index b1fd893..5a64429 100644
              if (vs->IsReady() && ps->IsReady())
                  building.push_back(EnsurePipeline(*vs, *ps, key));
              else
-@@ -12383,7 +12602,8 @@ void BuildSeedPipelines()
+@@ -12383,7 +12604,8 @@ void BuildSeedPipelines()
          if (now - lastShown > std::chrono::milliseconds(100))
          {
              lastShown = now;
@@ -1905,7 +1931,7 @@ index b1fd893..5a64429 100644
                  BootPresent(frame);
              else
              {
-@@ -12394,6 +12614,8 @@ void BuildSeedPipelines()
+@@ -12394,6 +12616,8 @@ void BuildSeedPipelines()
          Sleep(5);
      }
      g_hold.active = false;
@@ -1914,7 +1940,7 @@ index b1fd893..5a64429 100644
      g_lastLongHold = std::chrono::steady_clock::now();
      Log("seed pipelines: %zu built in %.1f s (%zu skipped: a shader didn't compile)", building.size(),
          std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), failed);
-@@ -12401,7 +12623,7 @@ void BuildSeedPipelines()
+@@ -12401,7 +12625,7 @@ void BuildSeedPipelines()
  
  void PrecompileAll()
  {
@@ -1923,7 +1949,7 @@ index b1fd893..5a64429 100644
          return;
      g_precompileDone = true;
      // From here on the game runs: speculative finds wait for a draw that needs them.
-@@ -12428,10 +12650,10 @@ void PrecompileAll()
+@@ -12428,10 +12652,10 @@ void PrecompileAll()
      size_t nextShader = 0, nextKey = 0;
      size_t shadersInstalled = 0, pipelinesStarted = 0;
      auto lastPresent = std::chrono::steady_clock::time_point{};
@@ -1936,7 +1962,7 @@ index b1fd893..5a64429 100644
          {
              const auto [pixel, hash] = shaders[nextShader];
              if (auto existing = g_r.shaders.find(hash); existing != g_r.shaders.end())
-@@ -12448,7 +12670,7 @@ void PrecompileAll()
+@@ -12448,7 +12672,7 @@ void PrecompileAll()
              }
          }
          // Phase 2: start pipelines whose shaders are ready.
@@ -1945,7 +1971,7 @@ index b1fd893..5a64429 100644
          {
              const PipelineKey key = keys[nextKey];
              const CompiledShader* vs = nullptr;
-@@ -12499,7 +12721,7 @@ void PrecompileAll()
+@@ -12499,7 +12723,7 @@ void PrecompileAll()
              // phase's progress, not a held black frame.
              const regpu::Host& host = regpu::GetHost();
              std::vector<uint8_t> frame;
@@ -1954,7 +1980,7 @@ index b1fd893..5a64429 100644
                  host.bootScreen(L"COMPILING SHADERS", uint32_t(nextKey), uint32_t(keys.size()), frame))
                  BootPresent(frame);
              else
-@@ -12511,6 +12733,8 @@ void PrecompileAll()
+@@ -12511,6 +12735,8 @@ void PrecompileAll()
          Sleep(1);
      }
      g_hold.active = false;
@@ -1963,7 +1989,7 @@ index b1fd893..5a64429 100644
      // A warm start never has a long loading hold, so without this settled skipping
      // never arms and each first-time effect stalls for its compile.
      if (!keys.empty())
-@@ -12527,7 +12751,7 @@ void PrecompileAll()
+@@ -12527,7 +12753,7 @@ void PrecompileAll()
      // run on the background workers and the game doesn't wait for them; cached bytecode loads
      // straight away, so only the first boot pays (REGPU_NO_STATIC_SHADERS=1 skips this).
      const regpu::Host& host = regpu::GetHost();
@@ -1972,7 +1998,7 @@ index b1fd893..5a64429 100644
          return;
      auto BootScreenCompose = [&](const wchar_t* title, uint32_t done, uint32_t total, std::vector<uint8_t>& rgba) {
          return host.bootScreen && host.bootScreen(title, done, total, rgba);
-@@ -12537,10 +12761,13 @@ void PrecompileAll()
+@@ -12537,10 +12763,13 @@ void PrecompileAll()
      std::vector<const CompiledShader*> compiling;
      // The first boot's search of the game files takes a few seconds: say so on screen.
      std::vector<uint8_t> bootFrame;
@@ -1987,7 +2013,7 @@ index b1fd893..5a64429 100644
          // The scanner accepts a candidate on control flow alone, and a few of what it finds in
          // the mesh files is not a shader (ucode::Plausible). Translating one fails on an opcode
          // the ISA doesn't define, after paying a translation on every boot.
-@@ -12563,8 +12790,8 @@ void PrecompileAll()
+@@ -12563,8 +12792,8 @@ void PrecompileAll()
      }
      // The vertex shaders the game makes from them (VertexPatch), as the seed lists them.
      size_t variants = 0, variantLines = 0, fitting = 0;
@@ -1998,7 +2024,7 @@ index b1fd893..5a64429 100644
          {
              const char* end = strchr(p, '\n');
              const std::string line(p, end ? end : p + strlen(p));
-@@ -12592,6 +12819,8 @@ void PrecompileAll()
+@@ -12592,6 +12821,8 @@ void PrecompileAll()
      if (variantLines)
          Log("static shaders: vertex shader variants in the seed: %zu, %zu rebuilt from the shipped shaders, %zu new to compile", variantLines, fitting,
              variants);
@@ -2007,7 +2033,7 @@ index b1fd893..5a64429 100644
      // Compiling them while the game runs halves the frame rate for minutes, so the first
      // boot waits here with the overlay up; later boots find the bytecode cached and
      // queue nothing.
-@@ -12611,7 +12840,7 @@ void PrecompileAll()
+@@ -12611,7 +12842,7 @@ void PrecompileAll()
      g_stats.staticDone = 0;
      const auto compileStart = std::chrono::steady_clock::now();
      auto lastShown = std::chrono::steady_clock::time_point{}, lastScan = std::chrono::steady_clock::now();
@@ -2016,7 +2042,7 @@ index b1fd893..5a64429 100644
      {
          while (next < compiling.size() && compiling[next]->state.load() != CompiledShader::Pending)
              next++;
-@@ -12635,7 +12864,8 @@ void PrecompileAll()
+@@ -12635,7 +12866,8 @@ void PrecompileAll()
              lastShown = now;
              g_stats.staticDone = uint32_t(std::count_if(compiling.begin(), compiling.end(),
                  [](const CompiledShader* cs) { return cs->state.load() != CompiledShader::Pending; }));
@@ -2026,7 +2052,7 @@ index b1fd893..5a64429 100644
                  BootPresent(bootFrame);
              else
              {
-@@ -12647,6 +12877,8 @@ void PrecompileAll()
+@@ -12647,6 +12879,8 @@ void PrecompileAll()
      }
      g_hold.active = false;
      g_stats.staticTotal = 0;
@@ -2035,7 +2061,7 @@ index b1fd893..5a64429 100644
      g_lastLongHold = std::chrono::steady_clock::now();
      FinalizeShaderCacheOptimization();
      Log("static shaders: %zu compiled in %.1f s (%zu found in memory meanwhile)", compiling.size(), std::chrono::duration<double>(std::chrono::steady_clock::now() - compileStart).count(), compiling.size() - size_t(toCompile));
-@@ -12654,11 +12886,15 @@ void PrecompileAll()
+@@ -12654,11 +12888,15 @@ void PrecompileAll()
  
  void RendererOnSwapImpl(uint64_t frameNumber, uint32_t frontBuffer)
  {
@@ -2052,7 +2078,7 @@ index b1fd893..5a64429 100644
      WarmupStep();
      BeginFrameIfNeeded();
      // Temporal upscalers: whether this frame had a 3D scene of its own (see Upscale::sceneOk).
-@@ -13172,7 +13408,7 @@ std::string RendererDrawStats()
+@@ -13172,7 +13410,7 @@ std::string RendererDrawStats()
          g_drawStatsCounts.clear();
      }
      g_drawStats = 1;
@@ -2061,7 +2087,7 @@ index b1fd893..5a64429 100644
          Sleep(5);
      std::lock_guard lock(g_drawStatsMutex);
      std::string out;
-@@ -13186,4 +13422,71 @@ std::string RendererDrawStats()
+@@ -13186,4 +13424,81 @@ std::string RendererDrawStats()
      return out;
  }
  
@@ -2095,7 +2121,7 @@ index b1fd893..5a64429 100644
 +        writebacks.clear();
 +}
 +
-+void RendererStop()
++bool RendererStop()
 +{
 +    StopDrawWorkers();
 +    prehash::Stop();
@@ -2109,10 +2135,19 @@ index b1fd893..5a64429 100644
 +    g_diskWriter.Stop();
 +    g_pipelineLibrary.MaybeSave(true);
 +
-+    if (g_r.ok)
-+        WaitForQueueIdle(INFINITE);
++    // Bounded (REGPU_STOP_TIMEOUT_MS): a queue that never drains (a hung driver, a fence that is never
++    // signalled) must not keep the game from closing. The GPU may still use what it was given, so
++    // nothing is released then; the process's exit frees it.
++    const auto timeout = ReGpuStopTimeout();
++    const bool idle = !g_r.ok || WaitForQueueIdle(DWORD(timeout.count()));
 +    overwrite::Stop();
 +    g_r.recorder.Stop();
++    if (!idle)
++    {
++        Log("lifecycle: the GPU queue was not idle after %lld ms; renderer resources were not released",
++            (long long)timeout.count());
++        return false;
++    }
 +    if (g_r.fenceEvent)
 +    {
 +        CloseHandle(g_r.fenceEvent);
@@ -2130,20 +2165,23 @@ index b1fd893..5a64429 100644
 +        CloseHandle(g_profiledWorker);
 +        g_profiledWorker = nullptr;
 +    }
++    return true;
 +}
 +
  void regpu::SetGameWidescreen(bool on) { g_gameWidescreen.store(on, std::memory_order_relaxed); }
 diff --git a/src/gpu/renderer.h b/src/gpu/renderer.h
-index a5b59d9..cd5723b 100644
+index a5b59d9..e5770ef 100644
 --- a/src/gpu/renderer.h
 +++ b/src/gpu/renderer.h
-@@ -18,6 +18,9 @@ void RendererPredictDraw(uint32_t initiator);
+@@ -18,6 +18,11 @@ void RendererPredictDraw(uint32_t initiator);
  bool RendererCompileIdle();
  // Flushes the pipeline library to disk (called when the tour finishes).
  void RendererSaveCaches();
 +// Stops renderer workers after callers have stopped submitting GPU work, saves caches, and
 +// waits for the D3D12 queue to become idle.
-+void RendererStop();
++// Joins the renderer's threads and saves its caches; false if the GPU queue did not go idle by the
++// stop deadline, in which case its GPU objects are left unreleased.
++bool RendererStop();
  // From the port's crash handler: a crash inside the driver's pipeline compiler is logged and that pipeline is
  // refused from the next start on (regpu-bad-pipelines.txt).
  void RendererLogCrashContext();
@@ -2255,14 +2293,16 @@ index 742b896..a5ed36f 100644
  #endif
 diff --git a/src/lifecycle.cpp b/src/lifecycle.cpp
 new file mode 100644
-index 0000000..2c62d22
+index 0000000..0df75cc
 --- /dev/null
 +++ b/src/lifecycle.cpp
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,44 @@
 +#include "lifecycle.h"
 +
++#include <algorithm>
 +#include <atomic>
 +#include <condition_variable>
++#include <cstdlib>
 +#include <mutex>
 +
 +namespace
@@ -2276,7 +2316,12 @@ index 0000000..2c62d22
 +
 +void ReGpuRequestStop()
 +{
-+    g_stopping.store(true, std::memory_order_release);
++    {
++        // Set under the waiters' lock: one that has just found the flag clear is then already
++        // waiting when the notification comes, instead of sleeping out its whole timeout.
++        std::lock_guard lock(g_mutex);
++        g_stopping.store(true, std::memory_order_release);
++    }
 +    g_cv.notify_all();
 +}
 +
@@ -2290,12 +2335,18 @@ index 0000000..2c62d22
 +    std::unique_lock lock(g_mutex);
 +    return g_cv.wait_for(lock, timeout, [] { return ReGpuStopping(); });
 +}
++
++std::chrono::milliseconds ReGpuStopTimeout()
++{
++    static const char* env = getenv("REGPU_STOP_TIMEOUT_MS");
++    return std::chrono::milliseconds(env ? std::clamp(atoi(env), 0, 600000) : 2000);
++}
 diff --git a/src/lifecycle.h b/src/lifecycle.h
 new file mode 100644
-index 0000000..4e4f39c
+index 0000000..b18f832
 --- /dev/null
 +++ b/src/lifecycle.h
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,54 @@
 +#pragma once
 +
 +#include <chrono>
@@ -2305,6 +2356,9 @@ index 0000000..4e4f39c
 +void ReGpuRequestStop();
 +bool ReGpuStopping();
 +bool ReGpuWaitForStop(std::chrono::milliseconds timeout);
++// How long Stop waits for a thread or the GPU queue before giving up on it: REGPU_STOP_TIMEOUT_MS
++// (default 2000, at most 600000).
++std::chrono::milliseconds ReGpuStopTimeout();
 +
 +// Stop joins owned threads. Detaching only at static destruction preserves the old process-exit
 +// behavior for hosts that have not adopted Stop yet instead of terminating on a joinable thread.
@@ -2447,7 +2501,7 @@ index 9ef4044..4a96c7c 100644
  // The last n lines (up to 2000 are kept), for the debug server.
  std::vector<std::string> LogTail(size_t n);
 diff --git a/src/render/presenter.cpp b/src/render/presenter.cpp
-index 273175f..70aadf7 100644
+index 273175f..26f5060 100644
 --- a/src/render/presenter.cpp
 +++ b/src/render/presenter.cpp
 @@ -7,6 +7,7 @@
@@ -2540,7 +2594,7 @@ index 273175f..70aadf7 100644
  }
  }
  
-@@ -487,7 +513,29 @@ void PresenterInit()
+@@ -487,7 +513,31 @@ void PresenterInit()
              return;
          }
      }
@@ -2550,11 +2604,13 @@ index 273175f..70aadf7 100644
 +
 +// No presenter thread runs when the host presents; the device and queue references released here are
 +// ReGPU's own (the host's Config::hostDevice and hostQueue stay alive).
-+void PresenterStop()
++void PresenterStop(bool releaseDevice)
 +{
 +    g_p.cv.notify_all();
 +    if (g_presenterThread.joinable())
 +        g_presenterThread.join();
++    if (!releaseDevice)
++        return;
 +    if (g_p.fenceEvent)
 +    {
 +        CloseHandle(g_p.fenceEvent);
@@ -2571,7 +2627,7 @@ index 273175f..70aadf7 100644
  }
  
  bool PresenterHostPresents()
-@@ -497,6 +545,8 @@ bool PresenterHostPresents()
+@@ -497,6 +547,8 @@ bool PresenterHostPresents()
  
  void PresenterSubmitFrame(uint64_t frame)
  {
@@ -2580,7 +2636,7 @@ index 273175f..70aadf7 100644
      {
          std::lock_guard lock(g_p.mutex);
          g_p.pendingFrame = frame;
-@@ -572,7 +622,7 @@ void regpu::SetWindowSize(uint32_t width, uint32_t height)
+@@ -572,7 +624,7 @@ void regpu::SetWindowSize(uint32_t width, uint32_t height)
  
  void PresenterSubmitImage(uint32_t width, uint32_t height, std::vector<uint8_t> rgba)
  {
@@ -2589,7 +2645,7 @@ index 273175f..70aadf7 100644
          return;
      {
          std::lock_guard lock(g_p.mutex);
-@@ -601,7 +651,7 @@ void PresenterUseRenderer()
+@@ -601,7 +653,7 @@ void PresenterUseRenderer()
  
  bool PresenterRecordCopy(ID3D12GraphicsCommandList* list, ID3D12Resource* src, ID3D12Resource* overlay, uint32_t overlayW, uint32_t overlayH)
  {
@@ -2598,7 +2654,7 @@ index 273175f..70aadf7 100644
          return false;
      const UINT i = g_p.swapChain->GetCurrentBackBufferIndex();
      ID3D12Resource* backBuffer = g_p.backBuffers[i].Get();
-@@ -658,7 +708,7 @@ bool PresenterRecordCopy(ID3D12GraphicsCommandList* list, ID3D12Resource* src, I
+@@ -658,7 +710,7 @@ bool PresenterRecordCopy(ID3D12GraphicsCommandList* list, ID3D12Resource* src, I
  void PresenterPresent()
  {
      // Vsync: wait for the display's refresh; off: present at once (tearing allowed).
@@ -2608,22 +2664,23 @@ index 273175f..70aadf7 100644
          if (GetSettings().vsync)
              g_p.swapChain->Present(1, 0);
 diff --git a/src/render/presenter.h b/src/render/presenter.h
-index b757545..cf42e3d 100644
+index b757545..ff02148 100644
 --- a/src/render/presenter.h
 +++ b/src/render/presenter.h
-@@ -7,6 +7,7 @@ void PresenterInit();
+@@ -7,6 +7,8 @@ void PresenterInit();
  // Host::presentImage is set and REGPU_NO_HOST_PRESENT is not (decided in PresenterInit): the renderer
  // hands its pictures to the host instead of PresenterRecordCopy / PresenterPresent.
  bool PresenterHostPresents();
-+void PresenterStop();
++// releaseDevice false (the renderer's queue never went idle): only joins the presenter's thread.
++void PresenterStop(bool releaseDevice = true);
  // The size the game renders at (settings.h: resolution and forced aspect ratio). The swap
  // chain is the resolution; the image is centred in it and the swap chain stretches to the
  // window.
 diff --git a/src/settings.cpp b/src/settings.cpp
-index 911ab88..61b56df 100644
+index 911ab88..9d122ea 100644
 --- a/src/settings.cpp
 +++ b/src/settings.cpp
-@@ -1,20 +1,40 @@
+@@ -1,20 +1,42 @@
 -// Config and Host storage, and Start (include/regpu/regpu.h).
 +// Config and Host storage, and Start/Stop (include/regpu/regpu.h).
  #include "settings.h"
@@ -2662,12 +2719,14 @@ index 911ab88..61b56df 100644
 +std::mutex g_lifecycleMutex;
 +std::condition_variable g_lifecycleCv;
 +Lifecycle g_lifecycle = Lifecycle::NotStarted;
++// Stop's result, for later and concurrent calls: false once a guest GPU thread was left running.
++bool g_stopFinished = true;
 +}
 +
  Config& GetConfig()
  {
      static Config config;
-@@ -29,11 +49,56 @@ Host& GetHost()
+@@ -29,11 +51,60 @@ Host& GetHost()
  
  void Start()
  {
@@ -2682,16 +2741,16 @@ index 911ab88..61b56df 100644
 +    g_lifecycle = Lifecycle::Running;
 +}
 +
-+void Stop()
++bool Stop()
 +{
 +    {
 +        std::unique_lock lock(g_lifecycleMutex);
 +        if (g_lifecycle == Lifecycle::NotStarted || g_lifecycle == Lifecycle::Stopped)
-+            return;
++            return g_stopFinished;
 +        if (g_lifecycle == Lifecycle::Stopping)
 +        {
 +            g_lifecycleCv.wait(lock, [] { return g_lifecycle == Lifecycle::Stopped; });
-+            return;
++            return g_stopFinished;
 +        }
 +        g_lifecycle = Lifecycle::Stopping;
 +    }
@@ -2704,27 +2763,31 @@ index 911ab88..61b56df 100644
 +    if (gpuStopped)
 +    {
 +        FrameStop();
-+        RendererStop();
-+        PresenterStop();
++        // RendererStop saves the caches. False: the GPU queue never went idle; the device stays.
++        PresenterStop(RendererStop());
 +        Log("lifecycle: all ReGPU threads joined");
 +    }
 +    else
 +    {
 +        // A guest GPU thread is still running and can return into the renderer: leave it, the frame
 +        // compositor and the presenter as they are (released, as without Stop, when the process ends).
-+        Log("lifecycle: stop timed out; the renderer, frame compositor and presenter were left running");
++        // The caches are still saved: RendererStop, which would have, is skipped.
++        RendererSaveCaches();
++        Log("lifecycle: stop timed out; caches saved; the renderer, frame compositor and presenter were left running");
 +    }
 +    LogStop();
 +
 +    {
 +        std::lock_guard lock(g_lifecycleMutex);
++        g_stopFinished = gpuStopped;
 +        g_lifecycle = Lifecycle::Stopped;
 +    }
 +    g_lifecycleCv.notify_all();
++    return gpuStopped;
  }
  
  void Config::RenderSize(uint32_t& w, uint32_t& h) const
-@@ -64,7 +129,12 @@ float Config::SceneScale() const
+@@ -64,7 +135,12 @@ float Config::SceneScale() const
  }
  } // namespace regpu
  
@@ -2740,10 +2803,10 @@ index 911ab88..61b56df 100644
  void regpu::LogState() { GpuLogState(); }
 diff --git a/tests/lifecycle.cpp b/tests/lifecycle.cpp
 new file mode 100644
-index 0000000..c5ea7ad
+index 0000000..24c2aef
 --- /dev/null
 +++ b/tests/lifecycle.cpp
-@@ -0,0 +1,122 @@
+@@ -0,0 +1,167 @@
 +#include <atomic>
 +#include <chrono>
 +#include <cstring>
@@ -2770,20 +2833,33 @@ index 0000000..c5ea7ad
 +std::atomic<int> g_created{ 0 };
 +std::atomic<int> g_joined{ 0 };
 +std::atomic<int> g_joinCalls{ 0 };
-+// --stuck-guest-thread: the interrupt thread is held, as if in a guest callback that never returns,
-+// until the test releases it.
++// --stuck-guest-thread: the first guest interrupt callback is held, as one that never returns, until
++// the test releases it.
 +bool g_holdInterruptThread = false;
++// --host-declines-threads: createThread starts nothing, as a host whose own shutdown has begun.
++bool g_declineThreads = false;
 +std::promise<void> g_releaseInterruptThread;
++std::promise<void> g_interruptCallbackEntered;
 +std::shared_future<void> g_interruptThreadReleased = g_releaseInterruptThread.get_future().share();
++std::atomic<bool> g_heldOnce{ false };
++// Guest memory for the callback's PCR write (the PCR at guest address 0).
++alignas(64) uint8_t g_guestMemory[4096];
 +
-+void CreateThread(const char* name, void (*body)(PPCContext&))
++void GuestCall(PPCContext&, uint32_t)
++{
++    if (g_heldOnce.exchange(true))
++        return;
++    g_interruptCallbackEntered.set_value();
++    g_interruptThreadReleased.wait();
++}
++
++void CreateThread(const char*, void (*body)(PPCContext&))
 +{
 +    std::lock_guard lock(g_mutex);
++    if (g_declineThreads)
++        return;
 +    g_created++;
-+    const bool hold = g_holdInterruptThread && strcmp(name, "gpu vblank irq") == 0;
-+    g_threads.emplace_back([body, hold] {
-+        if (hold)
-+            g_interruptThreadReleased.wait();
++    g_threads.emplace_back([body] {
 +        PPCContext context{};
 +        body(context);
 +    });
@@ -2816,8 +2892,11 @@ index 0000000..c5ea7ad
 +    g_holdInterruptThread = mode == "--stuck-guest-thread";
 +    if (g_holdInterruptThread)
 +        _putenv_s("REGPU_STOP_TIMEOUT_MS", "200");
++    g_declineThreads = mode == "--host-declines-threads";
++    if (g_declineThreads)
++        _putenv_s("REGPU_STOP_TIMEOUT_MS", "5000");
 +
-+    regpu::Stop();
++    const bool stopBeforeStart = regpu::Stop();
 +    // Calls before Start are not dropped (SCRATCH_REG0: a register with no side effects).
 +    constexpr uint32_t kScratchReg0 = 0x0578;
 +    regpu::driver::WriteRegister(kScratchReg0, 0x12345678);
@@ -2825,6 +2904,15 @@ index 0000000..c5ea7ad
 +    const bool withoutHostJoin = mode == "--without-host-join";
 +    regpu::GetHost().createThread = CreateThread;
 +    regpu::GetHost().joinThreads = withoutHostJoin ? nullptr : JoinThreads;
++    if (g_holdInterruptThread)
++    {
++        regpu::Host& host = regpu::GetHost();
++        host.base = g_guestMemory;
++        host.currentPcr = [] { return 0u; };
++        host.interruptLockAcquire = [](int) {};
++        host.interruptLockRelease = [] {};
++        host.guestCall = GuestCall;
++    }
 +    regpu::Start();
 +    if (mode == "--without-stop")
 +    {
@@ -2834,25 +2922,45 @@ index 0000000..c5ea7ad
 +        std::this_thread::sleep_for(std::chrono::milliseconds(100));
 +        return 0;
 +    }
-+    regpu::driver::SetInterruptCallback(0, 0);
++    regpu::driver::SetInterruptCallback(g_holdInterruptThread ? 0x1000 : 0, 0);
 +    if (g_holdInterruptThread)
 +    {
++        // A vblank interrupt reaches the callback, which does not return.
++        if (g_interruptCallbackEntered.get_future().wait_for(std::chrono::seconds(10)) != std::future_status::ready)
++            return 1;
 +        // Stop gives up on the held thread at the deadline instead of waiting for it, and does not ask
 +        // the host to join it.
 +        const auto start = std::chrono::steady_clock::now();
-+        regpu::Stop();
++        const bool finished = regpu::Stop();
 +        const auto elapsed = std::chrono::steady_clock::now() - start;
 +        const bool bounded = elapsed >= std::chrono::milliseconds(200) && elapsed < std::chrono::seconds(5);
++        // Later calls report the same.
++        const bool finishedAgain = regpu::Stop();
 +        g_releaseInterruptThread.set_value();
 +        JoinCreatedThreads();
-+        return writeBeforeStart && bounded && g_created == 2 && g_joined == 2 && g_joinCalls == 0 ? 0 : 1;
++        return writeBeforeStart && stopBeforeStart && !finished && !finishedAgain && bounded && g_created == 2 &&
++                       g_joined == 2 && g_joinCalls == 0
++                   ? 0
++                   : 1;
++    }
++    if (g_declineThreads)
++    {
++        // No guest GPU thread started, so Stop has none to wait for: it finishes well before the deadline.
++        const auto start = std::chrono::steady_clock::now();
++        const bool finished = regpu::Stop();
++        const auto elapsed = std::chrono::steady_clock::now() - start;
++        return writeBeforeStart && stopBeforeStart && finished && elapsed < std::chrono::milliseconds(4000) &&
++                       g_created == 0 && g_joinCalls == 1
++                   ? 0
++                   : 1;
 +    }
 +
-+    std::thread first([] { regpu::Stop(); });
-+    std::thread second([] { regpu::Stop(); });
++    std::atomic<bool> firstFinished{ false }, secondFinished{ false };
++    std::thread first([&] { firstFinished = regpu::Stop(); });
++    std::thread second([&] { secondFinished = regpu::Stop(); });
 +    first.join();
 +    second.join();
-+    regpu::Stop();
++    const bool finishedAgain = regpu::Stop();
 +    regpu::driver::SetInterruptCallback(1, 1);
 +    // Calls after Stop are.
 +    regpu::driver::WriteRegister(kScratchReg0, 0x9ABCDEF0);
@@ -2861,8 +2969,8 @@ index 0000000..c5ea7ad
 +        JoinCreatedThreads();
 +
 +    const int expectedJoinCalls = withoutHostJoin ? 0 : 1;
-+    return writeBeforeStart && writeAfterStopDropped && g_created == 2 && g_joined == 2 &&
-+                   g_joinCalls == expectedJoinCalls
++    return writeBeforeStart && stopBeforeStart && firstFinished && secondFinished && finishedAgain &&
++                   writeAfterStopDropped && g_created == 2 && g_joined == 2 && g_joinCalls == expectedJoinCalls
 +               ? 0
 +               : 1;
 +}
