@@ -1,42 +1,66 @@
 # Battlefield: Bad Company 2 Recomp
 
-An experimental native recompilation of the Xbox 360 version of Battlefield:
-Bad Company 2, built with the ReXGlue runtime and native-rendering interfaces
+A native PC recompilation of the Xbox 360 version of Battlefield: Bad
+Company 2, built with the ReXGlue runtime and native-rendering interfaces
 used by [Skate 3 Recomp](https://github.com/mchughalex/skate3recomp).
 
 This repository contains no game code or assets. You must provide your own
 legally obtained disc image. Extracted assets and generated recompilation output
 are intentionally ignored by Git.
 
+> [!NOTE]
+> **Why the Xbox 360 version?**
+>
+> Bad Company 2 already shipped on PC, so why recompile the console release
+> instead?
+>
+> 1. **Portability.** Static recompilation turns the game's PowerPC code into
+>    portable C++ that runs on a host runtime. The PC release is a Windows
+>    x86 binary tied to Windows and Direct3D, and there is no source code to
+>    port it from. Going through the console version gives a path to other
+>    operating systems and CPU architectures.
+> 2. **Native controller support.** The Xbox 360 version was designed around a
+>    gamepad: its menus, HUD, aiming and control tuning all assume one. A
+>    controller works as it did on the console, and mouse and keyboard are
+>    mapped on top.
+> 3. **Existing frameworks did much of the heavy lifting.** ReXGlue provides
+>    the PowerPC recompiler, the Xbox 360 kernel and the Xenos GPU emulation.
+>    [Skate 3 Recomp](https://github.com/mchughalex/skate3recomp) provided
+>    the native-rendering interfaces. Nothing comparable exists for turning
+>    an x86 PC binary into a portable, modifiable codebase.
+>
+> Further reasons:
+>
+> - **A fixed hardware target.** Every Xbox 360 has the same CPU, GPU, memory
+>   layout and kernel interface, so the runtime matches one well-documented
+>   machine rather than many PC configurations.
+> - **A codebase you can change.** The recompiled output is ordinary C++ with
+>   hooks. Fixes, higher resolutions, texture replacements and new renderers
+>   are added as source changes and runtime settings, not by patching a
+>   shipped executable.
+
 ## Status
 
-The project is in early runtime bring-up and is not yet a complete game.
+The campaign is playable: multiple single-player levels have been played
+through without issues.
 
-- The title screen and controllable gameplay in SP_01 and the SP_02 opening
-  have been reached.
-- A squad-movement fix restored observed movement in the SP_02 opening;
-  later mission sequences need further validation.
-- Rendering normally uses ReXGlue's emulated Xenos pipeline with D3D12 and
-  Vulkan backends. A default-off D3D12 diagnostic renderer now reconstructs
-  an initial SP_02 rigid-static slice with depth and diffuse textures while
-  preserving the full emulated draw stream.
-- Higher draw resolutions and local PC texture replacements are experimental.
-  Texture overrides currently require D3D12, and larger graphics workloads
-  need further memory and stability testing.
-
-Intermittent rendering defects and shutdown errors remain. See
-[Known issues and investigations](docs/Implementation/KnownIssues.md).
+- Rendering uses ReXGlue's emulated Xenos pipeline with D3D12 and Vulkan
+  backends.
+- Optional and experimental: the ReGPU renderer, higher draw resolutions,
+  and local PC texture replacements (D3D12 only). The native static
+  renderer is a default-off diagnostic, not a play mode.
+- Not every level and setting combination has been tested. Remaining
+  rough edges, such as errors when the game shuts down, are tracked in
+  [Known issues and investigations](docs/Implementation/KnownIssues.md).
 
 ## Setup
 
 See the [setup guide](docs/Implementation/SdkSetup.md) for the supported disc,
 prerequisites, extraction, code generation, and Windows build steps.
 
-**Known setup limitation:** SDK initialization has patch conflicts, including
-on clean checkouts. Read the
-[setup limitation](docs/Implementation/SdkSetup.md#known-setup-limitation)
-before running the initializer; do not reset an existing dirty SDK to work
-around it.
+The SDK patch series applies cleanly to a fresh checkout, but rerunning the
+initializer on an already initialized SDK is not supported. See the
+[setup limitation](docs/Implementation/SdkSetup.md#known-setup-limitation).
 
 ## Running
 

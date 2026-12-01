@@ -3,6 +3,11 @@
 The project pins ReXGlue to Skate 3 Recomp's SDK fork. The commands below use
 PowerShell from the repository root and the Windows AMD64 debug preset.
 
+The project deliberately does not use official ReXGlue v0.12.0 yet: it lacks
+the fork's native-output renderer interface that the BFBC2 native renderer
+depends on. See
+[Official SDK v0.12.0: not adopted](../UpstreamNotes.md#official-sdk-v0120-not-adopted).
+
 ## Known setup limitation
 
 As of 2026-11-10, the complete SDK patch sequence applies cleanly to a fresh

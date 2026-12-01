@@ -1,6 +1,7 @@
 # Upstream graphics and runtime notes
 
-Last assessed: 2026-11-10 (ReGPU integration candidates and
+Last assessed: 2026-11-30 ([official SDK v0.12.0](#official-sdk-v0120-not-adopted));
+2026-11-10 (ReGPU integration candidates and
 physical-protection callback ordering);
 2026-11-02 ([native renderer and VFS patches](#native-renderer-and-vfs-patches))
 
@@ -10,8 +11,118 @@ decompilation changes. Submit them as focused, independently tested changes
 rather than as one large graphics patch.
 
 These notes record the assessment at the date above. Branches, open PRs, and
-the local worktree may have changed since then. No BFBC2-authored upstream PR
-or issue had been submitted as of this assessment.
+the local worktree may have changed since then. See
+[Submitted upstream items](#submitted-upstream-items) for what has been filed.
+
+## Submitted upstream items
+
+Status as of 2026-11-30:
+
+| Item | State | Follow-up |
+| --- | --- | --- |
+| [ReGPU PR #1](https://github.com/zer0ducksgiven/ReGPU/pull/1): native R16 textures | Merged 2026-11-12 | Drop [regpu-r16-texture.patch](../patches/regpu-r16-texture.patch) when the ReGPU pin moves past the merge. |
+| [ReGPU PR #2](https://github.com/zer0ducksgiven/ReGPU/pull/2): stop-and-join lifecycle | Open; rebased and updated 2026-11-30, now mergeable | Changes requested on 2026-11-12; frame-rate numbers still owed; see [ReGPU PR #2 rework](#regpu-pr-2-rework). |
+| [ReXGlue #611](https://github.com/rexglue/rexglue-sdk/issues/611): numeric settings apply partial text | Closed, fixed by `5ac3d9f1` | None. |
+| [ReXGlue #612](https://github.com/rexglue/rexglue-sdk/issues/612): Vulkan presenter reuses semaphores | Open, but fixed by `18e458195` on `development` | The commit says `Closes #612`, but only merges into `main` close issues automatically. Close it by hand with a reference to the commit. |
+| [ReXGlue #613](https://github.com/rexglue/rexglue-sdk/issues/613): physical alias protection changes raw GPU view access | Closed, fixed by `5b8e119` | None. |
+| [ReXGlue #614](https://github.com/rexglue/rexglue-sdk/issues/614): `Allowed(...)` for numeric settings | Open, no maintainer response | Keep watching. |
+| [ReXGlue #561](https://github.com/rexglue/rexglue-sdk/issues/561): Defender detection of v0.10.0 archive | Closed | None. |
+
+Nothing has been filed on the Skate fork. The D3D12 queue-fence fix
+([proposal 1](#1-d3d12-queue-fence-result-handling)) has not been filed; it
+must be written by a person under the official SDK's contribution policy.
+
+### ReGPU PR #2 rework
+
+The maintainer's review asks for:
+
+1. A rebase onto current `main`. PRs #3 to #8 conflict in `src/log.cpp`,
+   `src/settings.cpp`, `src/gpu/renderer.cpp` and `src/render/presenter.cpp`.
+   After `LogStop` closes `regpu.log`, late lines must go to stderr only, not
+   into #3's buffer for lines logged before `LogStart`.
+2. No silent drops before `Start`: the stop flag currently starts true, so
+   `WriteRegister`, `InitializeRingBuffer`, `SetInterruptCallback`,
+   `RaiseInterrupt` and `RendererSetShader` do nothing until `Start`. Start the
+   flag false and set it only in `Stop`, or log once per dropped call kind.
+3. A before/after frame-rate measurement on a real title (BFBC2 can supply it).
+4. A bounded wait in `GpuStop` for a guest thread stuck in an interrupt
+   callback: time out with a log line and leave that thread detached.
+   [dwreckgg's bounded stop](https://github.com/dwreckgg/ReGPU/tree/up/stop-interrupts)
+   is a model: in-flight counting, one deadline, then later interrupts are
+   dropped. On timeout, `Stop` must call `Host::joinThreads` only after the
+   wait and skip releasing the renderer, because the command processor still
+   returns into it.
+5. Header comments: `Start` holds the lifecycle mutex for its whole run;
+   `Stop` must not be called from a guest thread or under the interrupt lock.
+
+Status on 2026-11-30: pushed to the PR (head `a2365ac`, mergeable with no
+conflicts). The branch is rebased onto ReGPU `main` `f45bc15`, and items 1,
+2, 4 and 5 are done in a follow-up commit. The timeout is `REGPU_STOP_TIMEOUT_MS` (default 2000 ms). It builds
+with clang-cl against the pinned SDK. `regpu_lifecycle_test` (default,
+`--without-host-join`, `--without-stop`, new `--stuck-guest-thread`),
+`regpu_texture_test`, `regpu_ucode_test` and `regpu_linkcheck` pass, and
+each lifecycle mode passed 20 of 20 runs. Item 3, the frame-rate
+measurement, is still open (deferred on 2026-11-30). Planned comparison:
+ReGPU `3fc85761` plus the BFBC2 patch stack, with and without
+[regpu-zzz-stop-lifecycle.patch](../patches/regpu-zzz-stop-lifecycle.patch)
+(the variant without it must also skip BFBC2's `regpu::Stop` and
+`joinThreads` calls). Alternate about three 60-second SP_02
+`-PerformanceProfile` runs per variant. The per-frame stop checks are the
+same code as in the rebased PR. This needs a fresh build: the existing
+`out\build\regpu-relwithdebinfo` was configured from a partial
+`D:\Github\BFBC2` copy and cannot rebuild, and `third_party\rexglue-sdk` on
+this checkout is uninitialized.
+
+The rebase exposed an existing ReGPU exit race, not caused by this PR. A
+host that calls `Start` and returns from `main` without `Stop` can fault
+when the vblank thread builds its function-local `LiveSwitch` while static
+destructors run. A minimal Start-then-exit program crashed 4 of 30 times
+on unmodified `main` and 4 of 30 with the PR. The test's `--without-stop`
+mode now waits 100 ms so it tests detach-at-exit, not that race.
+
+A DEAD OR ALIVE 4 port reported 5 crashes in 5 closes without a stop, and an
+Intel UHD 770 fault in `FrameResources::~FrameResources` that releasing the
+renderer during `Stop` would cover. Its author offered close and frame-rate
+testing once the PR is rebased.
+
+## Official SDK v0.12.0: not adopted
+
+Assessed 2026-11-30. BFBC2 explicitly stays on the pinned Skate SDK fork
+(`7eb0faf`) and does **not** update to official
+[ReXGlue v0.12.0](https://github.com/rexglue/rexglue-sdk/releases/tag/v0.12.0)
+(`80d48f4`) for now. The blocker is the native renderer: v0.12.0 has no
+`NativeGuestOutputRenderer`, `SetNativeGuestOutputRenderer` or `native_rhi`
+(`nrhi`). These exist only in the Skate fork, and the BFBC2 native renderer
+and its [observer patch](../patches/rexglue-native-render-observers.patch)
+are built on them. Moving would mean replacing that layer, not only rebasing.
+
+Other costs measured at the same time:
+
+- None of the 30 `rexglue-*.patch` files apply to v0.12.0 (each checked
+  independently with `git apply --check --ignore-space-change`). Upstream
+  moved graphics sources from `src/graphics/` to `src/gpu/xenos/` and heap
+  code to `src/kernel/memory.cpp`.
+- Several local fixes are already upstream and would be dropped rather than
+  ported: `AllocFixed` bounds (now `>= page_table_.size()`), vertex-buffer
+  residency ([#510](https://github.com/rexglue/rexglue-sdk/issues/510),
+  closed by `cf75b896f`), the CPU-write-before-watch texture case
+  (`36cd208e9`), and probably the VFS status codes (`ba6b0b783`).
+- The D3D12 queue-fence defect described [below](#1-d3d12-queue-fence-result-handling)
+  is still present in v0.12.0 and `development`, at
+  `src/gpu/xenos/d3d12/command_processor.cpp:2963`.
+- The Skate fork had not moved past `7eb0faf`; fork PRs
+  [#23](https://github.com/mchughalex/rexglue-skate3/pull/23) and
+  [#26](https://github.com/mchughalex/rexglue-skate3/pull/26) were still open.
+
+Revisit this when the native renderer can run on an official-SDK interface
+(for example the title-side HLE route upstream recommends over command
+processor changes), or when the Skate fork adopts a newer SDK. Until then,
+backport individual upstream fixes onto the fork's patch stack as needed.
+
+Upstream's [contributing policy](https://github.com/rexglue/rexglue-sdk/blob/development/docs/site/pages/contributing.md)
+declines AI-generated code, issues and pull requests, and asks contributors
+to discuss command-processor changes with maintainers first. Upstream
+submissions listed in these notes must be written by a person.
 
 ## Context and coordination
 
@@ -31,18 +142,18 @@ or issue had been submitted as of this assessment.
   `c94f5ebdcb3c9d1a460ca48e04f9758448f8d518`. Both contained the fence defect
   described below, as did the fork upgrade branch. Check the current SDK and
   its preferred PR base before preparing submissions.
-- [Official PR #549](https://github.com/rexglue/rexglue-sdk/pull/549) changes
+- [Official PR #549](https://github.com/rexglue/rexglue-sdk/pull/549) changed
   shared-memory page tracking for an opt-in Vulkan performance optimization.
-  It overlaps the area of several proposed fixes but was not identified as a
-  direct duplicate. Recheck its current design and coordinate with its author.
-  The duplicate search was not exhaustive.
+  It was closed without merging on 2026-11-14.
 - The official SDK already used a locked bitmap copy for shared-memory
   refresh, rather than the pinned fork's bitmap-swap implementation. Review
   the remaining invalidation behavior against the target revision; do not
   assume the combined patch applies unchanged.
 - The scalar-subnormal work is separate: see
   [fork PR #26](https://github.com/mchughalex/rexglue-skate3/pull/26) and
-  [official PR #562](https://github.com/rexglue/rexglue-sdk/pull/562).
+  [official PR #562](https://github.com/rexglue/rexglue-sdk/pull/562). Official
+  PR #562 was closed without merging on 2026-11-23; fork PR #26 was still
+  open on 2026-11-30.
 - Official ReXGlue commit
   [`56cad34`](https://github.com/rexglue/rexglue-sdk/commit/56cad34b44557890ae4991cffe7aaa92432bb245)
   validates both sides of a physical protection request before callbacks can
@@ -67,13 +178,13 @@ disposition is:
 | [Notified command-processor wait](../patches/regpu-command-processor-wait.patch) | Focused ReGPU PR | Generic ring-doorbell change with an immediate rollback. Three BFBC2 trials reduced command CPU by 60.8% without changing packet semantics. Rebase and repeat the benchmark against current main. |
 | [Foreign 1x MSAA view handling](../patches/regpu-foreign-1x-msaa-view.patch) | ReGPU PR after a focused regression | Fixes a generic 4x-view clear incorrectly covering only the top-left of a foreign 1x target. Add a minimal renderer test or reproducible trace that contains no game data. |
 | [Memory-export draw count](../patches/regpu-memexport-draw-count.patch) | Keep local unless upstream wants diagnostics | Logging-only census used to prove BFBC2 has zero exporting draws on validated routes. It does not implement memory exports. |
-| [Native R16 textures](../patches/regpu-r16-texture.patch) | [Open ReGPU PR #1](https://github.com/zer0ducksgiven/ReGPU/pull/1) | Submits the two-byte `DXGI_FORMAT_R16_UNORM` path with a focused format/source-size/fallback test. `REGPU_NO_NATIVE_R16=1` retains the decoded RGBA8 path for A/B testing and rollback. |
+| [Native R16 textures](../patches/regpu-r16-texture.patch) | [ReGPU PR #1](https://github.com/zer0ducksgiven/ReGPU/pull/1), merged 2026-11-12 | Submitted the two-byte `DXGI_FORMAT_R16_UNORM` path with a focused format/source-size/fallback test. `REGPU_NO_NATIVE_R16=1` retains the decoded RGBA8 path for A/B testing and rollback. |
 | [Native RGBA32F textures](../patches/regpu-rgba32f-texture.patch) | Separate ReGPU PR after a format test | Generic native-format support, but it should not be coupled to the R16 review merely because the patches share a table. |
 | [Standalone 565 channel order](../patches/regpu-texture-565-channel-order.patch) | Issue or PR with conformance evidence | BFBC2 and ReXGlue evidence says standalone `k_5_6_5` has red in the low five bits, unlike BC endpoints. Because changing it may alter other titles, include an isolated payload test and call out compatibility risk. |
 | [1D/2D texture weights](../patches/regpu-texture-weights.patch) | ReGPU PR after translator tests | Implements previously zero `getWeights1D`/`getWeights2D` results. Add instruction-level expected-output tests before submission. |
-| [Atomic shader-cache publication](../patches/regpu-z-atomic-shader-cache.patch) | Focused ReGPU PR | Complete-file validation, unique temporary files, atomic rename, corrupt-entry removal, and rebuild behavior already have local cache tests. Rework only platform abstractions required by upstream. |
+| [Atomic shader-cache publication](../patches/regpu-z-atomic-shader-cache.patch) | Compare with merged ReGPU PR #4 first | [ReGPU PR #4](https://github.com/zer0ducksgiven/ReGPU/pull/4) (merged 2026-11-12) already writes cache files through a temporary file and a rename. Submit only what it lacks (complete-file validation, unique temporary names, corrupt-entry removal), if anything, with the local cache tests. |
 | [Compressed/versioned shader cache](../patches/regpu-zz-shader-cache-optimization.patch) | Design issue first | The measured 60.6% disk reduction is useful, but the change is large, introduces profiles and Windows compression APIs, and changes cache migration/pruning policy. Agree on format and portability before proposing code. |
-| [Stop-and-join lifecycle](../patches/regpu-zzz-stop-lifecycle.patch) | [Open ReGPU PR #2](https://github.com/zer0ducksgiven/ReGPU/pull/2) | Submits public idempotent `Stop()`, optional `Host::joinThreads` coordination, ordered cache/resource teardown, and deterministic normal/debug/no-host-join/concurrent-stop coverage. |
+| [Stop-and-join lifecycle](../patches/regpu-zzz-stop-lifecycle.patch) | [Open ReGPU PR #2](https://github.com/zer0ducksgiven/ReGPU/pull/2), changes requested | See [ReGPU PR #2 rework](#regpu-pr-2-rework). Submits public idempotent `Stop()`, optional `Host::joinThreads` coordination, ordered cache/resource teardown, and deterministic normal/debug/no-host-join/concurrent-stop coverage. |
 | [Resolve/fetch layout fallback](../patches/regpu-zzzz-resolve-fetch-layout.patch) | Design issue first | Correctly preserves BFBC2's tiled-resolve/linear-fetch reinterpretation, but choosing guest memory over a logical host image is subtle and needs cross-title rules and a generic test. |
 
 Two host-side findings need separate treatment:
@@ -109,6 +220,10 @@ the permanent fix is not yet established.
 ### 1. D3D12 queue-fence result handling
 
 **Recommended first PR:** small, generic, and independently demonstrable.
+Still present in v0.12.0 and `development` on 2026-11-30
+(`src/gpu/xenos/d3d12/command_processor.cpp:2963`); no matching issue or PR
+was found. The fence-completion event is auto-reset and unsignaled, so a
+successful `Signal` leads to an infinite wait on an unarmed event.
 
 In the [upstream command processor at the assessed revision](https://github.com/rexglue/rexglue-sdk/blob/bd833a2ab69d305f99ddf57418fc38ffec8af93d/src/graphics/d3d12/command_processor.cpp#L3117),
 an `HRESULT` from queue `Signal` is used as a boolean inside `SUCCEEDED`.
@@ -141,6 +256,11 @@ official SDK's assessed [refresh implementation](https://github.com/rexglue/rexg
 already used a lock and bitmap copy, so establish which watch-notification
 changes are still needed on the chosen base rather than porting the pinned
 fork's bitmap fix wholesale.
+
+**Partly fixed upstream (2026-11-30 check).** Official `36cd208e9` keeps a
+texture outdated when the CPU writes it before it is watched, which covers the
+first race. The prepared-component race and the refresh watch notifications
+have not been checked against `development`.
 
 [Texture regressions](../tests/bfbc2_texture_invalidation_test.cpp) reproduced
 both lost-invalidation cases before the local fix. They cover base and mip
@@ -213,12 +333,12 @@ draw. The [shared-memory test](../tests/bfbc2_shared_memory_test.cpp) checks
 that a guest write causes a subsequent vertex-buffer request to upload again;
 it is not a full GPU-draw test.
 
-Benchmark the per-draw cost on D3D12 and Vulkan and investigate whether
-watch-driven invalidation can preserve the optimization without sacrificing
-correctness. Official issue
-[#510](https://github.com/rexglue/rexglue-sdk/issues/510) tracks the same stale
-vertex-buffer symptom. Do not open a duplicate; contribute the synthetic
-regression and a focused fix there after checking its current scope.
+**Fixed upstream (2026-11-30 check).** Official issue
+[#510](https://github.com/rexglue/rexglue-sdk/issues/510) tracked the same
+stale vertex-buffer symptom and was closed as completed on 2026-11-14 by
+`cf75b896f` ("request the shared memory range when a vertex fetch goes out of
+sync", both backends). Nothing to submit; drop the local change when moving to
+an SDK that includes it.
 
 ### 6. Fixed heap-allocation bounds
 
@@ -231,8 +351,9 @@ the existing zero-size rounding behavior. The
 [shared-memory regression](../tests/bfbc2_shared_memory_test.cpp) covers the
 valid boundary and out-of-range requests.
 
-This is a candidate for a small, independent SDK submission after checking
-the current upstream revision and reproducing the regression there. Separately,
+**Fixed upstream (2026-11-30 check).** Official `BaseHeap::AllocFixedLocked`
+in `src/kernel/memory.cpp` now rejects an end page `>= page_table_.size()`.
+Nothing to submit. Separately,
 the physical-heap allocation paths have TODOs to roll back a successful parent
 operation if pinning the guest alias fails. That failure has not been
 reproduced; rollback for `AllocFixed` must account for pre-existing allocations
@@ -387,8 +508,11 @@ support BFBC2's exact package aliases and archive overlays; see
   order. With nested aliases, the selected target therefore depended on hash
   order. The patch chooses the longest match and breaks ties
   lexicographically. This is a generic determinism fix and the best PR
-  candidate; add an SDK unit test with two nested aliases.
-- [Status codes](../patches/rexglue-vfs-status-codes.patch): a missing parent
+  candidate; add an SDK unit test with two nested aliases. On 2026-11-30
+  official `development` stored links in a vector and took the first match in
+  registration order: deterministic, but still not the longest match.
+- [Status codes](../patches/rexglue-vfs-status-codes.patch) (official
+  `ba6b0b783` likely covers this; verify before filing): a missing parent
   now returns `STATUS_OBJECT_PATH_NOT_FOUND` and a missing leaf returns
   `STATUS_OBJECT_NAME_NOT_FOUND`, instead of `STATUS_NO_SUCH_FILE` for both.
   This matches NT semantics. The hunks also edit the fork-specific
