@@ -14,7 +14,7 @@ endif()
 
 # Pinned standalone ReGPU (MIT). Do not replace with a title-vendored fork.
 set(BFBC2_REGPU_REPOSITORY "https://github.com/zer0ducksgiven/ReGPU.git")
-set(BFBC2_REGPU_REVISION "3fc857614b9d4db7f5e6e83bb03ce875f95e8b69")
+set(BFBC2_REGPU_REVISION "f45bc1519fe9cbaa5da290d19cdd31e417c9d7cb")
 
 # AMD FidelityFX SDK v2.4.0 (MIT). ReGPU needs only its FSR 1 shader headers,
 # even with upscaling off, so only those folders and the license are checked out.

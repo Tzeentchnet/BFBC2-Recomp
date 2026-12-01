@@ -1,6 +1,7 @@
 # Upstream graphics and runtime notes
 
-Last assessed: 2026-11-30 ([official SDK v0.12.0](#official-sdk-v0120-not-adopted));
+Last assessed: 2026-12-01 (ReGPU pin moved to `f45bc151`; the Skate SDK fork
+had not moved past `7eb0faf`); 2026-11-30 ([official SDK v0.12.0](#official-sdk-v0120-not-adopted));
 2026-11-10 (ReGPU integration candidates and
 physical-protection callback ordering);
 2026-11-02 ([native renderer and VFS patches](#native-renderer-and-vfs-patches))
@@ -20,7 +21,7 @@ Status as of 2026-11-30:
 
 | Item | State | Follow-up |
 | --- | --- | --- |
-| [ReGPU PR #1](https://github.com/zer0ducksgiven/ReGPU/pull/1): native R16 textures | Merged 2026-11-12 | Drop [regpu-r16-texture.patch](../patches/regpu-r16-texture.patch) when the ReGPU pin moves past the merge. |
+| [ReGPU PR #1](https://github.com/zer0ducksgiven/ReGPU/pull/1): native R16 textures | Merged 2026-11-12 | Done 2026-12-01: `regpu-r16-texture.patch` dropped with the move to `f45bc151`; the rollback switch is upstream's `REGPU_NO_NATIVE_R16=1`. |
 | [ReGPU PR #2](https://github.com/zer0ducksgiven/ReGPU/pull/2): stop-and-join lifecycle | Open; rebased and updated 2026-11-30, now mergeable | Changes requested on 2026-11-12; frame-rate numbers still owed; see [ReGPU PR #2 rework](#regpu-pr-2-rework). |
 | [ReXGlue #611](https://github.com/rexglue/rexglue-sdk/issues/611): numeric settings apply partial text | Closed, fixed by `5ac3d9f1` | None. |
 | [ReXGlue #612](https://github.com/rexglue/rexglue-sdk/issues/612): Vulkan presenter reuses semaphores | Open, but fixed by `18e458195` on `development` | The commit says `Closes #612`, but only merges into `main` close issues automatically. Close it by hand with a reference to the commit. |
@@ -170,8 +171,25 @@ as [ReGPU PR #1](https://github.com/zer0ducksgiven/ReGPU/pull/1) and
 tracker immediately before filing any remaining candidate because the original
 empty-tracker observation is dated, not a reserved issue namespace.
 
-The complete BFBC2 patch stack still applies to ReGPU `3fc85761`. Its upstream
-disposition is:
+On 2026-12-01 the pin moved from `3fc85761` to ReGPU `main` `f45bc151`
+(PRs #1 and #3 to #13). The stack was rebased with `git rebase`: the R16 patch
+was dropped (merged upstream), RGBA32F lost its R16 switch, the atomic
+shader-cache patch now wraps upstream's `WriteCacheFile`, and the
+stop-lifecycle patch is now ReGPU PR #2's content (`a2365ac`, normalized to
+LF) plus a doorbell wake in `GpuStop`, which the notified command-processor
+wait needs so that `Stop` does not time out on an idle ring. The other six
+patches are unchanged. ReGPU's cache, lifecycle (20 runs of each mode),
+linkcheck, resolve-layout, texture and ucode tests and
+`bfbc2_regpu_settings_test` passed against the pinned SDK, and the
+[2026-12-01 smoke runs](./Implementation/Testing.md#regpu-mainline-integration-smoke)
+passed in the game, including a window close through `regpu::Stop`.
+
+PR #2's head commits its files with CRLF line endings while ReGPU `main`
+stores LF, so GitHub shows whole-file changes (about 22,000 changed lines
+instead of about 1,200). Renormalize the branch to LF before asking for
+another review.
+
+The upstream disposition of the remaining patches is:
 
 | Local change | Upstream action | Evidence and remaining work |
 | --- | --- | --- |
@@ -182,7 +200,7 @@ disposition is:
 | [Native RGBA32F textures](../patches/regpu-rgba32f-texture.patch) | Separate ReGPU PR after a format test | Generic native-format support, but it should not be coupled to the R16 review merely because the patches share a table. |
 | [Standalone 565 channel order](../patches/regpu-texture-565-channel-order.patch) | Issue or PR with conformance evidence | BFBC2 and ReXGlue evidence says standalone `k_5_6_5` has red in the low five bits, unlike BC endpoints. Because changing it may alter other titles, include an isolated payload test and call out compatibility risk. |
 | [1D/2D texture weights](../patches/regpu-texture-weights.patch) | ReGPU PR after translator tests | Implements previously zero `getWeights1D`/`getWeights2D` results. Add instruction-level expected-output tests before submission. |
-| [Atomic shader-cache publication](../patches/regpu-z-atomic-shader-cache.patch) | Compare with merged ReGPU PR #4 first | [ReGPU PR #4](https://github.com/zer0ducksgiven/ReGPU/pull/4) (merged 2026-11-12) already writes cache files through a temporary file and a rename. Submit only what it lacks (complete-file validation, unique temporary names, corrupt-entry removal), if anything, with the local cache tests. |
+| [Atomic shader-cache publication](../patches/regpu-z-atomic-shader-cache.patch) | Compare with merged ReGPU PR #4 first | [ReGPU PR #4](https://github.com/zer0ducksgiven/ReGPU/pull/4) (merged 2026-11-12) writes cache files through a uniquely named temporary file and a rename; since 2026-12-01 the local patch calls its `WriteCacheFile`. What is left to submit is complete-file DXBC validation with corrupt-entry removal on load, and treating a file another worker already published as success. |
 | [Compressed/versioned shader cache](../patches/regpu-zz-shader-cache-optimization.patch) | Design issue first | The measured 60.6% disk reduction is useful, but the change is large, introduces profiles and Windows compression APIs, and changes cache migration/pruning policy. Agree on format and portability before proposing code. |
 | [Stop-and-join lifecycle](../patches/regpu-zzz-stop-lifecycle.patch) | [Open ReGPU PR #2](https://github.com/zer0ducksgiven/ReGPU/pull/2), changes requested | See [ReGPU PR #2 rework](#regpu-pr-2-rework). Submits public idempotent `Stop()`, optional `Host::joinThreads` coordination, ordered cache/resource teardown, and deterministic normal/debug/no-host-join/concurrent-stop coverage. |
 | [Resolve/fetch layout fallback](../patches/regpu-zzzz-resolve-fetch-layout.patch) | Design issue first | Correctly preserves BFBC2's tiled-resolve/linear-fetch reinterpretation, but choosing guest memory over a logical host image is subtle and needs cross-title rules and a generic test. |

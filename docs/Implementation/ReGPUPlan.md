@@ -1240,7 +1240,7 @@ Tasks:
 - Add exact, revision-gated shader rewrites only after a failing shader and
   the intended console behavior are both established.
 - Keep the traced SP_02 heightmap fixes gated by
-  `REGPU_NO_R16_TEXTURES=1`, `REGPU_565_R_HIGH=1`, and
+  `REGPU_NO_NATIVE_R16=1`, `REGPU_565_R_HIGH=1`, and
   `REGPU_NO_TEXTURE_WEIGHTS=1`. Validate native Xenos `k_16` sampling,
   standalone `k_5_6_5` channel semantics, and 1D/2D texture weights across
   levels, mips, collision, and shutdown. Upstream `3fc85761` now has an
@@ -1511,10 +1511,10 @@ white, which made the sampled height reach its maximum. ReXGlue's D3D12
 mapping and format table independently identify the data as 16 bits per texel
 and `R16_UNORM`.
 
-`patches/regpu-r16-texture.patch` adds `k_16` sizing, diagnostic decode, and a
+Upstream ReGPU PR #1 (formerly `patches/regpu-r16-texture.patch`) adds `k_16` sizing, diagnostic decode, and a
 native `DXGI_FORMAT_R16_UNORM` upload through ReGPU's existing tiled/linear
 copy and endian-swap path. It preserves all 16 height bits rather than
-quantizing to RGBA8. `REGPU_NO_R16_TEXTURES=1` restores the old white fallback
+quantizing to RGBA8. `REGPU_NO_NATIVE_R16=1` restores the old white fallback
 for an exact A/B.
 
 The first patched run (`regpu-20261104-102704-57bcc408`, executable SHA-256

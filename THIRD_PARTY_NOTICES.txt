@@ -34,7 +34,7 @@ ReGPU (optional, BFBC2_ENABLE_REGPU builds only)
 ------------------------------------------------
 
 The experimental ReGPU graphics system links zer0ducksgiven/ReGPU at commit
-3fc857614b9d4db7f5e6e83bb03ce875f95e8b69. It is fetched at configure time
+f45bc1519fe9cbaa5da290d19cdd31e417c9d7cb. It is fetched at configure time
 only when BFBC2_ENABLE_REGPU is ON and is not part of default builds.
 
 MIT License

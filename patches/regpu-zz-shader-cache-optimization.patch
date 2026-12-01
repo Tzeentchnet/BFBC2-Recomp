@@ -1,8 +1,8 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index e65d99a..e254884 100644
+index 79e955e..b0a2ec6 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -70,7 +70,7 @@ target_compile_definitions(regpu PUBLIC ${REGPU_GUEST_DEFINES})
+@@ -77,7 +77,7 @@ target_compile_definitions(regpu PUBLIC ${REGPU_GUEST_DEFINES})
  target_include_directories(regpu PRIVATE src "${REGPU_GENERATED}")
  target_compile_definitions(regpu PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
  target_compile_options(regpu PRIVATE -msse4.1 -fno-strict-aliasing -gline-tables-only)
@@ -11,7 +11,7 @@ index e65d99a..e254884 100644
  if(REGPU_FSR3)
      target_compile_definitions(regpu PRIVATE REGPU_FSR3=1)
      target_include_directories(regpu PRIVATE "${REGPU_FFX}/api/include" "${REGPU_FFX}/upscalers/include")
-@@ -90,3 +90,7 @@ target_link_libraries(regpu_linkcheck PRIVATE regpu)
+@@ -105,3 +105,7 @@ target_link_libraries(regpu_ucode_test PRIVATE regpu)
  add_executable(regpu_dis EXCLUDE_FROM_ALL tools/xenos_dis.cpp)
  target_include_directories(regpu_dis PRIVATE src)
  target_link_libraries(regpu_dis PRIVATE regpu d3dcompiler)
@@ -340,7 +340,7 @@ index 0000000..7b1d9e9
 +bool Remove(const std::filesystem::path& path, std::string& error);
 +}
 diff --git a/src/gpu/renderer.cpp b/src/gpu/renderer.cpp
-index b53cea7..eb764e1 100644
+index 19cb2ae..b1fd893 100644
 --- a/src/gpu/renderer.cpp
 +++ b/src/gpu/renderer.cpp
 @@ -21,6 +21,7 @@
@@ -359,7 +359,7 @@ index b53cea7..eb764e1 100644
  #include "gpu/dlss.h"
  #include "gpu/fsr3.h"
  #include "gpu/recorded_list.h"
-@@ -3322,51 +3324,144 @@ struct Manifest
+@@ -3653,17 +3655,117 @@ struct Manifest
  // Shader compilation runs on worker threads so the command processor never
  // stalls on fxc: a draw whose shaders are still compiling is skipped. The
  // bytecode is cached on disk by HLSL hash, so later runs start warm.
@@ -482,23 +482,19 @@ index b53cea7..eb764e1 100644
 +        Log("renderer: shader cache optimization failed: %s", error.c_str());
  }
  
- bool StoreCachedBytecode(uint64_t key, bool optimized, ID3DBlob* code)
+ // Returns true when the file is in place, including when another worker stored the same shader first.
+@@ -3671,14 +3773,27 @@ bool StoreCachedBytecode(uint64_t key, bool optimized, ID3DBlob* code)
  {
      if (!code || !code->GetBufferSize())
          return false;
 -    const auto path = ShaderCachePath(key, optimized);
--    static std::atomic<uint64_t> serial{ 0 };
--    auto tmp = path;
--    tmp += "." + std::to_string(GetCurrentProcessId()) + "." +
--        std::to_string(serial.fetch_add(1, std::memory_order_relaxed)) + ".tmp";
--    std::ofstream output(tmp, std::ios::binary | std::ios::trunc);
--    output.write(static_cast<const char*>(code->GetBufferPointer()), std::streamsize(code->GetBufferSize()));
--    output.close();
--    if (!output)
--    {
--        std::error_code ec;
--        std::filesystem::remove(tmp, ec);
--        Log("renderer: cannot write shader cache file %s", path.string().c_str());
+-    if (WriteCacheFile(path, code->GetBufferPointer(), code->GetBufferSize()))
+-        return true;
+-    std::error_code ec;
+-    if (std::filesystem::is_regular_file(path, ec))
+-        return true;
+-    Log("renderer: cannot write shader cache file %s", path.string().c_str());
+-    return false;
 +    const ShaderCacheProfile profile = GetShaderCacheProfile();
 +    const bool compress = profile != ShaderCacheProfile::Off;
 +    const auto path = ShaderCachePath(key, optimized, compress);
@@ -511,30 +507,19 @@ index b53cea7..eb764e1 100644
 +    {
 +        Log("renderer: shader cache optimization failed for %s: %s",
 +            path.string().c_str(), write.error.c_str());
-         return false;
-     }
--    std::error_code ec;
--    std::filesystem::rename(tmp, path, ec);
--    if (!ec)
--        return true;
--    std::error_code existsError;
--    if (std::filesystem::is_regular_file(path, existsError))
++        return false;
++    }
 +    RemoveCacheFile(ShaderCachePath(key, optimized, !compress));
 +    if (optimized && profile == ShaderCacheProfile::Maximum)
-     {
--        std::filesystem::remove(tmp, existsError);
--        return true; // another worker stored the same translated shader
++    {
 +        RemoveCacheFile(ShaderCachePath(key, false, false));
 +        RemoveCacheFile(ShaderCachePath(key, false, true));
-     }
--    std::filesystem::remove(tmp, existsError);
--    Log("renderer: cannot publish shader cache file %s: %s", path.string().c_str(), ec.message().c_str());
--    return false;
++    }
 +    return true;
  }
  
  // REGPU_OPTIMIZE_SHADERS: optimised builds, one at a time at the lowest priority.
-@@ -3429,39 +3524,87 @@ struct ShaderOptimizer
+@@ -3741,39 +3856,87 @@ struct ShaderOptimizer
      }
  } g_optimizer;
  
@@ -610,32 +595,32 @@ index b53cea7..eb764e1 100644
      for (const bool optimized : { true, false })
      {
 -        if (optimized && !g_optimizeShaders)
-+        if (!optimized && profile == ShaderCacheProfile::Maximum)
-             continue;
+-            continue;
 -        const auto path = ShaderCachePath(cs.cacheKey, optimized);
 -        std::ifstream in{ path, std::ios::binary | std::ios::ate };
 -        if (!in)
-+        std::vector<uint8_t> bytes;
-+        if (!LoadShaderCacheFile(cs.cacheKey, optimized, bytes))
++        if (!optimized && profile == ShaderCacheProfile::Maximum)
              continue;
 -        const auto size = size_t(in.tellg());
 -        if (!size || FAILED(D3DCreateBlob(size, &cs.code)))
-+        if (FAILED(D3DCreateBlob(bytes.size(), &cs.code)))
++        std::vector<uint8_t> bytes;
++        if (!LoadShaderCacheFile(cs.cacheKey, optimized, bytes))
              continue;
 -        in.seekg(0);
 -        if (!in.read(static_cast<char*>(cs.code->GetBufferPointer()), std::streamsize(size)))
-+        memcpy(cs.code->GetBufferPointer(), bytes.data(), bytes.size());
-+        if (optimized)
-         {
+-        {
 -            cs.code.Reset();
--            continue;
++        if (FAILED(D3DCreateBlob(bytes.size(), &cs.code)))
+             continue;
 -        }
 -        uint32_t declaredSize = 0;
 -        if (size >= 28)
 -            memcpy(&declaredSize, static_cast<const uint8_t*>(cs.code->GetBufferPointer()) + 24, sizeof(declaredSize));
 -        if (size < 32 || size > UINT32_MAX || declaredSize != size ||
 -            memcmp(cs.code->GetBufferPointer(), "DXBC", 4) != 0)
--        {
++        memcpy(cs.code->GetBufferPointer(), bytes.data(), bytes.size());
++        if (optimized)
+         {
 -            cs.code.Reset();
 -            in.close();
 -            std::error_code ec;
@@ -647,7 +632,7 @@ index b53cea7..eb764e1 100644
          }
          if (!optimized && g_optimizeShaders)
              g_optimizer.Push(cs.cacheKey, cs.pixel, cs.info.hlsl);
-@@ -3470,6 +3613,246 @@ bool LoadCachedBytecode(CompiledShader& cs)
+@@ -3782,6 +3945,246 @@ bool LoadCachedBytecode(CompiledShader& cs)
      return false;
  }
  
@@ -894,7 +879,7 @@ index b53cea7..eb764e1 100644
  struct ShaderCompiler
  {
      std::mutex mutex;
-@@ -3572,14 +3955,16 @@ struct ShaderCompiler
+@@ -3897,14 +4300,16 @@ struct ShaderCompiler
      static void Compile(CompiledShader& cs)
      {
          ComPtr<ID3DBlob> errors;
@@ -914,7 +899,7 @@ index b53cea7..eb764e1 100644
          const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
          if (FAILED(hr))
          {
-@@ -3591,8 +3976,8 @@ struct ShaderCompiler
+@@ -3916,8 +4321,8 @@ struct ShaderCompiler
          g_stats.shadersBuilt++;
          if (ms > 200)
              Log("renderer: %s %016llx compiled in %.0f ms (background)", cs.pixel ? "ps" : "vs", (unsigned long long)cs.hash, ms);
@@ -925,7 +910,7 @@ index b53cea7..eb764e1 100644
              g_optimizer.Push(cs.cacheKey, cs.pixel, cs.info.hlsl);
          cs.state.store(CompiledShader::Ready, std::memory_order_release);
      }
-@@ -3900,6 +4285,7 @@ const CompiledShader& GetShaderLocked(uint64_t hash, const std::vector<uint32_t>
+@@ -4225,6 +4630,7 @@ const CompiledShader& GetShaderLocked(uint64_t hash, const std::vector<uint32_t>
          }
      }
      cs.cacheKey = Fnv(cs.info.hlsl.data(), cs.info.hlsl.size(), pixel ? 1 : 2);
@@ -933,7 +918,7 @@ index b53cea7..eb764e1 100644
      if (auto b = g_bytecode.find(cs.cacheKey); b != g_bytecode.end())
      {
          cs.code = b->second;
-@@ -4096,6 +4482,7 @@ struct PipelineLibrary
+@@ -4433,6 +4839,7 @@ struct PipelineLibrary
  {
      ComPtr<ID3D12PipelineLibrary> library;
      std::atomic<int> stored{ 0 };
@@ -941,7 +926,7 @@ index b53cea7..eb764e1 100644
      std::mutex saveMutex;
      // Stores and loads share the library; serializing takes it alone. Serialize running
      // during a StorePipeline is not something the runtime promises to handle, and a cold
-@@ -4110,27 +4497,141 @@ struct PipelineLibrary
+@@ -4447,27 +4854,141 @@ struct PipelineLibrary
      ComPtr<ID3D12PipelineLibrary> fresh;
      std::atomic<size_t> freshCount{ 0 };
  
@@ -1089,7 +1074,7 @@ index b53cea7..eb764e1 100644
              fresh.Reset();
      }
  
-@@ -4244,7 +4745,7 @@ struct PipelineLibrary
+@@ -4581,7 +5102,7 @@ struct PipelineLibrary
  
      void MaybeSave(bool force = false)
      {
@@ -1098,7 +1083,7 @@ index b53cea7..eb764e1 100644
              return;
          if (force)
          {
-@@ -4281,14 +4782,32 @@ struct PipelineLibrary
+@@ -4618,14 +5139,32 @@ struct PipelineLibrary
              }
          }
          const auto serialized = std::chrono::steady_clock::now();
@@ -1138,7 +1123,7 @@ index b53cea7..eb764e1 100644
                  std::chrono::duration<double, std::milli>(serialized - start).count(),
                  std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - serialized).count());
      }
-@@ -11028,12 +11547,16 @@ void PrecompileAll()
+@@ -11895,12 +12434,16 @@ void PrecompileAll()
          for (int batch = 0; batch < 64 && nextShader < shaders.size(); batch++, nextShader++)
          {
              const auto [pixel, hash] = shaders[nextShader];
@@ -1157,7 +1142,7 @@ index b53cea7..eb764e1 100644
                  shadersInstalled++;
              }
          }
-@@ -11139,10 +11662,14 @@ void PrecompileAll()
+@@ -12006,10 +12549,14 @@ void PrecompileAll()
          const uint64_t hash = Fnv(s.code.data(), s.code.size() * 4) ^ (s.pixel ? 1 : 0);
          if (!s.pixel)
              VertexPatch::AddShipped(hash, s.code);
@@ -1173,7 +1158,7 @@ index b53cea7..eb764e1 100644
          if (cs.state.load() == CompiledShader::Pending)
              compiling.push_back(&cs);
          queued++;
-@@ -11163,9 +11690,13 @@ void PrecompileAll()
+@@ -12030,9 +12577,13 @@ void PrecompileAll()
              if (!VertexPatch::Rebuild(line.c_str(), hash, code))
                  continue;
              fitting++;
@@ -1188,7 +1173,7 @@ index b53cea7..eb764e1 100644
              if (cs.state.load() == CompiledShader::Pending)
                  compiling.push_back(&cs);
              queued++;
-@@ -11178,10 +11709,17 @@ void PrecompileAll()
+@@ -12045,10 +12596,17 @@ void PrecompileAll()
      // boot waits here with the overlay up; later boots find the bytecode cached and
      // queue nothing.
      const int toCompile = int(compiling.size());
@@ -1208,7 +1193,7 @@ index b53cea7..eb764e1 100644
      g_stats.staticTotal = uint32_t(toCompile);
      g_stats.staticDone = 0;
      const auto compileStart = std::chrono::steady_clock::now();
-@@ -11201,6 +11739,8 @@ void PrecompileAll()
+@@ -12068,6 +12626,8 @@ void PrecompileAll()
              ShaderScanNow(2);
              const size_t before = compiling.size();
              DrainScan(0, &compiling);
@@ -1217,7 +1202,7 @@ index b53cea7..eb764e1 100644
              g_stats.staticTotal += uint32_t(compiling.size() - before);
          }
          if (now - lastShown > std::chrono::milliseconds(100))
-@@ -11221,6 +11761,7 @@ void PrecompileAll()
+@@ -12088,6 +12648,7 @@ void PrecompileAll()
      g_hold.active = false;
      g_stats.staticTotal = 0;
      g_lastLongHold = std::chrono::steady_clock::now();

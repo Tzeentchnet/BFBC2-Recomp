@@ -1,26 +1,22 @@
 diff --git a/src/gpu/renderer.cpp b/src/gpu/renderer.cpp
-index 9961e53..e9cd293 100644
+index ee7b0df..95071f2 100644
 --- a/src/gpu/renderer.cpp
 +++ b/src/gpu/renderer.cpp
-@@ -5395,9 +5395,14 @@ ID3D12Resource* GetTextureLocked(const TextureFetch& fetch, DXGI_FORMAT& format,
+@@ -5525,9 +5525,11 @@ ID3D12Resource* GetTextureLocked(const TextureFetch& fetch, DXGI_FORMAT& format,
+                 return chain;
+         return resolvedTexture->resource.Get();
      }
-     static LiveSwitch noR16("REGPU_NO_R16_TEXTURES");
-     const bool r16Disabled = fetch.Format() == 24 && noR16;
--    if (fetch.Type() != 2 || fetch.Dimension() != 1 || !TextureFormatSupported(fetch.Format()) || r16Disabled)
--    {
--        NoteTextureFailure(r16Disabled ? "R16 texture disabled" : "not a supported 2D texture", fetch);
+-    if (fetch.Type() != 2 || fetch.Dimension() != 1 || !TextureFormatSupported(fetch.Format()))
 +    static LiveSwitch noRGBA32F("REGPU_NO_RGBA32F_TEXTURES");
 +    const bool rgba32fDisabled = fetch.Format() == 38 && noRGBA32F;
-+    if (fetch.Type() != 2 || fetch.Dimension() != 1 || !TextureFormatSupported(fetch.Format()) || r16Disabled || rgba32fDisabled)
-+    {
-+        const char* reason = r16Disabled ? "R16 texture disabled"
-+            : rgba32fDisabled ? "RGBA32F texture disabled"
-+                              : "not a supported 2D texture";
-+        NoteTextureFailure(reason, fetch);
++    if (fetch.Type() != 2 || fetch.Dimension() != 1 || !TextureFormatSupported(fetch.Format()) || rgba32fDisabled)
+     {
+-        NoteTextureFailure("not a supported 2D texture", fetch);
++        NoteTextureFailure(rgba32fDisabled ? "RGBA32F texture disabled" : "not a supported 2D texture", fetch);
          return nullptr;
      }
      const uint32_t w = fetch.Width(), h = fetch.Height();
-@@ -5499,9 +5504,10 @@ ID3D12Resource* GetTextureLocked(const TextureFetch& fetch, DXGI_FORMAT& format,
+@@ -5631,9 +5633,10 @@ ID3D12Resource* GetTextureLocked(const TextureFetch& fetch, DXGI_FORMAT& format,
      if (bc)
      {
          static const DXGI_FORMAT bcFormats[] = { DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC2_UNORM, DXGI_FORMAT_BC3_UNORM,
@@ -34,7 +30,7 @@ index 9961e53..e9cd293 100644
          D3D12_RESOURCE_BARRIER b{};
          b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
 diff --git a/src/gpu/texture.cpp b/src/gpu/texture.cpp
-index 88b12de..804a3d2 100644
+index d11a8c3..e71e3a4 100644
 --- a/src/gpu/texture.cpp
 +++ b/src/gpu/texture.cpp
 @@ -25,6 +25,7 @@ enum Format : uint32_t
@@ -85,7 +81,7 @@ index 88b12de..804a3d2 100644
      }
  }
 diff --git a/src/gpu/texture.h b/src/gpu/texture.h
-index 3f72a5f..1bf6362 100644
+index 6461207..aa1822d 100644
 --- a/src/gpu/texture.h
 +++ b/src/gpu/texture.h
 @@ -50,7 +50,8 @@ bool DecodeTexture(const TextureFetch& fetch, const uint8_t* source, std::vector

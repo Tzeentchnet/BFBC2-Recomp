@@ -11,16 +11,27 @@ item changes, and delete items here once they are done.
 ## Where things stand
 
 - The feasibility plan is written and audited. Pins: standalone ReGPU
-  `3fc85761` (MIT, implementation source), PGR4-ReGPU `f9ee9401` (operational
+  `f45bc151` (MIT, implementation source), PGR4-ReGPU `f9ee9401` (operational
   reference only), FH1-ReImagined PR 622 (GPL-3.0, behavioral reference only;
   do not copy code). Results below that explicitly name `57143cb7` are
   historical old-pin evidence and remain labeled that way.
-- The 2026-11-10 mainline refresh is integrated. All 15 commits through
+- The 2026-12-01 refresh moves the pin to ReGPU `main`
+  `f45bc1519fe9cbaa5da290d19cdd31e417c9d7cb` (PRs #1 and #3 to #13). The R16
+  patch is dropped because upstream merged it as PR #1; its rollback switch is
+  now upstream's `REGPU_NO_NATIVE_R16=1`. The atomic shader-cache patch now
+  builds on upstream's `WriteCacheFile` (PR #4), and the stop-lifecycle patch
+  is the LF-normalized content of ReGPU PR #2 (`a2365ac`), with the
+  command-processor doorbell rung in `GpuStop`. The other six patches carry
+  over unchanged. The active cache namespace is
+  `f45bc1519fe9cbaa5da290d19cdd31e417c9d7cb-c172978a90ed`, so existing shader
+  and pipeline caches are rebuilt. Without `REGPU_LOG_DIR`, `regpu.log` is now
+  written to that cache folder rather than the working directory.
+- The 2026-11-10 mainline refresh was integrated. All 15 commits through
   `3fc857614b9d4db7f5e6e83bb03ce875f95e8b69` were reviewed. All 11 BFBC2
   ReGPU patches apply strictly in filename order; only the R16 patch and its
   dependent RGBA32F patch required rebasing. BFBC2 retains native
-  `R16_UNORM` terrain precision over upstream's 8-bit fallback. The active
-  cache namespace is
+  `R16_UNORM` terrain precision over upstream's 8-bit fallback. The cache
+  namespace was then
   `3fc857614b9d4db7f5e6e83bb03ce875f95e8b69-25d1d5f98690`.
 - Settled opaque draws now wait by default through
   `REGPU_NO_SETTLED_SKIP=1`. Explicit `REGPU_NO_SETTLED_SKIP=0` is normalized
@@ -106,8 +117,9 @@ item changes, and delete items here once they are done.
   R6 gate. `REGPU_DIRECT_DYNAMIC=1` lowered CPU further but remains off because
   guest-buffer overwrite and visual correctness are unproven.
 - The missing-but-collidable SP_02 terrain had two independent ReGPU format
-  defects. `patches/regpu-r16-texture.patch` keeps its Xenos `k_16` heightmap
-  as native `R16_UNORM`; `REGPU_NO_R16_TEXTURES=1` restores the missing
+  defects. Upstream's native R16 path (ReGPU PR #1, formerly
+  `patches/regpu-r16-texture.patch`) keeps its Xenos `k_16` heightmap
+  as native `R16_UNORM`; `REGPU_NO_NATIVE_R16=1` restores the missing
   geometry. The restored surface was then overexposed because standalone
   Xenos `k_5_6_5` decoded red and blue in BC endpoint order.
   `patches/regpu-texture-565-channel-order.patch` corrects only that standalone

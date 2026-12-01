@@ -1,8 +1,8 @@
 diff --git a/src/gpu/renderer.cpp b/src/gpu/renderer.cpp
-index 75e248f..b9e4041 100644
+index 9d022b3..94a79b4 100644
 --- a/src/gpu/renderer.cpp
 +++ b/src/gpu/renderer.cpp
-@@ -176,15 +176,19 @@ int ForeignNativeDepthMsaa()
+@@ -209,15 +209,19 @@ int ForeignNativeDepthMsaa()
      const uint32_t native = NativeDepthSlot(key).load(std::memory_order_relaxed);
      return native >> 2 == key && (native & 3) != ((surface >> 16) & 3) ? int(native & 3) : -1;
  }

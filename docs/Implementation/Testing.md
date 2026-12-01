@@ -313,6 +313,29 @@ generic counter is not ReGPU's pipeline-wait counter, but the exact skip
 reason was not traced; report it as an open caveat rather than claiming zero
 skipped draws.
 
+The 2026-12-01 move to ReGPU `f45bc151` repeated these checks with a fresh
+`out\build\regpu-rebase` build (new cache namespace
+`f45bc151...-c172978a90ed`):
+
+- Cold `-PerformanceProfile`, `measurement-20261201-011626-0debe67b.json`:
+  2,727 static shaders compiled in 134.4 seconds, then 30.0 FPS, p99
+  34.0 ms.
+- Warm `-PerformanceProfile`, `measurement-20261201-012210-f05a3e76.json`:
+  0 shaders to compile, 30.0 FPS, p99 34.1 ms, 8.7 ms command-processor CPU
+  per frame.
+- `-NormalSequence -DriveToFirstCheckpoint`,
+  `normal-20261201-012432-fb03ac99`: reached `checkpoint_saved` with no
+  no-swap diagnostics. The same one generic skipped draw was sampled at
+  frames 1200 and 1800.
+- Window close on SP_02 after 1,806 frames (`run-20261201-013101-986ef835`):
+  `regpu::Stop` joined both guest threads and every ReGPU thread in about
+  220 ms, with no stop timeout, and the process exited 413 ms after
+  `WM_CLOSE`.
+
+The startup `AllocFixed`/`PhysicalHeap::Alloc` errors at module load appear
+on the old pin too. The rollback run with `REGPU_NO_SETTLED_SKIP=0` was not
+repeated.
+
 These are bounded integration checks, not the formal correctness/performance
 gate. The ten-minute texture-streaming run, paired visual captures, and
 broader resize/fullscreen/MSAA and hardware coverage remain manual.
@@ -435,7 +458,7 @@ launcher rather than setting ambient variables:
 The BFBC2 ReGPU patch stack normally blocks the command processor when its
 ring is empty. Add `REGPU_NO_CP_WAIT=1` to the same `-ReGPUSwitch` array only
 for a rollback A/B against the former `Sleep(0)` polling behavior.
-`REGPU_NO_R16_TEXTURES=1` restores the old unsupported-format fallback for
+`REGPU_NO_NATIVE_R16=1` restores the old unsupported-format fallback for
 Xenos `k_16` textures; use it only to A/B the native R16 terrain fix.
 `REGPU_565_R_HIGH=1` restores ReGPU's former high-bit-red interpretation for
 standalone Xenos `k_5_6_5` textures; use it only to A/B the corrected red/blue

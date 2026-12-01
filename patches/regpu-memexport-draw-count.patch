@@ -1,8 +1,8 @@
 diff --git a/src/gpu/renderer.cpp b/src/gpu/renderer.cpp
-index b9e4041..742acfd 100644
+index 94a79b4..ee7b0df 100644
 --- a/src/gpu/renderer.cpp
 +++ b/src/gpu/renderer.cpp
-@@ -617,6 +617,20 @@ struct Renderer
+@@ -672,6 +672,20 @@ struct Renderer
  Renderer g_r;
  std::atomic<uint32_t> g_lastFrameDraws{ 0 }; // the debug server's status
  
@@ -23,7 +23,7 @@ index b9e4041..742acfd 100644
  // REGPU_LEAN_FETCH's sampler table (Init): the eight samplers in banks. A change of texture filtering
  // (regpu::SetAnisotropy) is written into the next bank and the draws switch to it, so frames still in
  // flight keep reading the one they were recorded with.
-@@ -9284,6 +9298,8 @@ void DrawImpl(uint32_t initiator, uint32_t dmaBase, uint32_t dmaSize)
+@@ -10019,6 +10033,8 @@ void DrawImpl(uint32_t initiator, uint32_t dmaBase, uint32_t dmaSize)
          ~PsAlias() { C().psHash = real; C().vsHash = realVs; }
      } psAlias;
      const CompiledShader& vs = GetShader(C().vsHash, C().vsCode, false);
@@ -32,7 +32,7 @@ index b9e4041..742acfd 100644
      if (g_drawStats.load(std::memory_order_relaxed) == 2) // the debug server's drawstats: every draw of a frame
      {
          std::lock_guard lock(g_drawStatsMutex);
-@@ -11252,6 +11268,16 @@ void RendererOnSwapImpl(uint64_t frameNumber, uint32_t frontBuffer)
+@@ -12157,6 +12173,16 @@ void RendererOnSwapImpl(uint64_t frameNumber, uint32_t frontBuffer)
          }
      }
      ++g_r.frame;

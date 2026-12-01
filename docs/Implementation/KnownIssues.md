@@ -99,9 +99,9 @@ format 24 (`k_16`), unsigned normalized data, but ReGPU did not support that
 format and bound its white fallback. ReXGlue's texture mapping identifies the
 native host format as `R16_UNORM`.
 
-`patches/regpu-r16-texture.patch` adds two-byte Xenos `k_16` sizing and decode
+Upstream ReGPU PR #1 (formerly `patches/regpu-r16-texture.patch`) adds two-byte Xenos `k_16` sizing and decode
 support, preserves the data natively as `DXGI_FORMAT_R16_UNORM`, and copies it
-with the existing tiling and endian handling. `REGPU_NO_R16_TEXTURES=1`
+with the existing tiling and endian handling. `REGPU_NO_NATIVE_R16=1`
 restores the old unsupported-format fallback for comparison.
 
 In `regpu-20261104-102704-57bcc408`, the captured terrain fetch was bound as a

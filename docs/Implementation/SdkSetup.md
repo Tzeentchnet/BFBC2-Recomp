@@ -128,7 +128,7 @@ Additional prerequisites when it is on:
   example `C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64`. The
   configure error names the newest one it finds.
 - Network access on the first configure of each build directory. CMake clones
-  ReGPU `3fc85761` and a sparse checkout of the FidelityFX SDK v2.4.0 FSR 1
+  ReGPU `f45bc151` and a sparse checkout of the FidelityFX SDK v2.4.0 FSR 1
   headers (about 1 MB) into `<build>/_deps`. To use an existing FidelityFX
   tree, set `BFBC2_REGPU_FFX` to its `Kits/FidelityFX` folder.
 - The ReGPU checkout in `<build>/_deps/regpu-src` belongs to the build. Its

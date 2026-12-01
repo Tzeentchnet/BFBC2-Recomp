@@ -1,7 +1,9 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 9326216..67e6236 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -99,2 +99,6 @@ add_executable(regpu_cache_test EXCLUDE_FROM_ALL tests/cache_store.cpp)
+@@ -112,3 +112,7 @@ target_link_libraries(regpu_dis PRIVATE regpu d3dcompiler)
+ add_executable(regpu_cache_test EXCLUDE_FROM_ALL tests/cache_store.cpp)
  target_include_directories(regpu_cache_test PRIVATE src)
  target_link_libraries(regpu_cache_test PRIVATE regpu)
 +
@@ -9,9 +11,10 @@ diff --git a/CMakeLists.txt b/CMakeLists.txt
 +target_include_directories(regpu_resolve_layout_test PRIVATE src)
 +target_link_libraries(regpu_resolve_layout_test PRIVATE regpu)
 diff --git a/src/gpu/renderer.cpp b/src/gpu/renderer.cpp
+index 5a64429..56a3eb4 100644
 --- a/src/gpu/renderer.cpp
 +++ b/src/gpu/renderer.cpp
-@@ -405,6 +405,7 @@ struct ResolvedTexture
+@@ -465,6 +465,7 @@ struct ResolvedTexture
      uint32_t hostWidth = 0, hostHeight = 0;  // the texture (see ScaleX/ScaleY)
      uint64_t frame = ~0ull;                  // renderer frame of the last resolve into it
      uint64_t serial = 0;                     // stamp of the last resolve into it (g_resolveSerial)
@@ -19,7 +22,7 @@ diff --git a/src/gpu/renderer.cpp b/src/gpu/renderer.cpp
      DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM; // R32_FLOAT for depth resolves
      bool swapped = false; // resolved with the copy swap bit: guest memory has red and blue exchanged
      // Depth resolves: the guest's D24S8 words as RGBA8 (stencil, then depth's low to high bytes),
-@@ -5742,7 +5743,18 @@ const ResolvedTexture* ResolvedFor(const TextureFetch& fetch)
+@@ -6192,7 +6193,18 @@ const ResolvedTexture* ResolvedFor(const TextureFetch& fetch)
      const char* name = TextureFormatName(fetch.Format());
      if (name && (strncmp(name, "DXT", 3) == 0 || strncmp(name, "DXN", 3) == 0 || strncmp(name, "CTX", 3) == 0))
          return nullptr;
@@ -39,7 +42,7 @@ diff --git a/src/gpu/renderer.cpp b/src/gpu/renderer.cpp
  }
  
  // The guest bytes a texture check hashes, and how densely.
-@@ -6638,6 +6651,7 @@ void EnsureResolved(ResolvedTexture& dest, uint32_t width, uint32_t height, uint
+@@ -7081,6 +7093,7 @@ void EnsureResolved(ResolvedTexture& dest, uint32_t width, uint32_t height, uint
          std::swap(a.hostHeight, b.hostHeight);
          std::swap(a.frame, b.frame);
          std::swap(a.serial, b.serial);
@@ -47,7 +50,7 @@ diff --git a/src/gpu/renderer.cpp b/src/gpu/renderer.cpp
          std::swap(a.format, b.format);
          std::swap(a.swapped, b.swapped);
      };
-@@ -9113,6 +9127,7 @@ void WriteResolveToGuest(uint32_t base, uint32_t width, uint32_t height, uint32_
+@@ -9865,6 +9878,7 @@ void WriteResolveToGuest(uint32_t base, uint32_t width, uint32_t height, uint32_
          return;
      WriteResolvePixels(pixels, pitch, r.format, r.hostWidth, r.hostHeight, base, width, info, false, 0, width, 0, height);
      buffer->Unmap(0, nullptr);
@@ -56,9 +59,10 @@ diff --git a/src/gpu/renderer.cpp b/src/gpu/renderer.cpp
      Log("resolve: wrote %ux%u back to guest memory at %08X (format %u, endian %u, swap %u)", width, height, base, (info >> 7) & 0x3F, info & 7,
          (info >> 24) & 1);
 diff --git a/src/gpu/resolve_pack.h b/src/gpu/resolve_pack.h
+index 0733bd2..2c7b1ba 100644
 --- a/src/gpu/resolve_pack.h
 +++ b/src/gpu/resolve_pack.h
-@@ -10,6 +10,14 @@ namespace regpu
+@@ -11,6 +11,14 @@ namespace regpu
  {
  namespace resolve
  {
@@ -75,6 +79,7 @@ diff --git a/src/gpu/resolve_pack.h b/src/gpu/resolve_pack.h
  
 diff --git a/tests/resolve_layout.cpp b/tests/resolve_layout.cpp
 new file mode 100644
+index 0000000..5ed7c7a
 --- /dev/null
 +++ b/tests/resolve_layout.cpp
 @@ -0,0 +1,30 @@

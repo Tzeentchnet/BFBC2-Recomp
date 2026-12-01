@@ -1,9 +1,8 @@
 diff --git a/src/gpu/texture.cpp b/src/gpu/texture.cpp
+index e71e3a4..e563f90 100644
 --- a/src/gpu/texture.cpp
 +++ b/src/gpu/texture.cpp
-@@ -255,8 +255,13 @@ void DecodeTexel(uint32_t format, const uint8_t* t, uint8_t* out)
-         out[2] = 0;
-         out[3] = 255;
+@@ -257,6 +257,11 @@ void DecodeTexel(uint32_t format, const uint8_t* t, uint8_t* out)
          break;
      case k_5_6_5:
          Rgb565(uint16_t(t[0] | (t[1] << 8)), out);

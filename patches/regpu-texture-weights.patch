@@ -1,8 +1,8 @@
 diff --git a/src/gpu/hlsl.cpp b/src/gpu/hlsl.cpp
-index 4ee67db..ff427f0 100644
+index 438cf77..8ba5eaa 100644
 --- a/src/gpu/hlsl.cpp
 +++ b/src/gpu/hlsl.cpp
-@@ -788,6 +788,24 @@ struct Emitter
+@@ -803,6 +803,24 @@ struct Emitter
              body = "{ float4 t = float4(ddx(" + a + "), ddy(" + a + "), ddx(" + b + "), ddy(" + b + ")); " +
                  DestSwizzleWrite(f.dest, f.destSwizzle, "t") + "}";
          }
