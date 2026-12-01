@@ -119,3 +119,23 @@ Unknown settings, commands, restart-required values, and initialization-only
 values are rejected by the live-settings path. This prevents a future UI
 change from accidentally mutating a renderer, window, input device, or audio
 device setting after its subsystem has initialized.
+
+## RecompLauncher
+
+[`recomplauncher.json`](../../recomplauncher.json) lets
+[RecompLauncher](https://recomplauncher.com) set the game up and start
+`bfbc2_recomp.exe` directly, without `bfbc2_launcher.exe`. The build copies it
+beside the executable. It needs no code changes:
+
+- The player picks their extracted game folder. RecompLauncher checks it for
+  `default.xex` with title ID `454108A8` and writes it to `game_data_root` in
+  `bfbc2_recomp.toml`.
+- Play passes the same `--normal_frontend_settings=true` and
+  `--readback_resolve=fast` as the native launcher, plus
+  `--user_data_root={data}`, so saves, profiles, texture overrides and caches
+  stay in the game's `recompdata` folder rather than `Documents\bfbc2_recomp`.
+- The launcher's General, Graphics, and Input & Audio settings appear on the
+  game's page and are written to the same `bfbc2_recomp.toml` keys.
+  Developer launches are not exposed.
+
+Without RecompLauncher, nothing changes.

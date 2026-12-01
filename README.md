@@ -1,5 +1,7 @@
 # Battlefield: Bad Company 2 Recomp
 
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 A native PC recompilation of the Xbox 360 version of Battlefield: Bad
 Company 2, built with the ReXGlue runtime and native-rendering interfaces
 used by [Skate 3 Recomp](https://github.com/mchughalex/skate3recomp).

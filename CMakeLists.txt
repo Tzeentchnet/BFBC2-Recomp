@@ -62,6 +62,16 @@ endif()
 
 rexglue_setup_target(bfbc2_recomp)
 target_link_libraries(bfbc2_recomp PRIVATE bfbc2_formats)
+
+# RecompLauncher reads recomplauncher.json from beside the executable, so every
+# build folder (and any release packaged from it) carries the current copy.
+add_custom_target(bfbc2_recomplauncher_manifest ALL
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/recomplauncher.json"
+        "$<TARGET_FILE_DIR:bfbc2_recomp>/recomplauncher.json"
+    COMMENT "Copying recomplauncher.json beside bfbc2_recomp"
+    VERBATIM
+)
 if(WIN32)
     target_link_libraries(bfbc2_recomp PRIVATE dxgi)
 endif()
