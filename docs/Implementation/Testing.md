@@ -332,9 +332,20 @@ The 2026-12-01 move to ReGPU `f45bc151` repeated these checks with a fresh
   220 ms, with no stop timeout, and the process exited 413 ms after
   `WM_CLOSE`.
 
+- Rollback `REGPU_NO_SETTLED_SKIP=0`,
+  `measurement-20261201-021747-67e41fda.json`: the rollback was logged, then
+  30.0 FPS, p99 34.8 ms.
+
 The startup `AllocFixed`/`PhysicalHeap::Alloc` errors at module load appear
-on the old pin too. The rollback run with `REGPU_NO_SETTLED_SKIP=0` was not
-repeated.
+on the old pin too.
+
+To measure the stop-and-join lifecycle's cost, configure a second build with
+`-DBFBC2_REGPU_STOP_LIFECYCLE=OFF`. It leaves out
+`regpu-zzz-stop-lifecycle.patch`, and BFBC2 then only saves caches at
+shutdown. The patch is cache-neutral, so both builds share the warm cache.
+Use that build only for measurement: without the patch, guest threads are
+not joined at exit. The 2026-12-01 results are in
+[Upstream notes](../UpstreamNotes.md#regpu-pr-2-rework).
 
 These are bounded integration checks, not the formal correctness/performance
 gate. The ten-minute texture-streaming run, paired visual captures, and

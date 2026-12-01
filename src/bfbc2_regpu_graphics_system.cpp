@@ -697,7 +697,9 @@ X_STATUS ReGpuGraphicsSystem::SetupGuestGpu(rex::runtime::FunctionDispatcher* fu
   host.physicalSection = nullptr;  // the safe copy path
   host.alloc = &HostAlloc;
   host.createThread = &HostCreateThread;
+#if BFBC2_REGPU_STOP_LIFECYCLE
   host.joinThreads = &HostJoinThreads;
+#endif
   host.currentPcr = &HostCurrentPcr;
   host.guestCall = &HostGuestCall;
   host.interruptLockAcquire = &HostInterruptLockAcquire;
@@ -799,6 +801,14 @@ void ReGpuGraphicsSystem::BeginShutdown() {
   if (!started_ || g_shutting_down.exchange(true, std::memory_order_acq_rel)) {
     return;
   }
+#if !BFBC2_REGPU_STOP_LIFECYCLE
+  // Measurement build without the stop-and-join patch: the pre-patch behavior.
+  REXLOG_INFO("ReGPU: shutdown began after {} presented frames; saving caches only "
+              "(stop lifecycle left out)",
+              g_swaps.load());
+  regpu::SaveCaches();
+  return;
+#else
   REXLOG_INFO("ReGPU: shutdown began after {} presented frames; stopping GPU work",
               g_swaps.load());
   regpu::Stop();
@@ -808,6 +818,7 @@ void ReGpuGraphicsSystem::BeginShutdown() {
   g_kernel_state = nullptr;
   started_ = false;
   REXLOG_INFO("ReGPU: stopped; caches saved and all guest threads joined");
+#endif
 }
 
 void ReGpuGraphicsSystem::Shutdown() {

@@ -83,6 +83,7 @@ if(BFBC2_ENABLE_REGPU)
         BFBC2_HAS_REGPU=1
         BFBC2_REGPU_REVISION="${BFBC2_REGPU_REVISION}"
         BFBC2_REGPU_CACHE_REVISION="${BFBC2_REGPU_CACHE_REVISION}"
+        BFBC2_REGPU_STOP_LIFECYCLE=$<BOOL:${BFBC2_REGPU_STOP_LIFECYCLE}>
     )
     # ReGPU loads d3dcompiler_47.dll from beside the executable first (its
     # REGPU_D3DCOMPILER cache path). Packaging is decided in R10.

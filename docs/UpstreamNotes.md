@@ -22,7 +22,7 @@ Status as of 2026-11-30:
 | Item | State | Follow-up |
 | --- | --- | --- |
 | [ReGPU PR #1](https://github.com/zer0ducksgiven/ReGPU/pull/1): native R16 textures | Merged 2026-11-12 | Done 2026-12-01: `regpu-r16-texture.patch` dropped with the move to `f45bc151`; the rollback switch is upstream's `REGPU_NO_NATIVE_R16=1`. |
-| [ReGPU PR #2](https://github.com/zer0ducksgiven/ReGPU/pull/2): stop-and-join lifecycle | Open; rebased and updated 2026-11-30, now mergeable | Changes requested on 2026-11-12; frame-rate numbers still owed; see [ReGPU PR #2 rework](#regpu-pr-2-rework). |
+| [ReGPU PR #2](https://github.com/zer0ducksgiven/ReGPU/pull/2): stop-and-join lifecycle | Open; rebased and updated 2026-11-30, now mergeable | Changes requested on 2026-11-12; frame-rate numbers measured 2026-12-01, not yet posted; see [ReGPU PR #2 rework](#regpu-pr-2-rework). |
 | [ReXGlue #611](https://github.com/rexglue/rexglue-sdk/issues/611): numeric settings apply partial text | Closed, fixed by `5ac3d9f1` | None. |
 | [ReXGlue #612](https://github.com/rexglue/rexglue-sdk/issues/612): Vulkan presenter reuses semaphores | Open, but fixed by `18e458195` on `development` | The commit says `Closes #612`, but only merges into `main` close issues automatically. Close it by hand with a reference to the commit. |
 | [ReXGlue #613](https://github.com/rexglue/rexglue-sdk/issues/613): physical alias protection changes raw GPU view access | Closed, fixed by `5b8e119` | None. |
@@ -62,17 +62,29 @@ conflicts). The branch is rebased onto ReGPU `main` `f45bc15`, and items 1,
 with clang-cl against the pinned SDK. `regpu_lifecycle_test` (default,
 `--without-host-join`, `--without-stop`, new `--stuck-guest-thread`),
 `regpu_texture_test`, `regpu_ucode_test` and `regpu_linkcheck` pass, and
-each lifecycle mode passed 20 of 20 runs. Item 3, the frame-rate
-measurement, is still open (deferred on 2026-11-30). Planned comparison:
-ReGPU `3fc85761` plus the BFBC2 patch stack, with and without
-[regpu-zzz-stop-lifecycle.patch](../patches/regpu-zzz-stop-lifecycle.patch)
-(the variant without it must also skip BFBC2's `regpu::Stop` and
-`joinThreads` calls). Alternate about three 60-second SP_02
-`-PerformanceProfile` runs per variant. The per-frame stop checks are the
-same code as in the rebased PR. This needs a fresh build: the existing
-`out\build\regpu-relwithdebinfo` was configured from a partial
-`D:\Github\BFBC2` copy and cannot rebuild, and `third_party\rexglue-sdk` on
-this checkout is uninitialized.
+each lifecycle mode passed 20 of 20 runs.
+
+Item 3, the frame-rate measurement, was done on 2026-12-01 on ReGPU
+`f45bc151` plus the BFBC2 stack, with and without the stop-lifecycle patch.
+The "without" build uses `-DBFBC2_REGPU_STOP_LIFECYCLE=OFF`, which leaves out
+the patch and makes BFBC2 skip `regpu::Stop` and `Host::joinThreads` (it only
+saves caches at shutdown, as before the patch). Three 60-second SP_02
+`-PerformanceProfile` runs per variant, alternating, on an RTX 5070, with warm
+shared caches (`out\runs\pr2-ab-20261201.csv`):
+
+| Variant | FPS | Median frame | p99 frame | Command-processor CPU | Game-thread CPU |
+| --- | --- | --- | --- | --- | --- |
+| With the patch | 30.00 | 33.32 ms | 34.35 ms | 10.47 ms/frame | 6.23 ms/frame |
+| Without the patch | 30.02 | 33.32 ms | 34.67 ms | 10.46 ms/frame | 6.31 ms/frame |
+
+The differences are within run-to-run spread; for example, command-processor
+CPU ranged from 10.28 to 10.80 ms/frame with the patch and from 10.12 to 10.64
+without it. BFBC2 runs at its own 30 FPS limit, so frame rate cannot show a
+small CPU cost; the CPU columns are the more sensitive measure. One run with
+the patch had a single 184.6 ms frame (its p99 was 34.26 ms). The report keeps
+no per-frame times, so it could not be traced. Runs without the patch also had
+single long frames, up to 74.9 ms. These numbers have not been posted to the
+PR yet.
 
 The rebase exposed an existing ReGPU exit race, not caused by this PR. A
 host that calls `Start` and returns from `main` without `Stop` can fault

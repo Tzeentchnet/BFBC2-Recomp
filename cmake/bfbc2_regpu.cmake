@@ -109,6 +109,15 @@ endif()
 # checkout by bfbc2_regpu_patch.cmake. Each one is recorded in the plan.
 file(GLOB _bfbc2_regpu_patches CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/patches/regpu-*.patch")
 list(SORT _bfbc2_regpu_patches)
+# Measurement only (ReGPU PR #2's before/after frame rate): OFF leaves out the
+# stop-and-join patch, and BFBC2 then only saves caches at shutdown, as it did
+# before the patch. The patch is cache-neutral, so both builds share caches.
+option(BFBC2_REGPU_STOP_LIFECYCLE
+    "Apply regpu-zzz-stop-lifecycle.patch and stop ReGPU at shutdown" ON)
+if(NOT BFBC2_REGPU_STOP_LIFECYCLE)
+    list(FILTER _bfbc2_regpu_patches EXCLUDE REGEX "/regpu-zzz-stop-lifecycle\.patch$")
+    message(STATUS "ReGPU stop-and-join lifecycle patch left out (measurement build)")
+endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_bfbc2_regpu_patches})
 set(_bfbc2_regpu_patch_stamp "")
 set(_bfbc2_regpu_cache_patch_stamp "")
