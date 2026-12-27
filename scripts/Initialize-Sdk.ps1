@@ -15,36 +15,40 @@ $SdlPath = Join-Path $SdkPath "thirdparty\sdl3"
 $ImGuiFallbackCommit = "93bd4f0adb7bb9c18c397cdc3e7abbf5c4744dc1"
 $ImGuiPatch = Join-Path $RepoRoot "patches\rexglue-imgui-rasterizer-gamma.patch"
 $SdlMinizPatch = Join-Path $RepoRoot "patches\rexglue-sdl-miniz-apis.patch"
-$SdkMigrationPatch = Join-Path $RepoRoot "patches\rexglue-migration-scan-exclusions.patch"
-$SdkOverlappingModulesPatch = Join-Path $RepoRoot "patches\rexglue-overlapping-module-codegen.patch"
-$SdkConditionalCtrPatch = Join-Path $RepoRoot "patches\rexglue-conditional-ctr-and-code-sections.patch"
-$SdkDynamicModuleUnloadPatch = Join-Path $RepoRoot "patches\rexglue-dynamic-module-unload.patch"
-$SdkGuestThreadCallbackPatch = Join-Path $RepoRoot "patches\rexglue-guest-thread-callback.patch"
-$SdkGameplayDiagnosticsPatch = Join-Path $RepoRoot "patches\rexglue-gameplay-diagnostics.patch"
-$SdkUserProfileTracePatch = Join-Path $RepoRoot "patches\rexglue-user-profile-trace.patch"
-$SdkOwnedSyntheticInputPatch = Join-Path $RepoRoot "patches\rexglue-owned-synthetic-input.patch"
-$SdkScalarFpuPatch = Join-Path $RepoRoot "patches\rexglue-precise-scalar-fpu.patch"
-$SdkGraphicsPatch = Join-Path $RepoRoot "patches\rexglue-graphics-memory-and-readback.patch"
-$SdkProtectRangePatch = Join-Path $RepoRoot "patches\rexglue-physical-protect-range-validation.patch"
-$SdkPrimaryRingBufferPatch = Join-Path $RepoRoot "patches\rexglue-primary-ringbuffer-handoff.patch"
-$SdkTextureOverridePatch = Join-Path $RepoRoot "patches\rexglue-texture-overrides.patch"
-$SdkHandleTablePatch = Join-Path $RepoRoot "patches\rexglue-handle-table-and-io-diagnostics.patch"
-$SdkVfsStatusCodesPatch = Join-Path $RepoRoot "patches\rexglue-vfs-status-codes.patch"
-$SdkVfsLongestSymbolicLinkPatch = Join-Path $RepoRoot "patches\rexglue-vfs-longest-symbolic-link.patch"
-$SdkVfsFullPathSymbolicLinkPatch = Join-Path $RepoRoot "patches\rexglue-vfs-full-path-symbolic-link.patch"
-$SdkNativeRenderObserversPatch = Join-Path $RepoRoot "patches\rexglue-native-render-observers.patch"
-$SdkVulkanMeasurementCountersPatch = Join-Path $RepoRoot "patches\rexglue-vulkan-measurement-counters.patch"
-$SdkSyntheticStickInputPatch = Join-Path $RepoRoot "patches\rexglue-synthetic-stick-input.patch"
-$SdkImmediateDrawerPatch = Join-Path $RepoRoot "patches\rexglue-immediate-drawer-texture-release.patch"
-$SdkRelativeMousePatch = Join-Path $RepoRoot "patches\rexglue-relative-mouse-input.patch"
-$SdkRuntimeSettingsPatch = Join-Path $RepoRoot "patches\rexglue-runtime-settings-lifecycle.patch"
-$SdkXContentTracePatch = Join-Path $RepoRoot "patches\rexglue-xcontent-trace.patch"
-$SdkSilentAudioPacingPatch = Join-Path $RepoRoot "patches\rexglue-silent-audio-pacing.patch"
-$SdkSyntheticInputPacketNumbersPatch = Join-Path $RepoRoot "patches\rexglue-synthetic-input-packet-numbers.patch"
-$SdkGraphicsSystemAbstractionPatch = Join-Path $RepoRoot "patches\rexglue-graphics-system-abstraction.patch"
-$SdkMemExportCensusPatch = Join-Path $RepoRoot "patches\rexglue-memexport-census.patch"
-$SdkSwapTimingPatch = Join-Path $RepoRoot "patches\rexglue-swap-timing.patch"
-$SdkShaderStorageProgressPatch = Join-Path $RepoRoot "patches\rexglue-shader-storage-progress.patch"
+
+# Applied in this order. Later patches change lines that earlier ones added.
+$SdkPatches = [ordered]@{
+    "rexglue-migration-scan-exclusions.patch" = "ReXGlue migration scanner"
+    "rexglue-overlapping-module-codegen.patch" = "ReXGlue overlapping module codegen"
+    "rexglue-conditional-ctr-and-code-sections.patch" = "ReXGlue conditional CTR and executable section handling"
+    "rexglue-dynamic-module-unload.patch" = "ReXGlue dynamic module unload"
+    "rexglue-guest-thread-callback.patch" = "ReXGlue guest-thread callback"
+    "rexglue-gameplay-diagnostics.patch" = "ReXGlue gameplay diagnostics"
+    "rexglue-user-profile-trace.patch" = "ReXGlue user-profile trace"
+    "rexglue-owned-synthetic-input.patch" = "ReXGlue owned synthetic input"
+    "rexglue-precise-scalar-fpu.patch" = "ReXGlue precise scalar floating point"
+    "rexglue-graphics-memory-and-readback.patch" = "ReXGlue graphics memory and readback synchronization"
+    "rexglue-physical-protect-range-validation.patch" = "ReXGlue physical protection range validation"
+    "rexglue-primary-ringbuffer-handoff.patch" = "ReXGlue primary ring-buffer module handoff"
+    "rexglue-texture-overrides.patch" = "ReXGlue local texture overrides"
+    "rexglue-handle-table-and-io-diagnostics.patch" = "ReXGlue handle-table round-robin allocation and I/O diagnostics"
+    "rexglue-vfs-status-codes.patch" = "ReXGlue VFS status codes"
+    "rexglue-vfs-longest-symbolic-link.patch" = "ReXGlue longest symbolic-link matching"
+    "rexglue-vfs-full-path-symbolic-link.patch" = "ReXGlue full-path symbolic-link fallback"
+    "rexglue-native-render-observers.patch" = "ReXGlue native-render frame and draw observers"
+    "rexglue-vulkan-measurement-counters.patch" = "ReXGlue Vulkan measurement counters"
+    "rexglue-synthetic-stick-input.patch" = "ReXGlue synthetic stick input"
+    "rexglue-immediate-drawer-texture-release.patch" = "ReXGlue immediate drawer texture release"
+    "rexglue-relative-mouse-input.patch" = "ReXGlue relative mouse input"
+    "rexglue-runtime-settings-lifecycle.patch" = "ReXGlue runtime settings lifecycle and persistence"
+    "rexglue-xcontent-trace.patch" = "ReXGlue XContent and storage-device trace"
+    "rexglue-silent-audio-pacing.patch" = "ReXGlue silent audio driver frame pacing"
+    "rexglue-synthetic-input-packet-numbers.patch" = "ReXGlue synthetic input packet numbers"
+    "rexglue-graphics-system-abstraction.patch" = "ReXGlue graphics-system abstraction"
+    "rexglue-memexport-census.patch" = "ReXGlue memory-export census"
+    "rexglue-swap-timing.patch" = "ReXGlue swap timing observer"
+    "rexglue-shader-storage-progress.patch" = "ReXGlue shader storage progress"
+}
 
 function Invoke-Git {
     param([string[]]$Arguments)
@@ -98,161 +102,87 @@ function Apply-GitPatch {
     }
 }
 
+# An applied patch can fail both checks in Apply-GitPatch once a later one has
+# changed its lines. Rebuild the series in a temporary index and return how many
+# patches the working tree holds, or -1 if it matches no step of the series.
+function Get-AppliedPatchCount {
+    param(
+        [string]$Repository,
+        [string[]]$PatchPaths
+    )
+
+    $index = Join-Path ([System.IO.Path]::GetTempPath()) "rexglue-patches-$([guid]::NewGuid())"
+    $previousIndex = $env:GIT_INDEX_FILE
+    $previousErrorActionPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "SilentlyContinue"
+        $env:GIT_INDEX_FILE = $index
+        & git -C $Repository read-tree HEAD 2>$null
+        $trees = @(& git -C $Repository write-tree 2>$null)
+        $files = @()
+        foreach ($patchPath in $PatchPaths) {
+            & git -C $Repository apply --cached --ignore-space-change $patchPath 2>$null
+            if ($LASTEXITCODE -ne 0) {
+                return -1
+            }
+            $trees += & git -C $Repository write-tree 2>$null
+            $files += & git -C $Repository diff-tree -r --name-only $trees[-2] $trees[-1] 2>$null
+        }
+
+        $files = @($files | Sort-Object -Unique)
+        & git -C $Repository read-tree HEAD 2>$null
+        & git -C $Repository update-index --add --remove -- $files 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            return -1
+        }
+        return [Array]::LastIndexOf($trees, (& git -C $Repository write-tree 2>$null))
+    } finally {
+        $ErrorActionPreference = $previousErrorActionPreference
+        $env:GIT_INDEX_FILE = $previousIndex
+        Remove-Item -LiteralPath $index -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# An interrupted checkout leaves a submodule at its commit without any files,
+# which "git submodule update" takes for up to date. Nothing can be overwritten
+# here because only the .git link exists.
+function Restore-EmptyCheckout {
+    param([string]$Path)
+
+    $entries = @(Get-ChildItem -LiteralPath $Path -Force)
+    if ($entries.Count -eq 1 -and $entries[0].Name -eq ".git") {
+        Invoke-Git @("-C", $Path, "checkout", "--force", "--detach", "HEAD")
+    }
+}
+
+function Get-RelativePath {
+    param(
+        [string]$From,
+        [string]$To
+    )
+
+    Push-Location -LiteralPath $From
+    try {
+        return (Resolve-Path -LiteralPath $To -Relative).Replace("\", "/")
+    } finally {
+        Pop-Location
+    }
+}
+
 Invoke-Git @(
     "-C", $RepoRoot,
     "submodule", "update", "--init", "--",
     "third_party/rexglue-sdk"
 )
 
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkMigrationPatch `
-    -Description "ReXGlue migration scanner"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkOverlappingModulesPatch `
-    -Description "ReXGlue overlapping module codegen"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkConditionalCtrPatch `
-    -Description "ReXGlue conditional CTR and executable section handling"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkDynamicModuleUnloadPatch `
-    -Description "ReXGlue dynamic module unload"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkGuestThreadCallbackPatch `
-    -Description "ReXGlue guest-thread callback"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkGameplayDiagnosticsPatch `
-    -Description "ReXGlue gameplay diagnostics"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkUserProfileTracePatch `
-    -Description "ReXGlue user-profile trace"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkOwnedSyntheticInputPatch `
-    -Description "ReXGlue owned synthetic input"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkScalarFpuPatch `
-    -Description "ReXGlue precise scalar floating point"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkGraphicsPatch `
-    -Description "ReXGlue graphics memory and readback synchronization"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkProtectRangePatch `
-    -Description "ReXGlue physical protection range validation"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkPrimaryRingBufferPatch `
-    -Description "ReXGlue primary ring-buffer module handoff"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkTextureOverridePatch `
-    -Description "ReXGlue local texture overrides"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkHandleTablePatch `
-    -Description "ReXGlue handle-table round-robin allocation and I/O diagnostics"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkVfsStatusCodesPatch `
-    -Description "ReXGlue VFS status codes"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkVfsLongestSymbolicLinkPatch `
-    -Description "ReXGlue longest symbolic-link matching"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkVfsFullPathSymbolicLinkPatch `
-    -Description "ReXGlue full-path symbolic-link fallback"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkNativeRenderObserversPatch `
-    -Description "ReXGlue native-render frame and draw observers"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkVulkanMeasurementCountersPatch `
-    -Description "ReXGlue Vulkan measurement counters"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkSyntheticStickInputPatch `
-    -Description "ReXGlue synthetic stick input"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkImmediateDrawerPatch `
-    -Description "ReXGlue immediate drawer texture release"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkRelativeMousePatch `
-    -Description "ReXGlue relative mouse input"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkRuntimeSettingsPatch `
-    -Description "ReXGlue runtime settings lifecycle and persistence"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkXContentTracePatch `
-    -Description "ReXGlue XContent and storage-device trace"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkSilentAudioPacingPatch `
-    -Description "ReXGlue silent audio driver frame pacing"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkSyntheticInputPacketNumbersPatch `
-    -Description "ReXGlue synthetic input packet numbers"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkGraphicsSystemAbstractionPatch `
-    -Description "ReXGlue graphics-system abstraction"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkMemExportCensusPatch `
-    -Description "ReXGlue memory-export census"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkSwapTimingPatch `
-    -Description "ReXGlue swap timing observer"
-
-Apply-GitPatch `
-    -Repository $SdkPath `
-    -PatchPath $SdkShaderStorageProgressPatch `
-    -Description "ReXGlue shader storage progress"
+$patchPaths = @($SdkPatches.Keys | ForEach-Object { Join-Path $RepoRoot "patches\$_" })
+$appliedPatches = Get-AppliedPatchCount -Repository $SdkPath -PatchPaths $patchPaths
+for ($i = [Math]::Max($appliedPatches, 0); $i -lt $patchPaths.Count; $i++) {
+    Apply-GitPatch `
+        -Repository $SdkPath `
+        -PatchPath $patchPaths[$i] `
+        -Description $SdkPatches[$i]
+}
 
 $moduleLines = & git -C $SdkPath config -f .gitmodules --get-regexp "^submodule\..*\.path$"
 if ($LASTEXITCODE -ne 0) {
@@ -264,6 +194,14 @@ $otherModules = @(
         ForEach-Object { ($_ -split "\s+", 2)[1] } |
         Where-Object { $_ -ne $ImGuiRelativePath }
 )
+
+$checkedOutModules = @(& git -C $SdkPath submodule foreach --recursive --quiet 'echo $displaypath')
+if ($LASTEXITCODE -ne 0) {
+    throw "Unable to list the ReXGlue submodules."
+}
+foreach ($module in $checkedOutModules) {
+    Restore-EmptyCheckout -Path (Join-Path $SdkPath $module)
+}
 
 $updateArguments = @(
     "-C", $SdkPath,
@@ -285,16 +223,33 @@ if (-not (Test-Path -LiteralPath (Join-Path $ImGuiPath ".git"))) {
         }
     }
 
-    Invoke-Git @(
-        "clone",
-        "https://github.com/ocornut/imgui.git",
-        $ImGuiPath
-    )
-    Invoke-Git @(
-        "-C", $SdkPath,
-        "submodule", "absorbgitdirs", "--",
-        $ImGuiRelativePath
-    )
+    $sdkGitDir = & git -C $SdkPath rev-parse --absolute-git-dir
+    $imGuiGitDir = Join-Path $sdkGitDir "modules/$ImGuiRelativePath"
+    if (Test-Path -LiteralPath (Join-Path $imGuiGitDir "HEAD")) {
+        # An earlier setup already stored the repository, so attach that one.
+        New-Item -ItemType Directory -Path $ImGuiPath -Force | Out-Null
+        Invoke-Git @(
+            "--git-dir=$imGuiGitDir",
+            "config", "core.worktree",
+            (Get-RelativePath -From $imGuiGitDir -To $ImGuiPath)
+        )
+        Set-Content `
+            -LiteralPath (Join-Path $ImGuiPath ".git") `
+            -Value "gitdir: $(Get-RelativePath -From $ImGuiPath -To $imGuiGitDir)" `
+            -Encoding ascii
+        Restore-EmptyCheckout -Path $ImGuiPath
+    } else {
+        Invoke-Git @(
+            "clone",
+            "https://github.com/ocornut/imgui.git",
+            $ImGuiPath
+        )
+        Invoke-Git @(
+            "-C", $SdkPath,
+            "submodule", "absorbgitdirs", "--",
+            $ImGuiRelativePath
+        )
+    }
 }
 
 Invoke-Git @(

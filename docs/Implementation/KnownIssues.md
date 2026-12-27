@@ -359,10 +359,3 @@ parked thread, or shutdown watchdog appeared. The later
 `BaseHeap::Release failed because address is not a region start` line follows
 module unload and also occurs in earlier ReXGlue-only runs; it remains a
 separate baseline shutdown issue rather than a lingering ReGPU-thread failure.
-
-## SDK initialization
-
-SDK initialization currently has patch conflicts on clean and existing dirty
-SDK trees. See the [setup limitation](./SdkSetup.md#known-setup-limitation)
-before rerunning the initializer; do not reset an existing dirty SDK to work
-around it.

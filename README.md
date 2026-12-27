@@ -60,10 +60,6 @@ through without issues.
 See the [setup guide](docs/Implementation/SdkSetup.md) for the supported disc,
 prerequisites, extraction, code generation, and Windows build steps.
 
-The SDK patch series applies cleanly to a fresh checkout, but rerunning the
-initializer on an already initialized SDK is not supported. See the
-[setup limitation](docs/Implementation/SdkSetup.md#known-setup-limitation).
-
 ## Running
 
 Start the player-facing launcher:

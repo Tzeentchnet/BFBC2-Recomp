@@ -418,9 +418,10 @@ and should not be assumed safe without focused tests.
   after each isolated fix. Do not include game-derived traces, screenshots, or
   assets in upstream submissions.
 - Build and test against a fresh appropriate upstream revision, including
-  failure paths and both graphics backends where relevant. The existing dirty
-  SDK has unrelated initializer patch conflicts; do not reset it to prepare
-  an upstream PR. See the [setup limitation](./Implementation/SdkSetup.md#known-setup-limitation).
+  failure paths and both graphics backends where relevant. The local SDK
+  holds the whole patch series as uncommitted changes; do not reset it to
+  prepare an upstream PR. See the
+  [setup guide](./Implementation/SdkSetup.md#initialization).
 - The post-fix mission-2 samples showed an intact popup and visible weapon in
   two short runs, but both encountered shutdown errors. Intermittency and
   limited sampling mean none of these fixes is proven to resolve the reported

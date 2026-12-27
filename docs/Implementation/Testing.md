@@ -802,6 +802,7 @@ python -B -m unittest discover -s tests -p test_pc_texture_export.py
 Invoke-Pester .\tests\Start-GameplayTest.Tests.ps1
 Invoke-Pester .\tests\Start-ReGPUPrewarm.Tests.ps1
 Invoke-Pester .\tests\PhysicalMemoryWatch.Tests.ps1
+Invoke-Pester .\tests\Initialize-Sdk.Tests.ps1
 ```
 
 Native content, scene, camera, and format coverage:

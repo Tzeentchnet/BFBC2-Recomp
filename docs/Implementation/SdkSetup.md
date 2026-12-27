@@ -8,23 +8,6 @@ the fork's native-output renderer interface that the BFBC2 native renderer
 depends on. See
 [Official SDK v0.12.0: not adopted](../UpstreamNotes.md#official-sdk-v0120-not-adopted).
 
-## Known setup limitation
-
-As of 2026-11-10, the complete SDK patch sequence applies cleanly to a fresh
-pinned `7eb0faf` base. The full-path VFS patch was regenerated to apply after
-the longest-match patch. The resulting tree matches the previously validated
-SDK commit; see
-[SDK reproducibility](./NativeRenderingPlan.md#sdk-reproducibility).
-
-Rerunning the initializer on an already initialized SDK is still not
-idempotent. It checks each patch in isolation, but later synthetic-input
-packet-number changes overlap `rexglue-owned-synthetic-input.patch`, so that
-earlier patch can fail both forward and reverse checks against the final tree.
-Other final-tree overlaps have existed in earlier patch stacks as well. This
-does not affect clean initialization, and a failed rerun applies no duplicate
-patch. Do not reset an existing initialized SDK to work around it. See
-[handoff.md](../../handoff.md) for earlier checks.
-
 ## Supported disc
 
 The initial analysis is pinned to this Xbox 360 revision:
@@ -60,13 +43,6 @@ the primary-ringbuffer handoff patch. Two patches come last:
 [session report](./LauncherAndRuntimeSettings.md#session-report-in-the-log),
 then `rexglue-shader-storage-progress.patch` for the
 [shader preparation](./LauncherAndRuntimeSettings.md#shader-preparation-at-the-first-start).
-An SDK initialized before they were added does not need another initializer
-run; apply them in this order:
-
-```powershell
-git -C third_party\rexglue-sdk apply --ignore-space-change ..\..\patches\rexglue-swap-timing.patch
-git -C third_party\rexglue-sdk apply --ignore-space-change ..\..\patches\rexglue-shader-storage-progress.patch
-```
 
 The Skate SDK currently references an ImGui docking commit that was removed by
 an upstream history rewrite. The script uses a surviving docking revision from
@@ -78,6 +54,25 @@ Initialize the pinned SDK and its dependencies:
 ```powershell
 .\scripts\Initialize-Sdk.ps1
 ```
+
+The script can be run again on an initialized SDK, for example after a pull
+adds a patch or after an interrupted run. It works out how many patches of the
+series the SDK already holds and applies only the rest, restores submodules
+that an interrupted checkout left without files, and reattaches ImGui if its
+repository is already stored.
+
+Two cases still stop it:
+
+- Local edits in a file that the patches change. The script then falls back to
+  checking each patch alone, and a patch whose lines a later one changed is
+  reported as not applying cleanly. Nothing is overwritten. Move the edits into
+  a patch, or put them aside, and run the script again. Do not reset the SDK
+  before saving them.
+- An `index.lock` left by a git process that was stopped. Git names the file.
+  Delete it only when no git process is running, then run the script again.
+
+Regenerate a patch only against the tree that the patches before it produce;
+see [SDK reproducibility](./NativeRenderingPlan.md#sdk-reproducibility).
 
 ## Extract the disc
 
