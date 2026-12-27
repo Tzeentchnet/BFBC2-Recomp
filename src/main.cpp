@@ -184,6 +184,9 @@ void Bfbc2RecompApp::OnPreSetup(rex::RuntimeConfig &config) {
 }
 
 void Bfbc2RecompApp::OnPostLoadXexImage() {
+  // ReGPU replaces the command processor that reports swap timing.
+  session_report_.Start(gpu_system_ == bfbc2::GpuSystem::kReXGlue);
+
   const std::string settings_root = REXCVAR_GET(gameplay_test_settings_root);
   const bool normal_frontend = REXCVAR_GET(normal_frontend_settings);
   const std::string direct_campaign =
@@ -291,6 +294,25 @@ void Bfbc2RecompApp::OnPostLoadXexImage() {
   REXLOG_INFO("--skip_splash enabled: Default.xex will load Game.xex directly");
 }
 
+bool Bfbc2RecompApp::ShouldLoadShaderStorageInBackground() {
+  if (!imgui_drawer() ||
+      !bfbc2::ShaderLoadingScreen::Supports(runtime()->graphics_system())) {
+    return false;
+  }
+  shader_loading_screen_ =
+      std::make_unique<bfbc2::ShaderLoadingScreen>(imgui_drawer());
+  return true;
+}
+
+void Bfbc2RecompApp::OnPrepareShaderStorage(
+    const std::filesystem::path &cache_root, uint32_t title_id) {
+  shader_loading_screen_->Prepare(runtime()->graphics_system(),
+                                  runtime()->game_data_root(), cache_root,
+                                  title_id);
+}
+
+void Bfbc2RecompApp::OnShaderStorageLoaded() { shader_loading_screen_.reset(); }
+
 void Bfbc2RecompApp::OnPostLaunchModule(rex::system::XThread *thread) {
   if (!native_renderer_.OnPostLaunchModule()) {
     REX_FATAL("Cannot install BFBC2 native frame capture hooks");
@@ -308,7 +330,9 @@ void Bfbc2RecompApp::OnCreateDialogs(rex::ui::ImGuiDrawer *drawer) {
     rex::ui::RegisterBind(
         "bind_bfbc2_runtime_settings", "Escape",
         "Toggle the BFBC2 runtime settings menu", [this] {
-          if (runtime_settings_dialog_) {
+          if (shader_loading_screen_) {
+            shader_loading_screen_->Skip();
+          } else if (runtime_settings_dialog_) {
             runtime_settings_dialog_->Toggle();
           }
         });
@@ -328,8 +352,10 @@ void Bfbc2RecompApp::OnShutdown() {
     regpu->BeginShutdown();
   }
 #endif
+  session_report_.Shutdown();
   measurement_digest_.Shutdown();
   rex::ui::UnregisterBind("bind_bfbc2_runtime_settings");
+  shader_loading_screen_.reset();
   runtime_settings_dialog_.reset();
   survey_dialog_.reset();
   native_renderer_.Shutdown();

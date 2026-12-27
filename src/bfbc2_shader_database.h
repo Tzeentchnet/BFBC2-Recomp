@@ -115,6 +115,10 @@ struct XenonShaderCode {
   std::vector<float> literals;
   // Xenos microcode as host-order dwords, three per instruction.
   std::vector<uint32_t> ucode;
+  // Vertex shaders only: the input table, one word per vertex fetch. Bits 0-11
+  // are the instruction index, 12-15 the usage, 16-19 the usage index; bit 20
+  // starts and bit 21 ends a group of fetches that may be reordered.
+  std::vector<uint32_t> vertex_inputs;
 };
 
 // A texture record of a program's pixel parameter block. The slot is the

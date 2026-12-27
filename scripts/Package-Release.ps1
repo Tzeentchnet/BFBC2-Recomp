@@ -7,12 +7,19 @@ param(
 
     [string]$BuildDir = (Join-Path $PSScriptRoot "..\out\build\win-amd64-release"),
 
-    [string]$OutputDir = (Join-Path $PSScriptRoot "..\out\release")
+    [string]$OutputDir = (Join-Path $PSScriptRoot "..\out\release"),
+
+    # Built by bfbc2_pipeline_list_tool; see docs/Implementation/SdkSetup.md.
+    [string]$PipelineList = (Join-Path $PSScriptRoot "..\out\pipeline-list\bfbc2_pipeline_list.bin"),
+
+    # Package without the list. Players then build pipelines while they play.
+    [switch]$NoPipelineList
 )
 
 # Packages a Windows build as BFBC2Recomp-v<Version>-Windows-x64.zip, with
 # recomplauncher.json beside bfbc2_recomp.exe at the top of the zip. Player
-# settings, logs, debug symbols and game data are never included.
+# settings, logs, debug symbols and game data are never included. The pipeline
+# list has shader hashes and render state only, and is not in the repository.
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
@@ -25,6 +32,17 @@ $OptionalFiles = @("bfbc2_launcher.exe")
 foreach ($name in $RequiredFiles) {
     if (-not (Test-Path -LiteralPath (Join-Path $build $name) -PathType Leaf)) {
         throw "Missing $name in $build. Build the win-amd64-release preset first."
+    }
+}
+
+if (-not $NoPipelineList) {
+    if (-not (Test-Path -LiteralPath $PipelineList -PathType Leaf)) {
+        throw "Missing the pipeline list $PipelineList. Build it with bfbc2_pipeline_list_tool, or pass -NoPipelineList."
+    }
+    $header = [System.Text.Encoding]::ASCII.GetString(
+        [System.IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $PipelineList).Path), 0, 8)
+    if ($header -ne "BFBC2PL1") {
+        throw "$PipelineList is not a pipeline list."
     }
 }
 
@@ -47,6 +65,10 @@ try {
 
     foreach ($file in $files) {
         Copy-Item -LiteralPath $file -Destination $staging
+    }
+    if (-not $NoPipelineList) {
+        Copy-Item -LiteralPath $PipelineList `
+            -Destination (Join-Path $staging "bfbc2_pipeline_list.bin")
     }
 
     New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null

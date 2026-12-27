@@ -11,7 +11,9 @@
 #include "bfbc2_native_renderer.h"
 #include "bfbc2_package_manifest.h"
 #include "bfbc2_regpu_settings.h"
+#include "bfbc2_session_report.h"
 #include "bfbc2_settings_dialog.h"
+#include "bfbc2_shader_loading_screen.h"
 #include "bfbc2_survey.h"
 
 class Bfbc2RecompApp : public rex::ReXApp {
@@ -31,6 +33,10 @@ public:
   void OnPostInitLogging() override;
   void OnPreSetup(rex::RuntimeConfig &config) override;
   void OnPostLoadXexImage() override;
+  bool ShouldLoadShaderStorageInBackground() override;
+  void OnPrepareShaderStorage(const std::filesystem::path &cache_root,
+                              uint32_t title_id) override;
+  void OnShaderStorageLoaded() override;
   void OnPostLaunchModule(rex::system::XThread *thread) override;
   void OnCreateDialogs(rex::ui::ImGuiDrawer *drawer) override;
   void OnShutdown() override;
@@ -38,9 +44,12 @@ public:
 private:
   bfbc2::GpuSystem gpu_system_ = bfbc2::GpuSystem::kReXGlue;
   bfbc2::EffectivePackageView package_view_;
+  bfbc2::SessionReport session_report_;
   bfbc2::MeasurementDigest measurement_digest_;
   bfbc2::NativeRenderSystem native_renderer_;
   bfbc2::GameplayTest gameplay_test_;
   std::unique_ptr<bfbc2::RuntimeSettingsDialog> runtime_settings_dialog_;
   std::unique_ptr<bfbc2::SurveyDialog> survey_dialog_;
+  // Only while the shader storage loads.
+  std::unique_ptr<bfbc2::ShaderLoadingScreen> shader_loading_screen_;
 };

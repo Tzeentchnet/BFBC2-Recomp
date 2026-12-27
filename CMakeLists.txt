@@ -44,7 +44,10 @@ set(BFBC2_RECOMP_SOURCES
     src/bfbc2_pass_census.cpp
     src/bfbc2_regpu_settings.cpp
     src/bfbc2_scene_snapshot.cpp
+    src/bfbc2_session_report.cpp
     src/bfbc2_settings_dialog.cpp
+    src/bfbc2_shader_loading_screen.cpp
+    src/bfbc2_shader_precompile.cpp
     src/bfbc2_static_scene.cpp
     src/bfbc2_survey.cpp
     src/bfbc2_xenos_camera.cpp
@@ -62,6 +65,26 @@ endif()
 
 rexglue_setup_target(bfbc2_recomp)
 target_link_libraries(bfbc2_recomp PRIVATE bfbc2_formats)
+
+# Named in the runtime log, so a player's report identifies the build. Read
+# when CMake configures; releases are packaged from a fresh configure.
+set(BFBC2_VERSION "unknown")
+find_package(Git QUIET)
+if(GIT_FOUND)
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" describe --tags --always --dirty
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        OUTPUT_VARIABLE BFBC2_GIT_DESCRIBE
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET
+    )
+    if(BFBC2_GIT_DESCRIBE)
+        set(BFBC2_VERSION "${BFBC2_GIT_DESCRIBE}")
+    endif()
+endif()
+set_source_files_properties(src/bfbc2_session_report.cpp PROPERTIES
+    COMPILE_DEFINITIONS "BFBC2_VERSION=\"${BFBC2_VERSION}\""
+)
 
 # RecompLauncher reads recomplauncher.json from beside the executable, so every
 # build folder (and any release packaged from it) carries the current copy.
@@ -216,6 +239,23 @@ add_executable(bfbc2_shader_database_test EXCLUDE_FROM_ALL
 )
 target_link_libraries(bfbc2_shader_database_test PRIVATE bfbc2_formats)
 
+add_executable(bfbc2_shader_precompile_test EXCLUDE_FROM_ALL
+    tests/bfbc2_shader_precompile_test.cpp
+    src/bfbc2_shader_precompile.cpp
+)
+target_link_libraries(bfbc2_shader_precompile_test PRIVATE bfbc2_formats rex::runtime)
+
+# Builds the pipeline list that Package-Release.ps1 adds to a release.
+add_executable(bfbc2_pipeline_list_tool EXCLUDE_FROM_ALL
+    src/bfbc2_pipeline_list_tool.cpp
+    src/bfbc2_shader_precompile.cpp
+)
+target_link_libraries(bfbc2_pipeline_list_tool PRIVATE bfbc2_formats rex::runtime)
+if(TARGET xxHash::xxhash)
+    target_link_libraries(bfbc2_shader_precompile_test PRIVATE xxHash::xxhash)
+    target_link_libraries(bfbc2_pipeline_list_tool PRIVATE xxHash::xxhash)
+endif()
+
 add_executable(bfbc2_xenon_texture_test EXCLUDE_FROM_ALL tests/bfbc2_xenon_texture_test.cpp)
 target_link_libraries(bfbc2_xenon_texture_test PRIVATE bfbc2_formats)
 
@@ -242,6 +282,16 @@ add_executable(bfbc2_live_settings_test EXCLUDE_FROM_ALL
 )
 target_include_directories(bfbc2_live_settings_test PRIVATE src)
 target_link_libraries(bfbc2_live_settings_test PRIVATE rex::runtime)
+
+add_executable(bfbc2_session_report_test EXCLUDE_FROM_ALL
+    tests/bfbc2_session_report_test.cpp
+    src/bfbc2_session_report.cpp
+)
+target_include_directories(bfbc2_session_report_test PRIVATE src)
+target_link_libraries(bfbc2_session_report_test PRIVATE rex::runtime)
+if(WIN32)
+    target_link_libraries(bfbc2_session_report_test PRIVATE dxgi)
+endif()
 
 add_executable(bfbc2_storage_result_lookup_test EXCLUDE_FROM_ALL
     tests/bfbc2_storage_result_lookup_test.cpp

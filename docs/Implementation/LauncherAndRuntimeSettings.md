@@ -105,6 +105,78 @@ Opening the menu releases relative mouse capture. ReXGlue suppresses guest
 gameplay input while ImGui owns keyboard or mouse input, then restores normal
 input when the menu closes. The menu does not pause the game simulation.
 
+## Session report in the log
+
+The runtime log carries `[Report]` lines, so that a player's log file is
+enough to look into a stutter or performance report:
+
+- **At startup:** the BFBC2 Recomp build (`git describe`), Windows build,
+  processor, RAM, primary display mode, mains or battery power, each GPU with
+  its driver version, and the effective graphics, pacing, and input settings.
+  Paths and other personal values are not part of these lines.
+- **Every minute, and for the whole session at exit:** frame count, average
+  FPS, median/p95/p99/maximum frame time, frames over 50 and 100 ms, the
+  number of graphics pipelines that were not cached yet, and how long the
+  command processor was blocked on them.
+- **For each frame over 100 ms:** its length and the part spent blocked on new
+  pipelines, for at most ten frames a minute. Loading screens also appear
+  here.
+- **When the in-game menu changes a setting:** the old and new values.
+
+A long frame that was mostly blocked on new pipelines is shader compilation
+and should not repeat on the next run at the same render scale. Long frames
+without pipeline time have another cause, and a high median points to the GPU
+or CPU load instead. `No stored graphics pipelines for scale...` in a Direct3D
+12 log means that render scale has never been played with this cache.
+
+`--no-bfbc2_session_report` turns the startup and frame-time lines off. ReGPU
+replaces the command processor that supplies frame times, so its logs have
+only the startup lines.
+
+## Shader preparation at the first start
+
+On Direct3D 12 the game builds its shaders before it starts, behind a
+"Preparing shaders" screen, instead of during play. A release has
+`bfbc2_pipeline_list.bin` beside the executable for this. It names each
+graphics pipeline by shader hash and render state and has no shader code.
+
+1. **Read:** the shaders that the list names are taken from the player's own
+   game files (`dist/xenon/async/startup-00.fbrb` and each level's
+   `level-00.fbrb`) and added, with the listed pipelines, to ReXGlue's shader
+   storage for the current render scale. The storage keeps what the player
+   already had. A `.prepared` file beside it stops this from running again
+   until the list changes or the cache is cleared.
+2. **Build:** ReXGlue loads the storage and creates every pipeline.
+
+Later starts find everything in the graphics driver's cache and are over
+before the screen appears. A new render scale, a new driver, or a cleared
+cache takes the time again. Escape or the Skip button starts the game at once;
+the pipelines that are left are built during play, or at the next start.
+
+Measured on 2026-12-26 with a Ryzen 7 9800X3D and an RTX 5070, SP_02 at 2x,
+Release, each with an empty cache and a program name new to the driver:
+
+| | Without the list | With the list |
+| --- | --- | --- |
+| Before the game starts | 0 s | 24 s |
+| Frames over 100 ms | 50 of 1,436 | 1 of 1,867 |
+| Longest frame | 2,331 ms | 350 ms |
+| Blocked on new pipelines | 14.6 s | 0.05 s |
+
+Limits:
+
+- The list holds what the maintainer's own sessions have used. Levels nobody
+  recorded still build pipelines during play.
+- It is for Direct3D 12 with render target views. Vulkan, ReGPU, and the
+  rasterizer-ordered view path (the default on Intel graphics) do not use it.
+- A build without the file starts as before, apart from the screen while the
+  existing storage loads. `--no-bfbc2_precompile_shaders` turns all of it off.
+
+The log reports the result in a `[Report] Shader preparation:` line. The code
+is in `bfbc2_shader_precompile.cpp`; the
+[vertex fetch binding](../FileFormats.md#vertex-fetch-binding) is the part that
+is specific to the game's Direct3D runtime.
+
 ## Safety boundary
 
 ReXGlue assigns each cvar one of three lifecycle states:

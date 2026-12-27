@@ -779,7 +779,7 @@ defects still reproduced after this change, and their cause remains unknown.
 ## Focused regression tests
 
 ```powershell
-cmake --build out\build\win-amd64-debug --target bfbc2_ppc_fpscr_test bfbc2_thread_fpscr_test bfbc2_shared_memory_test bfbc2_texture_invalidation_test bfbc2_readback_policy_test bfbc2_d3d12_fence_test bfbc2_texture_override_test bfbc2_d3d12_texture_override_test bfbc2_guest_memory_test bfbc2_measurement_digest_test
+cmake --build out\build\win-amd64-debug --target bfbc2_ppc_fpscr_test bfbc2_thread_fpscr_test bfbc2_shared_memory_test bfbc2_texture_invalidation_test bfbc2_readback_policy_test bfbc2_d3d12_fence_test bfbc2_texture_override_test bfbc2_d3d12_texture_override_test bfbc2_guest_memory_test bfbc2_measurement_digest_test bfbc2_session_report_test
 cmake --build out\build\regpu-relwithdebinfo --target bfbc2_regpu_settings_test regpu_cache_test regpu_resolve_layout_test regpu_lifecycle_test
 .\out\build\win-amd64-debug\bfbc2_ppc_fpscr_test.exe
 .\out\build\win-amd64-debug\bfbc2_thread_fpscr_test.exe --no-ppc_scalar_flush_denormals
@@ -793,6 +793,7 @@ cmake --build out\build\regpu-relwithdebinfo --target bfbc2_regpu_settings_test 
 .\out\build\win-amd64-debug\bfbc2_d3d12_texture_override_test.exe
 .\out\build\win-amd64-debug\bfbc2_guest_memory_test.exe
 .\out\build\win-amd64-debug\bfbc2_measurement_digest_test.exe
+.\out\build\win-amd64-debug\bfbc2_session_report_test.exe
 .\out\build\regpu-relwithdebinfo\bfbc2_regpu_settings_test.exe
 .\out\build\regpu-relwithdebinfo\_deps\regpu-build\regpu_cache_test.exe
 .\out\build\regpu-relwithdebinfo\_deps\regpu-build\regpu_resolve_layout_test.exe
@@ -812,6 +813,7 @@ cmake --build --preset win-amd64-debug --target `
   bfbc2_native_content_test `
   bfbc2_scene_snapshot_test `
   bfbc2_shader_database_test `
+  bfbc2_shader_precompile_test `
   bfbc2_static_scene_test `
   bfbc2_xenos_camera_test `
   bfbc2_pass_census_test `
@@ -821,6 +823,7 @@ cmake --build --preset win-amd64-debug --target `
 .\out\build\win-amd64-debug\bfbc2_native_content_test.exe
 .\out\build\win-amd64-debug\bfbc2_scene_snapshot_test.exe
 .\out\build\win-amd64-debug\bfbc2_shader_database_test.exe
+.\out\build\win-amd64-debug\bfbc2_shader_precompile_test.exe
 .\out\build\win-amd64-debug\bfbc2_xenos_camera_test.exe
 .\out\build\win-amd64-debug\bfbc2_pass_census_test.exe
 .\out\build\win-amd64-debug\bfbc2_draw_coverage_test.exe

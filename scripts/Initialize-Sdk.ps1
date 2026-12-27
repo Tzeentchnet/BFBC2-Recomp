@@ -43,6 +43,8 @@ $SdkSilentAudioPacingPatch = Join-Path $RepoRoot "patches\rexglue-silent-audio-p
 $SdkSyntheticInputPacketNumbersPatch = Join-Path $RepoRoot "patches\rexglue-synthetic-input-packet-numbers.patch"
 $SdkGraphicsSystemAbstractionPatch = Join-Path $RepoRoot "patches\rexglue-graphics-system-abstraction.patch"
 $SdkMemExportCensusPatch = Join-Path $RepoRoot "patches\rexglue-memexport-census.patch"
+$SdkSwapTimingPatch = Join-Path $RepoRoot "patches\rexglue-swap-timing.patch"
+$SdkShaderStorageProgressPatch = Join-Path $RepoRoot "patches\rexglue-shader-storage-progress.patch"
 
 function Invoke-Git {
     param([string[]]$Arguments)
@@ -241,6 +243,16 @@ Apply-GitPatch `
     -Repository $SdkPath `
     -PatchPath $SdkMemExportCensusPatch `
     -Description "ReXGlue memory-export census"
+
+Apply-GitPatch `
+    -Repository $SdkPath `
+    -PatchPath $SdkSwapTimingPatch `
+    -Description "ReXGlue swap timing observer"
+
+Apply-GitPatch `
+    -Repository $SdkPath `
+    -PatchPath $SdkShaderStorageProgressPatch `
+    -Description "ReXGlue shader storage progress"
 
 $moduleLines = & git -C $SdkPath config -f .gitmodules --get-regexp "^submodule\..*\.path$"
 if ($LASTEXITCODE -ne 0) {

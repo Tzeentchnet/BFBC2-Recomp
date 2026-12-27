@@ -212,7 +212,9 @@ item changes, and delete items here once they are done.
   package ReGPU.
 - Never copy PGR4 seeds, shader hashes, fence policy, budgets, environment
   defaults, or hooks. Never copy FH1-ReImagined adapter code.
-- Never commit game-derived shaders, captures, or pipeline data.
+- Never commit game-derived shaders, captures, or pipeline data. The ReXGlue
+  pipeline list (`bfbc2_pipeline_list.bin`, hashes and render state only) goes
+  into the release zip and stays out of the repository too.
 - SDK changes go through a patch in `patches/` applied by
   `scripts/Initialize-Sdk.ps1`, never as untracked submodule edits.
 - ReGPU changes go through a `patches/regpu-*.patch`, which the build

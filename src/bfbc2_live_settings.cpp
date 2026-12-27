@@ -1,6 +1,7 @@
 #include "bfbc2_live_settings.h"
 
 #include <rex/cvar.h>
+#include <rex/logging.h>
 
 namespace bfbc2 {
 
@@ -38,6 +39,8 @@ bool SetLiveSetting(const std::filesystem::path& config_path,
     error = "The setting could not be saved and was reverted.";
     return false;
   }
+  REXLOG_INFO("[Report] Setting changed: {}={} (was {})", name, value,
+              previous_value);
   return true;
 }
 

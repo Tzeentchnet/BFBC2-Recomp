@@ -538,7 +538,9 @@ database (`bfbc2_shader_database_test <Single.res>` checks them):
   stream, `u16` offset, `u32` type, method, usage, usage index, pad). Every
   SP_02 element is `TEXCOORD` with a distinct usage index. The vertex
   shader's info block lists its inputs (count at `+0x1C`, words from
-  `+0x28`: vfetch slot in bits 0-11, usage in 12-15, usage index in 16-19).
+  `+0x28`: vfetch slot in bits 0-11, usage in 12-15, usage index in 16-19;
+  bit 20 starts and bit 21 ends a group, see
+  [vertex fetch binding](#vertex-fetch-binding)).
   BuildingBlocks vertices are 32 bytes: position (`FLOAT16_4`, index 0),
   normal and tangent (`0x2A2190`, indices 1-2), and four `FLOAT16_2` sets at
   offsets 16-28 (indices 3-6). The tiling UV is index 6 (offset 28, the set
@@ -568,6 +570,34 @@ For a Blender importer:
 Xbox `XenonVertexShader` and `XenonPixelShader` payloads are platform-specific.
 PC DX9/DX10/DX11 shader records can still help identify parameter names and
 material groupings, but they are not binary-compatible shaders.
+
+### Vertex fetch binding
+
+Pixel shader microcode reaches the GPU exactly as it is in the file. In vertex
+shaders the file leaves the format, stride, and offset of each vertex fetch
+empty, and the game's Direct3D runtime fills them in from the vertex
+declaration. `BindVertexFetches` does the same. Its output was equal, dword for
+dword, for all 666 vertex shaders in the local ReXGlue storage that have a
+counterpart in the level packages:
+
+- **Order.** Inside each group of the input table, the fetches are sorted by
+  stream, then offset, and written to the group's slots in ascending order. A
+  fetch that overwrites the vertex index is a group of its own, so it stays
+  behind the others.
+- **Dword 0.** The fetch constant is 95 minus the stream. The first fetch of a
+  stream is a full fetch; the following ones are mini fetches (dword 1 bit 30)
+  while they end within 8 dwords of its start. The full fetch's prefetch count
+  is the last dword that these need, relative to its start, or 0 if it has no
+  mini fetches.
+- **Dword 1.** The format is the low 6 bits of the declaration type, the signed
+  flag its bit 8, and the integer flag its bit 9. Destination selectors 0-3 are
+  read through the type's own swizzle (bits 10-21). Formats with an 8-in-16
+  endian swap (bits 6-7 equal to 1) then exchange x with y and z with w.
+- **Dword 2.** The stride is the size of the whole stream vertex and the offset
+  that of the element, both in dwords.
+
+The shared vertex shaders in `async/startup-00.fbrb` have no declaration in the
+package. They use one packed stream of ordinary types in input order.
 
 ## Package manifest and loose files
 

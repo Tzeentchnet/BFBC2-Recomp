@@ -29,6 +29,10 @@ constexpr uint32_t kShaderContainerMagic = 0x102A1100;
 constexpr size_t kShaderContainerHeaderSize = 7 * 4;
 constexpr uint32_t kConstantTableHeaderSize = 0x1C;
 constexpr size_t kConstantInfoSize = 20;
+constexpr uint32_t kVertexShaderContainerMagic = 0x102A1101;
+// Vertex input table in the shader info block.
+constexpr size_t kVertexInputCountField = 0x1C;
+constexpr size_t kVertexInputTable = 0x28;
 
 uint16_t LoadU16(std::span<const uint8_t> bytes, size_t offset) {
   return static_cast<uint16_t>((uint16_t(bytes[offset]) << 8) |
@@ -772,6 +776,28 @@ bool ParseXenonShaderCode(std::span<const uint8_t> code,
   result.ucode.reserve(ucode_size / 4);
   for (size_t offset = 0; offset < ucode_size; offset += 4) {
     result.ucode.push_back(LoadU32(code, data_offset + literal_size + offset));
+  }
+
+  const size_t info_size = data_offset - info_offset;
+  if (result.magic == kVertexShaderContainerMagic &&
+      info_size >= kVertexInputTable) {
+    const size_t input_count =
+        LoadU32(code, info_offset + kVertexInputCountField);
+    if (input_count > (info_size - kVertexInputTable) / 4) {
+      error = "vertex shader input table exceeds the shader info";
+      return false;
+    }
+    result.vertex_inputs.reserve(input_count);
+    for (size_t index = 0; index < input_count; ++index) {
+      const uint32_t input =
+          LoadU32(code, info_offset + kVertexInputTable + index * 4);
+      if (size_t(input & 0xFFF) * 3 + 3 > result.ucode.size()) {
+        error = "vertex shader input " + std::to_string(index) +
+                " is outside the microcode";
+        return false;
+      }
+      result.vertex_inputs.push_back(input);
+    }
   }
   return true;
 }

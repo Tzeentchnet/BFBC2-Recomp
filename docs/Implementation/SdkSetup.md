@@ -55,7 +55,18 @@ callback, precise scalar floating-point, and graphics changes.
 The experimental texture-override patch follows the graphics memory and
 readback patch in that sequence. The focused physical-protection range
 validation patch follows the graphics memory/readback patch and runs before
-the primary-ringbuffer handoff patch.
+the primary-ringbuffer handoff patch. Two patches come last:
+`rexglue-swap-timing.patch` for the
+[session report](./LauncherAndRuntimeSettings.md#session-report-in-the-log),
+then `rexglue-shader-storage-progress.patch` for the
+[shader preparation](./LauncherAndRuntimeSettings.md#shader-preparation-at-the-first-start).
+An SDK initialized before they were added does not need another initializer
+run; apply them in this order:
+
+```powershell
+git -C third_party\rexglue-sdk apply --ignore-space-change ..\..\patches\rexglue-swap-timing.patch
+git -C third_party\rexglue-sdk apply --ignore-space-change ..\..\patches\rexglue-shader-storage-progress.patch
+```
 
 The Skate SDK currently references an ImGui docking commit that was removed by
 an upstream history rewrite. The script uses a surviving docking revision from
@@ -101,15 +112,31 @@ binary. See the [README](../../README.md#running) for launch instructions.
 ## Package a release
 
 Build the `win-amd64-release` preset as above, from a Visual Studio x64
-developer prompt, then package it:
+developer prompt. Then build the pipeline list for the
+[shader preparation](./LauncherAndRuntimeSettings.md#shader-preparation-at-the-first-start)
+from your own Direct3D 12 shader storage, and package both:
 
 ```powershell
+cmake --build --preset win-amd64-release --target bfbc2_pipeline_list_tool
+.\out\build\win-amd64-release\bfbc2_pipeline_list_tool.exe `
+  --game .\game `
+  --storage "$env:USERPROFILE\Documents\bfbc2_recomp\cache\shaders\shareable" `
+  --output .\out\pipeline-list\bfbc2_pipeline_list.bin
 .\scripts\Package-Release.ps1 -Version 0.1.0
 ```
 
+The tool merges all render scales, and `--storage` can be repeated to add other
+folders. Play the levels that the list should cover first, with
+`store_shaders` on (the default). It leaves out pipelines whose shaders are not
+in the game files. Build the list again after an SDK update that changes the
+storage format; ReXGlue discards an old one. The list is made from the game, so
+it goes into the release zip only and is never committed.
+`Package-Release.ps1` stops if it is missing; `-NoPipelineList` packages
+without it.
+
 This writes `out\release\BFBC2Recomp-v0.1.0-Windows-x64.zip` with the game,
-the launcher, their runtime DLLs, `recomplauncher.json` and the third-party
-notices at the top. It never includes `bfbc2_recomp.toml`, logs, debug
+the launcher, their runtime DLLs, `bfbc2_pipeline_list.bin`,
+`recomplauncher.json` and the third-party notices at the top. It never includes `bfbc2_recomp.toml`, logs, debug
 symbols or game data. Attach the zip to a GitHub release tagged `v0.1.0`;
 RecompLauncher installs from there.
 
