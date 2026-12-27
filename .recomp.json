@@ -1,0 +1,24 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Battlefield: Bad Company 2",
+  "wikidata": "Q676563",
+  "system": "Xbox 360",
+  "type": "recomp",
+  "original": {
+    "region": "USA, Korea",
+    "sha1": "af5cb1c6729cfecdfbe036a517297a6f3e63d49c"
+  },
+  "project": "Battlefield: Bad Company 2 Recomp",
+  "status": "released",
+  "targets": ["Windows"],
+  "toolchain": "ReXGlue",
+  "approach": "Static recompilation of the Xbox 360 executables to C++, with ReXGlue's Xbox 360 kernel and its Xenos GPU emulation on Direct3D 12 or Vulkan.",
+  "maintainers": [{ "name": "Tzeentchnet", "link": "https://github.com/Tzeentchnet" }],
+  "links": [
+    { "label": "Setup guide", "url": "https://github.com/Tzeentchnet/BFBC2-Recomp/blob/main/docs/Implementation/SdkSetup.md" },
+    { "label": "Known issues", "url": "https://github.com/Tzeentchnet/BFBC2-Recomp/blob/main/docs/Implementation/KnownIssues.md" }
+  ],
+  "launchers": [{ "path": "recomplauncher.json", "format": "RecompLauncher" }],
+  "tags": ["Direct3D 12", "Vulkan", "controller", "mouse and keyboard"],
+  "notes": "The campaign is playable: several single-player levels have been played through, but not every level and setting has been tested. Players supply their own USA/Korea disc (title ID 454108A8), extracted to a folder; the SHA-1 is of its default.xex."
+}

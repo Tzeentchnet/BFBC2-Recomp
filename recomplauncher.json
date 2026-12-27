@@ -18,8 +18,10 @@
       "--readback_resolve=fast",
       "--user_data_root={data}",
       "--log_flush_interval=1"
-    ]
+    ],
+    "opens": "game"
   },
+  "system": { "windows": { "version": "10" } },
   "saves": ["{data}"],
   "config": [
     {
@@ -197,6 +199,6 @@
   "actions": [
     { "id": "data", "label": "Saves and data", "help": "Your profile, campaign saves and texture replacements.", "open": "data" },
     { "id": "logs", "label": "Logs", "help": "The game's logs, to send with a bug report.", "open": "logs" },
-    { "id": "cache", "label": "Shader cache", "help": "Shaders the game has built, so later levels don't stutter. Clearing only helps if graphics look wrong after an update.", "clear": "data/cache" }
+    { "id": "cache", "label": "Shader cache", "help": "Shaders the game has built, so it doesn't stutter. Clearing only helps if graphics look wrong after an update. The next start then prepares them again.", "clear": "data/cache" }
   ]
 }

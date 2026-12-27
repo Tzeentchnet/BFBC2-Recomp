@@ -210,4 +210,15 @@ beside the executable. It needs no code changes:
   game's page and are written to the same `bfbc2_recomp.toml` keys.
   Developer launches are not exposed.
 
+- `opens` says that Play goes straight into the game. The shader preparation
+  counts as the game, because its screen is in the game's own window.
+
 Without RecompLauncher, nothing changes.
+
+RecompLauncher installs and updates from the zip of the newest GitHub release,
+so a change to this file reaches players with the next release.
+
+[`.recomp.json`](../../.recomp.json) is a separate file for project lists such
+as [recomp.board](https://recomp.fyi/spec): the game, the disc, the platforms
+and the status. It is read from the root of `main` and is not packaged. Edit it
+when one of those changes.
