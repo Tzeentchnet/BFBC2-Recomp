@@ -106,8 +106,10 @@ binary. See the [README](../../README.md#running) for launch instructions.
 
 ## Package a release
 
-Build the `win-amd64-release` preset as above, from a Visual Studio x64
-developer prompt. Then build the pipeline list for the
+Commit everything, then tag the commit (`git tag v0.2.0`). CMake puts the
+result of `git describe` in the log of every build, and reads it only when it
+configures. Then configure and build the `win-amd64-release` preset as above,
+from a Visual Studio x64 developer prompt. Build the pipeline list for the
 [shader preparation](./LauncherAndRuntimeSettings.md#shader-preparation-at-the-first-start)
 from your own Direct3D 12 shader storage, and package both:
 
@@ -117,7 +119,7 @@ cmake --build --preset win-amd64-release --target bfbc2_pipeline_list_tool
   --game .\game `
   --storage "$env:USERPROFILE\Documents\bfbc2_recomp\cache\shaders\shareable" `
   --output .\out\pipeline-list\bfbc2_pipeline_list.bin
-.\scripts\Package-Release.ps1 -Version 0.1.0
+.\scripts\Package-Release.ps1 -Version 0.2.0
 ```
 
 The tool merges all render scales, and `--storage` can be repeated to add other
@@ -129,10 +131,10 @@ it goes into the release zip only and is never committed.
 `Package-Release.ps1` stops if it is missing; `-NoPipelineList` packages
 without it.
 
-This writes `out\release\BFBC2Recomp-v0.1.0-Windows-x64.zip` with the game,
+This writes `out\release\BFBC2Recomp-v0.2.0-Windows-x64.zip` with the game,
 the launcher, their runtime DLLs, `bfbc2_pipeline_list.bin`,
 `recomplauncher.json` and the third-party notices at the top. It never includes `bfbc2_recomp.toml`, logs, debug
-symbols or game data. Attach the zip to a GitHub release tagged `v0.1.0`;
+symbols or game data. Attach the zip to a GitHub release tagged `v0.2.0`;
 RecompLauncher installs from there.
 
 ## Optional ReGPU build

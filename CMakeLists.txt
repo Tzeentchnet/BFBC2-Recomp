@@ -67,12 +67,15 @@ rexglue_setup_target(bfbc2_recomp)
 target_link_libraries(bfbc2_recomp PRIVATE bfbc2_formats)
 
 # Named in the runtime log, so a player's report identifies the build. Read
-# when CMake configures; releases are packaged from a fresh configure.
+# when CMake configures, so tag a release before configuring its build. The SDK
+# always has its patches applied, so only another SDK commit counts as dirty.
 set(BFBC2_VERSION "unknown")
 find_package(Git QUIET)
 if(GIT_FOUND)
     execute_process(
-        COMMAND "${GIT_EXECUTABLE}" describe --tags --always --dirty
+        COMMAND "${GIT_EXECUTABLE}"
+            -c submodule.third_party/rexglue-sdk.ignore=dirty
+            describe --tags --always --dirty
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
         OUTPUT_VARIABLE BFBC2_GIT_DESCRIBE
         OUTPUT_STRIP_TRAILING_WHITESPACE
