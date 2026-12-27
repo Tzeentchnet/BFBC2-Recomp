@@ -15,6 +15,7 @@
 #include <rex/graphics/shader_storage_progress.h>
 #include <rex/logging.h>
 #include <rex/system/interfaces/graphics.h>
+#include <rex/ui/imgui_drawer.h>
 #if REX_HAS_D3D12
 #include <rex/graphics/d3d12/graphics_system.h>
 #include <rex/ui/d3d12/d3d12_provider.h>
@@ -148,6 +149,11 @@ void ShaderLoadingScreen::OnDraw(ImGuiIO& io) {
   if (Clock::now() - created_ < kAppearDelay) {
     return;
   }
+  // The game's other overlays are drawn over a picture, but this text is all
+  // there is to see, so it also grows with a large screen.
+  const float dpi_scale = ImGui::GetStyle().FontScaleDpi;
+  ImGui::PushFont(imgui_drawer()->ui_font(),
+                  std::max(16.0f, io.DisplaySize.y / 50.0f / dpi_scale));
   const float unit = ImGui::GetFontSize();
   const float width = std::min(io.DisplaySize.x * 0.9f, unit * 34.0f);
   ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f),
@@ -192,6 +198,7 @@ void ShaderLoadingScreen::OnDraw(ImGuiIO& io) {
   }
   ImGui::End();
   ImGui::PopStyleVar(2);
+  ImGui::PopFont();
 }
 
 }  // namespace bfbc2
