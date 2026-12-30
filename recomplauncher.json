@@ -21,7 +21,15 @@
     ],
     "opens": "game"
   },
-  "system": { "windows": { "version": "10" } },
+  "system": {
+    "windows": { "version": "10", "graphics": { "d3d12": "11_0" } },
+    "minimum": {
+      "os": "Windows 10 or 11, 64-bit",
+      "gpu": "A graphics card with Direct3D 12 or Vulkan",
+      "storage": "5.5 GB, most of it for your extracted game"
+    },
+    "notes": "Developed and tested on an AMD Ryzen 7 9800X3D with an NVIDIA GeForce RTX 5070. A player reports that it runs smoothly on a ROG Ally with the Z1 Extreme.\nWith Direct3D 12 on NVIDIA and AMD cards, the first start prepares the shaders so that the game stutters less. That takes about 25 seconds on the PC above, and longer on slower ones."
+  },
   "saves": ["{data}"],
   "config": [
     {

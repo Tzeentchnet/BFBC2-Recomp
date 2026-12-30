@@ -149,7 +149,7 @@ cmake --build --preset win-amd64-debug
 ```
 
 Generated C++ remains local because it is derived from the user-supplied game
-binary. See the [README](../../README.md#running) for launch instructions.
+binary. See the [README](../../README.md#build-from-source) for launch instructions.
 
 ### Every build compiles the whole SDK again
 

@@ -10,102 +10,47 @@ This repository contains no game code or assets. You must provide your own
 legally obtained disc image. Extracted assets and generated recompilation output
 are intentionally ignored by Git.
 
-> [!NOTE]
-> **Why the Xbox 360 version?**
->
-> Bad Company 2 already shipped on PC, so why recompile the console release
-> instead?
->
-> 1. **Portability.** Static recompilation turns the game's PowerPC code into
->    portable C++ that runs on a host runtime. The PC release is a Windows
->    x86 binary tied to Windows and Direct3D, and there is no source code to
->    port it from. Going through the console version gives a path to other
->    operating systems and CPU architectures.
-> 2. **Native controller support.** The Xbox 360 version was designed around a
->    gamepad: its menus, HUD, aiming and control tuning all assume one. A
->    controller works as it did on the console, and mouse and keyboard are
->    mapped on top.
-> 3. **Existing frameworks did much of the heavy lifting.** ReXGlue provides
->    the PowerPC recompiler, the Xbox 360 kernel and the Xenos GPU emulation.
->    [Skate 3 Recomp](https://github.com/mchughalex/skate3recomp) provided
->    the native-rendering interfaces. Nothing comparable exists for turning
->    an x86 PC binary into a portable, modifiable codebase.
->
-> Further reasons:
->
-> - **A fixed hardware target.** Every Xbox 360 has the same CPU, GPU, memory
->   layout and kernel interface, so the runtime matches one well-documented
->   machine rather than many PC configurations.
-> - **A codebase you can change.** The recompiled output is ordinary C++ with
->   hooks. Fixes, higher resolutions, texture replacements and new renderers
->   are added as source changes and runtime settings, not by patching a
->   shipped executable.
+## Play
 
-## Status
+You need:
 
-The campaign is playable: multiple single-player levels have been played
-through without issues.
+- **Your own copy of the game:** the Xbox 360 disc for USA and Korea
+  (`7,838,695,424` bytes), extracted to a folder that contains `default.xex`.
+  [`extract-xiso`](https://github.com/XboxDev/extract-xiso) extracts a disc
+  image: `extract-xiso.exe -x "your image.iso"`. Other versions of the game do
+  not work.
+- **Windows 10 or 11** (64-bit) and a graphics card with Direct3D 12 or Vulkan.
+- The [Microsoft Visual C++ 2015-2022 runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+- About 5.5 GB of free space, most of it for the extracted game.
 
-- Rendering uses ReXGlue's emulated Xenos pipeline with D3D12 and Vulkan
-  backends.
-- Optional and experimental: the ReGPU renderer, higher draw resolutions,
-  and local PC texture replacements (D3D12 only). The native static
-  renderer is a default-off diagnostic, not a play mode.
-- Not every level and setting combination has been tested. Remaining
-  rough edges, such as errors when the game shuts down, are tracked in
-  [Known issues and investigations](docs/Implementation/KnownIssues.md).
+Then install it in one of two ways:
 
-## Setup
+- **With [RecompLauncher](https://recomplauncher.com/game/bfbc2-recomp):**
+  install it there, pick your extracted game folder, and press **Play**.
+- **On its own:** download the zip of the
+  [latest release](https://github.com/Tzeentchnet/BFBC2-Recomp/releases/latest),
+  unzip it anywhere, run `bfbc2_launcher.exe`, choose your game folder, and
+  press **Launch Game**.
 
-See the [setup guide](docs/Implementation/SdkSetup.md) for the supported disc,
-prerequisites, extraction, code generation, and Windows build steps.
+The first start shows a "Preparing shaders" screen, so that the game stutters
+less while you play. This is on by default and works on Direct3D 12 with NVIDIA
+and AMD cards. It takes about 25 seconds on the development PC (Ryzen 7 9800X3D,
+RTX 5070) and longer on slower ones. Later starts skip it, unless you change the
+render scale or update your graphics driver.
 
-## Running
+### Settings
 
-Start the player-facing launcher:
+Press **Escape** in the game to change settings while you play: language, field
+of view, shadow distance, texture filtering, mouse and keyboard, and sound.
+[In-game settings](docs/SETTINGS.md) explains each one with pictures. Resolution,
+render scale, and the graphics API are in the launcher and need a restart.
 
-```powershell
-.\Start-Launcher.bat
-```
+The game runs at 30 frames per second, as on the console.
 
-The batch file starts
-`.\out\build\win-amd64-debug\bfbc2_launcher.exe`. Choose the extracted game
-folder containing `Default.xex`, configure the General, Graphics, and Input &
-Audio tabs, and select **Launch Game**. The General tab also sets the language
-of the game's texts and speech: English, French, German, Italian, Japanese (with
-English speech), Polish, Russian, or Spanish. Settings are saved in
-`bfbc2_recomp.toml` beside the executable. The Graphics tab includes backend,
-resolution, render scale, texture filtering, post-process AA, field of view,
-shadow distance, native guest 2x MSAA, local texture overrides,
-fullscreen/display, vertical sync, and FPS counter controls.
+### Controls
 
-The Developer tab provides one-shot Normal frontend, Skip Splash, and direct
-`SP_01` through `SP_04` launches. It can skip supported `SP_02`/`SP_04`
-mission intros, force a window, or enable native-renderer diagnostic modes.
-Developer choices are not saved. Direct-map settings are overlaid in memory
-without changing `game\XenonGameSettings.cfg`.
-
-The launcher uses a menu-enabled, in-memory copy of `XenonGameSettings.cfg`.
-It removes any test-level overrides from that copy without changing the
-original file. It also enables fast resolve readback, which is required for
-SP_01's rendered scene rather than only its text and HUD overlays.
-
-Press **Escape** while the game is running to open the in-game settings menu.
-It exposes only settings verified safe to change live, applies them
-immediately, and saves them automatically. A new language is saved there too,
-but needs a restart of the game. Gameplay input is suppressed while
-the menu owns keyboard or mouse input, but the game simulation does not pause.
-[In-game settings](docs/SETTINGS.md) explains every setting with pictures. See
-[Launcher and in-game settings](docs/Implementation/LauncherAndRuntimeSettings.md)
-for the complete startup/runtime split.
-
-Focus the game window and press Enter at the title screen. Mouse capture uses
-native relative motion on Win32 and SDL and releases automatically when the
-window loses focus or a host overlay takes input. Mouse-and-keyboard mode and
-capture are enabled by default in the launcher and by both campaign test
-scripts.
-
-Default mouse-and-keyboard controls:
+A controller works as it does on the console. Mouse and keyboard are on by
+default too:
 
 | Input | Xbox control | Typical BFBC2 action |
 | --- | --- | --- |
@@ -122,6 +67,65 @@ Default mouse-and-keyboard controls:
 | Middle mouse | Right-stick click | Melee |
 | Arrow keys | D-pad | D-pad actions |
 | Tab / Enter | Back / Start | Scoreboard / pause |
+
+You can change the keys under **Escape > Controls**. At the title screen, press
+Enter.
+
+### Saves, logs, and problems
+
+- **Saves** are in `Documents\bfbc2_recomp`. With RecompLauncher they are in the
+  game's data folder; use **Saves and data** on the game's page.
+- **Logs** are in the `logs` folder beside the game. RecompLauncher has a
+  **Logs** button.
+- **Problems:** look at the
+  [known issues](docs/Implementation/KnownIssues.md) first. Then
+  [open an issue](https://github.com/Tzeentchnet/BFBC2-Recomp/issues), say what
+  was on screen, and attach the newest log. It can contain your Windows user
+  name in folder paths, so remove that first if you like.
+
+## Status
+
+The campaign is playable: multiple single-player levels have been played
+through without issues.
+
+- Rendering uses ReXGlue's emulated Xenos pipeline with D3D12 and Vulkan
+  backends.
+- Optional and experimental: the ReGPU renderer, higher draw resolutions,
+  and local PC texture replacements (D3D12 only). The native static
+  renderer is a default-off diagnostic, not a play mode.
+- Not every level and setting combination has been tested. Going straight from
+  the end of one mission into the next still needs testing. Remaining
+  rough edges, such as errors when the game shuts down, are tracked in
+  [Known issues and investigations](docs/Implementation/KnownIssues.md).
+
+## Build from source
+
+See the [setup guide](docs/Implementation/SdkSetup.md) for the prerequisites,
+extraction, code generation, and Windows build steps.
+
+Start the launcher of your debug build:
+
+```powershell
+.\Start-Launcher.bat
+```
+
+It starts `.\out\build\win-amd64-debug\bfbc2_launcher.exe` and saves its
+settings in `bfbc2_recomp.toml` beside the executable. For a release build, run
+`.\out\build\win-amd64-release\bfbc2_launcher.exe`.
+
+The Developer tab provides one-shot Normal frontend, Skip Splash, and direct
+`SP_01` through `SP_04` launches. It can skip supported `SP_02`/`SP_04`
+mission intros, force a window, or enable native-renderer diagnostic modes.
+Developer choices are not saved. Direct-map settings are overlaid in memory
+without changing `game\XenonGameSettings.cfg`.
+
+The launcher uses a menu-enabled, in-memory copy of `XenonGameSettings.cfg`.
+It removes any test-level overrides from that copy without changing the
+original file. It also enables fast resolve readback, which is required for
+SP_01's rendered scene rather than only its text and HUD overlays.
+
+See [Launcher and in-game settings](docs/Implementation/LauncherAndRuntimeSettings.md)
+for which settings can change at start and while the game runs.
 
 Use `--mnk_sensitivity=<value>` to tune look speed. Bindings are cvars such as
 `--keybind_b=E,C` and accept comma-separated alternatives. Mouse button names
@@ -157,12 +161,43 @@ To run the incomplete native static-rendering diagnostic:
 
 This mode is for renderer bring-up, not normal play or performance claims.
 
+## Why the Xbox 360 version?
+
+Bad Company 2 already shipped on PC, so why recompile the console release
+instead?
+
+1. **Portability.** Static recompilation turns the game's PowerPC code into
+   portable C++ that runs on a host runtime. The PC release is a Windows
+   x86 binary tied to Windows and Direct3D, and there is no source code to
+   port it from. Going through the console version gives a path to other
+   operating systems and CPU architectures.
+2. **Native controller support.** The Xbox 360 version was designed around a
+   gamepad: its menus, HUD, aiming and control tuning all assume one. A
+   controller works as it did on the console, and mouse and keyboard are
+   mapped on top.
+3. **Existing frameworks did much of the heavy lifting.** ReXGlue provides
+   the PowerPC recompiler, the Xbox 360 kernel and the Xenos GPU emulation.
+   [Skate 3 Recomp](https://github.com/mchughalex/skate3recomp) provided
+   the native-rendering interfaces. Nothing comparable exists for turning
+   an x86 PC binary into a portable, modifiable codebase.
+
+Further reasons:
+
+- **A fixed hardware target.** Every Xbox 360 has the same CPU, GPU, memory
+  layout and kernel interface, so the runtime matches one well-documented
+  machine rather than many PC configurations.
+- **A codebase you can change.** The recompiled output is ordinary C++ with
+  hooks. Fixes, higher resolutions, texture replacements and new renderers
+  are added as source changes and runtime settings, not by patching a
+  shipped executable.
+
 ## Documentation
 
 - [Setup and SDK initialization](docs/Implementation/SdkSetup.md)
 - [Build on the official SDK](docs/Implementation/OfficialSdk.md) (in progress)
 - [Gameplay and regression testing](docs/Implementation/Testing.md)
 - [Graphics settings and resolution scaling](docs/Implementation/GraphicsSettings.md)
+- [In-game settings](docs/SETTINGS.md), explained with pictures
 - [Launcher and in-game settings](docs/Implementation/LauncherAndRuntimeSettings.md)
 - [Local PC texture overrides](docs/Implementation/TextureOverrides.md)
 - [Open work on the optional renderers](TODO.md)

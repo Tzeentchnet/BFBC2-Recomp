@@ -255,7 +255,8 @@ beside the executable. It needs no code changes:
 - The launcher's General, Graphics, and Input & Audio settings appear on the
   game's page and are written to the same `bfbc2_recomp.toml` keys.
   Developer launches are not exposed.
-
+- `system` fills the System Requirements table on the game's page. Keep it the
+  same as the [README](../../README.md#play).
 - `opens` says that Play goes straight into the game. The shader preparation
   counts as the game, because its screen is in the game's own window.
 
