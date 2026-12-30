@@ -5,32 +5,63 @@ Last updated: 2026-12-30
 This page records current issues and fixes that still need broader validation.
 See [Testing](./Testing.md) for reproduction and regression-test options.
 
-## Crash when the next mission loads (fixed)
+## Shared packages loaded twice (fixed)
 
-Found and fixed 2026-12-29. A normal start of the releases up to v0.2.0 prepares
-only SP_01. SP_02 loaded in that state crashes with `0xC0000005`, so a campaign
-played from the menu should stop there.
+Found and fixed 2026-12-30. After a normal start of v0.2.2 or older, the game had
+only 6 to 15 MiB of its 512 MiB left in SP_01. In
+[issue #3](https://github.com/Tzeentchnet/BFBC2-Recomp/issues/3), a player's log
+shows 1,343 allocations that failed in that mission.
 
-The packages of a level have to be merged with the data that levels share (see
-[File formats](../FileFormats.md#package-manifest-and-loose-files)). Those
-releases did that for one level at each start. Every other level then opened its
-unmerged packages. The direct level starts of the launcher and the test scripts
-were not affected, because they prepare the level they start.
+The packages of a level are combined with the ones that levels share, such as
+`sp_common` (see [File formats](../FileFormats.md#package-manifest-and-loose-files)).
+`Splash.xex` reads `package.mft`, and the game then does this itself. The port also
+gave it packages that were already merged. Those no longer have the list of shared
+resources that the level does not use, so the game loaded these as well.
 
-| SP_02, prepared for | Result |
+The port now merges packages only when Splash is skipped, because the game does not
+know `package.mft` then. Free memory 45 to 70 seconds after a start through Splash:
+
+| Mission | Before the fix | After the fix |
+| --- | --- | --- |
+| SP_01, New Campaign in the menu | 11 MiB | 163 MiB |
+| SP_02 | 61 MiB | 155 MiB |
+| SP_03 | 97 MiB | 167 MiB |
+| SP_04 | 85 MiB | 154 MiB |
+
+New Campaign up to the first saved checkpoint, Resume Campaign, French speech, and
+the menu without Splash were tested with the fix. The later part of SP_01, where the
+allocations failed for the player, was not.
+
+When memory runs out, the game's main allocator tries smaller sizes and then virtual
+memory, so a failed allocation in the log is often harmless. The small-block allocator
+`sub_82B7DD18` does not check its result. Issue #1 is a crash in SP_01 with v0.1.0,
+which had this defect too, but a connection has not been shown.
+
+Tests that start a mission directly skip Splash and never had the defect. Use the
+menu, or a start through Splash, to test memory use.
+
+## Crash when the next mission loads (only without Splash, fixed)
+
+Found and fixed 2026-12-29, corrected 2026-12-30. Without Splash, a level other than
+the prepared one crashes with `0xC0000005`, because its packages lack the shared data.
+The releases up to v0.2.0 prepared one level at each start. All levels are now
+prepared when Splash is skipped.
+
+| SP_02 | Result |
 | --- | --- |
-| SP_01 only, before the fix | Crash after 12 seconds |
-| SP_02, before the fix | Runs |
-| SP_01 only, after the fix | Runs, 56 seconds, correct picture |
+| Without Splash, prepared for SP_01, before the fix | Crash after 12 seconds |
+| Without Splash, prepared for SP_01, after the fix | Runs |
+| Through Splash, v0.2.0, prepared for SP_01 | Runs |
 
-All 99 merged packages of the 33 levels are now available at every start. That
-takes about 0.3 seconds and no disk space.
-[`bfbc2_package_plan_test`](./Testing.md#focused-regression-tests) compares the
+This page and the notes of v0.2.1 and v0.2.2 said that a campaign played from the menu
+crashes there too. That was wrong: it had been tested only without Splash. In v0.2.1
+and v0.2.2 the change made the [memory problem](#shared-packages-loaded-twice-fixed)
+affect every mission instead of only SP_01.
+
+[`bfbc2_package_plan_test`](./Testing.md#focused-regression-tests) compares the merged
 packages in memory with the ones on disk byte by byte.
 
 Still to check: a transition in play from the end of one mission into the next.
-Issue #1 reports the same exception code in the prologue with v0.1.0, but its
-cause has not been confirmed.
 
 ## Functions missing from the player build (fixed)
 

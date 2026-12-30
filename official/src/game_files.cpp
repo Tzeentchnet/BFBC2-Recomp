@@ -217,7 +217,8 @@ rex::Result<void> CheckPackages(rex::filesystem::IFileSystem& files, const Packa
 
 }  // namespace
 
-rex::Result<void> AddGameFiles(rex::kernel::TitleRuntime& title, std::string_view level) {
+rex::Result<void> AddGameFiles(rex::kernel::TitleRuntime& title, std::string_view level,
+                               bool splash_runs) {
   const std::filesystem::path game_root = title.GetTitlePaths().game_root.Get();
   std::error_code code;
   if (!std::filesystem::is_directory(game_root, code)) {
@@ -232,6 +233,10 @@ rex::Result<void> AddGameFiles(rex::kernel::TitleRuntime& title, std::string_vie
   }
   for (const std::string& warning : plan.warnings) {
     REXLOG_WARN("A level will not load: {}", warning);
+  }
+  if (splash_runs) {
+    plan.aliases.clear();
+    plan.merged_packages.clear();
   }
 
   auto overlay = std::make_shared<GameOverlay>();

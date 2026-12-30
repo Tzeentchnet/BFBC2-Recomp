@@ -38,7 +38,7 @@ The result is `out\build\official-win-amd64-release\bfbc2_recomp.exe`:
 | | |
 | --- | --- |
 | Start | Menu by default. `--bfbc2.level=SP_02` starts a level, `--bfbc2.skip_intro=true` skips its opening scene in SP_02 and SP_04, `--bfbc2.skip_splash=true` skips the videos before the menu |
-| Level packages | All levels, merged in memory at every start. Nothing is written to the game folder or to a cache |
+| Level packages | Combined by the game itself. When Splash is skipped, all levels are merged in memory. Nothing is written to the game folder or to a cache |
 | Settings | `bfbc2_recomp.toml` beside the program. The option names of the build on the fork still work, in that file and on the command line |
 | Saves | In `Documents\bfbc2_recomp`, as before |
 | Shader cache | In `Documents\bfbc2_recomp\cache\official`, apart from the other build |
@@ -54,8 +54,9 @@ that is already there. After that copy the two builds have separate saves.
 
 ### Files that are not on the disc
 
-The game asks for 330 packages by names from `package.mft`, and most are not
-files on the disc under that name:
+After Splash the game finds its packages itself. Without Splash it asks for 330
+packages by names from `package.mft`, and most are not files on the disc under that
+name:
 
 - 231 are other names for one file. Each is a link in the SDK's file system.
 - 99 have to be [merged](../FileFormats.md#package-manifest-and-loose-files)
@@ -86,6 +87,7 @@ same computer where noted:
 | --- | --- |
 | Normal start to the title screen, D3D12 and Vulkan | Works |
 | Menu, New Campaign, Resume Campaign | Works, from a start with `--bfbc2.skip_splash=true` |
+| Menu after Splash | **Does not work.** On 2026-12-30 the picture stayed black once `Game.xex` was loaded, with `primary ring buffer failed to execute a packet` in the log (D3D12) |
 | Level start SP_01 to SP_04 | Load and show their opening. SP_02 also with the scene skipped, on D3D12, Vulkan and Vulkan on AMD |
 | Save of the fork build | Copied; Resume Campaign loads it |
 | New save | Written, and loaded at the next start |
