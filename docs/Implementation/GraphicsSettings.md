@@ -114,24 +114,54 @@ established by these samples. See [test-window shutdown](./KnownIssues.md#test-w
 ## Xbox game settings: LOD and shadows
 
 The Xbox configuration archive contains game settings separate from the host
-renderer flags below. These are experimental observations for the supported
-Xbox executable, not PC `settings.ini` options:
+renderer flags below. They belong to the supported Xbox executable and are not
+PC `settings.ini` options.
 
-| Xbox setting | Observed baseline and test | Evidence and limitations |
-| --- | --- | --- |
-| `VisualTerrain.GeometryLodScale` | 200 to 250 | Both observed objects contained 250; the game read one and copied the value into another structure. |
-| `WorldRender.ShadowmapViewDistance` | 100 to 150 | Two of three observed objects contained 150; the game read one of them for a calculation. The third remained at 100. |
-| `Overgrowth.GlobalLodScale` | 1.0 to 1.5 | The game read the changed value, multiplied it by another factor, and stored the result. `Overgrowth.HiLodEnable` remained false. |
+Two of them are player options in the launcher and in the in-game menu, and take
+effect at once:
 
-The reads were observed after the mission-2 intro in a separate, instrumented
-1x run without texture replacements. A second terrain object had no observed
-read during the short watch; that does not prove it is unused. These traces
-show that the game processes the changed values, but do not establish which
-draws are affected, the shadow-distance units, or whether larger numbers
-increase visible detail or shadow distance. They are test values, not
-recommended quality presets. The parser can also create tables for unknown
-categories, so a successful launch after adding a line is not proof that the
-game uses it.
+| Option | Key in `bfbc2_recomp.toml` | Values | Effect |
+| --- | --- | --- | --- |
+| Field of view | `bfbc2_field_of_view` | 60 to 110, 73 is the game's own | Horizontal degrees on a 16:9 screen. |
+| Shadow distance | `bfbc2_shadow_distance` | 50 to 200, 100 is the game's own | Sets `WorldRender.ShadowmapViewDistance`. |
+
+The field of view does not use `Render.ForceFov`. That setting replaces the angle
+of every camera, so aiming down a sight no longer zooms. The option scales the
+angle that the game chose instead: the player's 45.1 degrees from top to bottom
+become 67.7 at a field of view of 100, and the 13.9 degrees of a scope become
+22.3. That keeps the scope's magnification relative to the normal view. The
+weapon in the player's hands has its own projection and keeps its size.
+Cutscenes get the wider view too.
+
+A shadow distance of 200 m adds shadows in the background and takes about 2 ms
+more per frame (RTX 5070, 2x render scale). At 300 m, shadows close to the player
+begin to disappear, because the size of the shadow map stays the same.
+
+### Effect of the other settings
+
+Each value below was set in the file before the start and compared in pictures of
+the same view in SP_02 on 2026-12-29 (Direct3D 12). One view in one snow level
+cannot show every effect, least of all for grass.
+
+| Setting | Result |
+| --- | --- |
+| `Render.ForceFov` 70, 90 | Wider view, but no zoom while aiming. The stock value -1 turns it off. |
+| `Overgrowth.GlobalLodScale` 0.5, 0.25, 0.1 | **Smaller values** give more detail. 0.5 is barely visible. At 0.25, bushes have more branches, but far pines become see-through in a dot pattern. 3 and 10 are clearly worse than the stock value 1. |
+| `VisualTerrain.GeometryLodScale` 10, 400, 2000 | 10 lowers the terrain's detail. 400 looks like the stock value 200. 2000 crashes before the mission starts. |
+| `Render.ShadowsEnable false` | No shadows. |
+| `Render.EmittersEnable false` | No mist, and presumably none of the other particle effects. |
+| `WorldRender.ShadowmapWidth`, `WorldRender.ShadowmapHeight` 2048 | Wrong shadows. |
+| `Overgrowth.HiLodEnable true` | White shapes in place of trees. |
+| `WorldRender.TonemapEnable false` | White picture. |
+| `Client.IsHudDisabled true` | No effect; the HUD stays. |
+| `Render.EdgeModelLodScale` 0.1, 10; `Render.EdgeModelForceLod 3`; `Render.SkipMipmapCount 3`; `WorldRender.FogEnable false`; `VisualTerrain.UndergrowthDensityScale 4`; `VisualTerrain.UndergrowthEnable false` | No visible difference in this view. |
+| `WorldRender.MinScreenArea` 0.001, 0.2 | At most a slight difference. |
+
+The game reads the shadow distance, `WorldRender.MinScreenArea`,
+`VisualTerrain.GeometryLodScale`, and `Overgrowth.GlobalLodScale` again in every
+frame. The terrain uses a copy of its settings, not the object that the file
+fills. The parser can also create tables for unknown categories, so a successful
+launch after adding a line is not proof that the game uses it.
 
 ### Which setting names exist
 
@@ -140,7 +170,7 @@ settings classes. A setting line can only do something if its name is in that
 table. The category is the class name without `Settings`; `Render` stands for
 `GameRenderSettings`. The names below were read from the executable on
 2026-12-29. That a name exists does not prove that the released game still acts
-on it, so treat every value as untested unless the table above lists it.
+on it, so treat every value as untested unless a table above lists it.
 
 | Purpose | Settings (type) |
 | --- | --- |
@@ -166,8 +196,8 @@ the names do not occur in it at all: `Client.IsBlurEnabled`,
 nearest existing names are `Render.BlurEnable`, `Render.EdgeModelsEnable`, and
 `VisualTerrain.UndergrowthForceCellSideCount`.
 
-The stock Xbox configuration also lists the following controls. Their effects
-when changed have not been verified:
+The stock Xbox configuration also lists the following controls. Unless a table
+above says otherwise, their effects when changed have not been verified:
 
 | Stock setting | Xbox configuration value |
 | --- | --- |
@@ -184,7 +214,7 @@ when changed have not been verified:
 settings line cannot change them. Do not assume options from the PC executable
 or unrelated games work here.
 
-### Try the observed values in an isolated file
+### Try values in an isolated file
 
 Copy the current settings to a new file, or create an empty file if the original
 does not exist. Edit the copy and ensure it contains only one assignment for
@@ -196,12 +226,11 @@ Copy-Item -LiteralPath .\game\XenonGameSettings.cfg -Destination $testSettings
 notepad $testSettings
 ```
 
-For example, add these **unproven** test values to the copy:
+For example, add these test values to the copy:
 
 ```text
 VisualTerrain.GeometryLodScale 250
-WorldRender.ShadowmapViewDistance 150
-Overgrowth.GlobalLodScale 1.5
+Overgrowth.GlobalLodScale 0.5
 ```
 
 Then start with 1x and change one variable at a time before trying 2x or 3x:
@@ -242,8 +271,9 @@ The local SDK also rejects fixed allocations that extend beyond a heap's page
 table; this fixes an allocator bounds error, not memory exhaustion.
 
 On 2026-11-01, before the allocator bounds fix, a short mission-2 D3D12 test
-on an RTX 5070 combined effective 3x3 scaling, the three experimental values
-above, and a seven-texture local PC pack. All seven replacements were bound;
+on an RTX 5070 combined effective 3x3 scaling, three changed game settings
+(terrain detail 250, shadow distance 150, tree scale 1.5), and a seven-texture
+local PC pack. All seven replacements were bound;
 after the intro skip the run remained responsive for roughly 79 seconds with
 some movement. The planned
 automated traversal stopped early when the window lost focus. The smallest
@@ -281,6 +311,8 @@ known rendering defects.
 
 | Setting | Example | Effect and limitations |
 | --- | --- | --- |
+| Field of view | `--bfbc2_field_of_view=90` | See [Xbox game settings](#xbox-game-settings-lod-and-shadows). |
+| Shadow distance | `--bfbc2_shadow_distance=150` | See [Xbox game settings](#xbox-game-settings-lod-and-shadows). |
 | Texture filtering | `--anisotropic_override=5` | Overrides eligible textures at 16x. Values are `-1` no override, `0` off, `1` 1x, `2` 2x, `3` 4x, `4` 8x, `5` 16x; the value is not the sample count. |
 | Post-process antialiasing | `--swap_post_effect=fxaa` | Accepts `none`, `fxaa`, or `fxaa_extreme`; this filters the output and may soften it. |
 | Guest 2x MSAA handling | `--native_2x_msaa` | Enables native handling when the guest requests 2x MSAA; it does not force the game to request it. Use `--no-native_2x_msaa` for a comparison. |

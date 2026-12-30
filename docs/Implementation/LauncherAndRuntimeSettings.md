@@ -18,7 +18,8 @@ The launcher is divided into four tabs:
   `Default.xex`.
 - **Graphics:** Automatic, Direct3D 12, or Vulkan backend selection; base
   resolution; internal render scale; anisotropic filtering override;
-  post-process AA; fullscreen and monitor selection; vertical synchronization;
+  post-process AA; [field of view and shadow distance](./GraphicsSettings.md#xbox-game-settings-lod-and-shadows);
+  fullscreen and monitor selection; vertical synchronization;
   native guest 2x MSAA handling; local texture overrides; and the FPS counter.
 - **Input & Audio:** XInput or SDL controller input, mouse-and-keyboard mode,
   relative mouse capture, and audio device buffer size.
@@ -91,8 +92,8 @@ choosing one settings source.
 Press **Escape** to open or close the in-game settings menu. The menu contains
 only curated settings whose ReXGlue cvars are marked for hot reload:
 
-- **Video:** vertical synchronization, FPS counter, texture filtering, and the
-  Direct3D 12 host frame limiter.
+- **Video:** vertical synchronization, FPS counter, texture filtering, field of
+  view, shadow distance, and the Direct3D 12 host frame limiter.
 - **Controls:** mouse-and-keyboard mode, mouse capture and sensitivity,
   controller vibration, and the standard keyboard/mouse bindings.
 - **Audio:** mute.

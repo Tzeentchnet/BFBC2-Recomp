@@ -121,6 +121,31 @@
       "defaults": { "anisotropic_override": "-1" }
     },
     {
+      "id": "fov", "label": "Field of view", "group": "Graphics",
+      "help": "How much you see from side to side on a 16:9 screen. Scopes keep their zoom.",
+      "choices": [
+        { "label": "Game's own (73)", "set": { "bfbc2_field_of_view": "73" } },
+        { "label": "80", "set": { "bfbc2_field_of_view": "80" } },
+        { "label": "85", "set": { "bfbc2_field_of_view": "85" } },
+        { "label": "90", "set": { "bfbc2_field_of_view": "90" } },
+        { "label": "95", "set": { "bfbc2_field_of_view": "95" } },
+        { "label": "100", "set": { "bfbc2_field_of_view": "100" } },
+        { "label": "110", "set": { "bfbc2_field_of_view": "110" } }
+      ],
+      "defaults": { "bfbc2_field_of_view": "73" }
+    },
+    {
+      "id": "shadows", "label": "Shadow distance", "group": "Graphics",
+      "help": "How far away you still see shadows. Farther needs a little more from your graphics card.",
+      "choices": [
+        { "label": "50 m", "set": { "bfbc2_shadow_distance": "50" } },
+        { "label": "Game's own (100 m)", "set": { "bfbc2_shadow_distance": "100" } },
+        { "label": "150 m", "set": { "bfbc2_shadow_distance": "150" } },
+        { "label": "200 m", "set": { "bfbc2_shadow_distance": "200" } }
+      ],
+      "defaults": { "bfbc2_shadow_distance": "100" }
+    },
+    {
       "id": "aa", "label": "Anti-aliasing", "group": "Graphics",
       "help": "Smooths jagged edges on the finished picture.",
       "choices": [

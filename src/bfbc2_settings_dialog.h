@@ -2,7 +2,9 @@
 
 #include <array>
 #include <filesystem>
+#include <span>
 #include <string>
+#include <string_view>
 
 #include <rex/ui/imgui_dialog.h>
 
@@ -27,6 +29,9 @@ class RuntimeSettingsDialog final : public rex::ui::ImGuiDialog {
  private:
   void ReloadKeybinds();
   bool Apply(std::string_view name, std::string_view value);
+  bool DrawChoices(std::string_view name, const char* label,
+                   std::span<const int> choices, int default_value,
+                   const char* unit, const char* description);
   bool DrawBool(std::string_view name, const char* label,
                 const char* description = nullptr);
 

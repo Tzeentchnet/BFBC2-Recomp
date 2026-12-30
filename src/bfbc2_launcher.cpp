@@ -31,6 +31,8 @@ enum ControlId {
   kResolutionCombo,
   kRenderScaleCombo,
   kAnisotropicCombo,
+  kFieldOfViewCombo,
+  kShadowDistanceCombo,
   kPostAaCombo,
   kNativeMsaaCheck,
   kTextureOverridesCheck,
@@ -137,6 +139,15 @@ constexpr wchar_t kAnisotropicTooltip[] =
     L"Overrides texture anisotropic filtering. Higher levels keep surfaces "
     L"sharper at oblique angles but increase texture-sampling cost. Default "
     L"keeps the game's requested filtering.";
+constexpr wchar_t kFieldOfViewTooltip[] =
+    L"How much you see from side to side, for a 16:9 screen. Scopes keep their "
+    L"magnification, and the weapon in your hands keeps its size. A wider view "
+    L"draws more of the level. It can also be changed from the in-game Escape "
+    L"menu.";
+constexpr wchar_t kShadowDistanceTooltip[] =
+    L"How far away you still see shadows. More distance makes near shadows a "
+    L"little softer and needs more GPU time. It can also be changed from the "
+    L"in-game Escape menu.";
 constexpr wchar_t kPostAaTooltip[] =
     L"Applies a post-process antialiasing pass to the final image. FXAA "
     L"Extreme is smoother but can soften fine detail.";
@@ -436,6 +447,37 @@ private:
                  0);
   }
 
+  // Lists the choices of a number. A value from the config file that is not
+  // one of them gets its own entry at the end, so that saving keeps it.
+  template <size_t Size>
+  void FillValueCombo(HWND combo, const std::array<int, Size> &choices,
+                      int default_value, const wchar_t *unit, int selected) {
+    const auto add = [&](int value) {
+      std::wstring label = std::to_wstring(value) + unit;
+      if (value == default_value) {
+        label += L" (game default)";
+      }
+      SendMessageW(combo, CB_ADDSTRING, 0,
+                   reinterpret_cast<LPARAM>(label.c_str()));
+    };
+    std::for_each(choices.begin(), choices.end(), add);
+    const auto found = std::find(choices.begin(), choices.end(), selected);
+    if (found == choices.end()) {
+      add(selected);
+    }
+    SendMessageW(combo, CB_SETCURSEL,
+                 static_cast<WPARAM>(found - choices.begin()), 0);
+  }
+
+  template <size_t Size>
+  int ReadValueCombo(HWND combo, const std::array<int, Size> &choices,
+                     int saved) {
+    const LRESULT index = SendMessageW(combo, CB_GETCURSEL, 0, 0);
+    return index >= 0 && index < static_cast<LRESULT>(Size)
+               ? choices[static_cast<size_t>(index)]
+               : saved;
+  }
+
   void ShowPage(int selected_page) {
     selected_page =
         std::clamp(selected_page, 0,
@@ -585,6 +627,28 @@ private:
                    settings_.monitor);
     AddSettingTooltip(monitor_label, monitor_combo_, kMonitorTooltip);
 
+    HWND field_of_view_label =
+        AddPageLabel(LauncherPage::kGraphics, L"Field of view", 52, 398, 180,
+                     24);
+    field_of_view_combo_ = AddPageCombo(LauncherPage::kGraphics,
+                                        kFieldOfViewCombo, 242, 394, 280);
+    FillValueCombo(field_of_view_combo_, bfbc2::kFieldOfViewChoices,
+                   bfbc2::kDefaultFieldOfView, L" degrees",
+                   settings_.field_of_view);
+    AddSettingTooltip(field_of_view_label, field_of_view_combo_,
+                      kFieldOfViewTooltip);
+
+    HWND shadow_distance_label =
+        AddPageLabel(LauncherPage::kGraphics, L"Shadow distance", 52, 438, 180,
+                     24);
+    shadow_distance_combo_ = AddPageCombo(LauncherPage::kGraphics,
+                                          kShadowDistanceCombo, 242, 434, 280);
+    FillValueCombo(shadow_distance_combo_, bfbc2::kShadowDistanceChoices,
+                   bfbc2::kDefaultShadowDistance, L" m",
+                   settings_.shadow_distance);
+    AddSettingTooltip(shadow_distance_label, shadow_distance_combo_,
+                      kShadowDistanceTooltip);
+
     fullscreen_check_ = AddPageControl(
         LauncherPage::kGraphics, L"BUTTON", L"Fullscreen",
         BS_AUTOCHECKBOX | WS_TABSTOP, 0, 554, 158, 210, 26, kFullscreenCheck);
@@ -621,7 +685,7 @@ private:
         LauncherPage::kGraphics,
         L"Resolve readback remains fixed to Fast because disabling it makes "
         L"campaign rendering almost completely black.",
-        52, 414, 700, 48);
+        52, 468, 700, 50);
 
     AddPageControl(LauncherPage::kInputAudio, L"BUTTON", L"Input and audio",
                    BS_GROUPBOX, 0, 34, 124, 752, 348);
@@ -782,6 +846,12 @@ private:
     settings.resolution = kResolutionChoices[resolution].value;
     settings.resolution_scale = render_scale + 1;
     settings.anisotropic_override = kAnisotropicValues[anisotropic];
+    settings.field_of_view =
+        ReadValueCombo(field_of_view_combo_, bfbc2::kFieldOfViewChoices,
+                       settings_.field_of_view);
+    settings.shadow_distance =
+        ReadValueCombo(shadow_distance_combo_, bfbc2::kShadowDistanceChoices,
+                       settings_.shadow_distance);
     settings.swap_post_effect = kPostAaChoices[post_aa].value;
     settings.native_2x_msaa =
         SendMessageW(native_msaa_check_, BM_GETCHECK, 0, 0) == BST_CHECKED;
@@ -1013,6 +1083,8 @@ private:
   HWND resolution_combo_ = nullptr;
   HWND render_scale_combo_ = nullptr;
   HWND anisotropic_combo_ = nullptr;
+  HWND field_of_view_combo_ = nullptr;
+  HWND shadow_distance_combo_ = nullptr;
   HWND post_aa_combo_ = nullptr;
   HWND native_msaa_check_ = nullptr;
   HWND texture_overrides_check_ = nullptr;

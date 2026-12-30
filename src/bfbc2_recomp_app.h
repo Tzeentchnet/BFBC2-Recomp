@@ -15,6 +15,7 @@
 #include "bfbc2_settings_dialog.h"
 #include "bfbc2_shader_loading_screen.h"
 #include "bfbc2_survey.h"
+#include "bfbc2_view_settings.h"
 
 class Bfbc2RecompApp : public rex::ReXApp {
 public:
@@ -48,6 +49,7 @@ private:
   bfbc2::MeasurementDigest measurement_digest_;
   bfbc2::NativeRenderSystem native_renderer_;
   bfbc2::GameplayTest gameplay_test_;
+  bfbc2::ViewSettings view_settings_;
   std::unique_ptr<bfbc2::RuntimeSettingsDialog> runtime_settings_dialog_;
   std::unique_ptr<bfbc2::SurveyDialog> survey_dialog_;
   // Only while the shader storage loads.

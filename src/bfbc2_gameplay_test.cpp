@@ -373,11 +373,13 @@ bool RunStickScript(WaitOrStop& wait_or_stop) {
   for (size_t index = 0; index < steps->size(); ++index) {
     const StickScriptStep& step = (*steps)[index];
     rex::kernel::xam::SyntheticInputToken token = 0;
-    if (step.buttons || step.lx || step.ly || step.rx || step.ry) {
+    if (step.buttons || step.lt || step.rt || step.lx || step.ly || step.rx || step.ry) {
       rex::kernel::xam::SyntheticInputStep hold[16]{};
       for (auto& entry : hold) {
         entry.poll_count = UINT32_MAX;
         entry.buttons = step.buttons;
+        entry.left_trigger = step.lt;
+        entry.right_trigger = step.rt;
         entry.thumb_lx = step.lx;
         entry.thumb_ly = step.ly;
         entry.thumb_rx = step.rx;
@@ -389,8 +391,9 @@ bool RunStickScript(WaitOrStop& wait_or_stop) {
         REXLOG_ERROR("[StickScript] step {} skipped: synthetic input is busy", index);
       }
     }
-    REXLOG_INFO("[StickScript] step {} bt={} lx={} ly={} rx={} ry={} for {} ms", index,
-                step.buttons, step.lx, step.ly, step.rx, step.ry, step.milliseconds);
+    REXLOG_INFO("[StickScript] step {} bt={} lt={} rt={} lx={} ly={} rx={} ry={} for {} ms", index,
+                step.buttons, step.lt, step.rt, step.lx, step.ly, step.rx, step.ry,
+                step.milliseconds);
     const bool stopped = wait_or_stop(std::chrono::milliseconds(step.milliseconds));
     if (token) {
       rex::kernel::xam::CancelOwnedSyntheticInputSequence(token);

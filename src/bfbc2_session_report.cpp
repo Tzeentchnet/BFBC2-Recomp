@@ -57,6 +57,8 @@ constexpr std::string_view kReportedSettings[] = {
     "anisotropic_override",
     "swap_post_effect",
     "native_2x_msaa",
+    "bfbc2_field_of_view",
+    "bfbc2_shadow_distance",
     "texture_overrides",
     "readback_resolve",
     "async_shader_compilation",

@@ -3,6 +3,8 @@
 #include <filesystem>
 #include <string>
 
+#include "bfbc2_view_options.h"
+
 namespace bfbc2 {
 
 struct LauncherSettings {
@@ -11,6 +13,8 @@ struct LauncherSettings {
   std::string resolution = "720p";
   int resolution_scale = 2;
   int anisotropic_override = -1;
+  int field_of_view = kDefaultFieldOfView;
+  int shadow_distance = kDefaultShadowDistance;
   std::string swap_post_effect = "none";
   bool native_2x_msaa = true;
   bool texture_overrides = true;

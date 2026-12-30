@@ -319,6 +319,7 @@ void Bfbc2RecompApp::OnPostLaunchModule(rex::system::XThread *thread) {
     return;
   }
   gameplay_test_.Start(runtime(), thread);
+  view_settings_.Start(runtime());
 }
 
 void Bfbc2RecompApp::OnCreateDialogs(rex::ui::ImGuiDrawer *drawer) {
@@ -360,6 +361,7 @@ void Bfbc2RecompApp::OnShutdown() {
   survey_dialog_.reset();
   native_renderer_.Shutdown();
   gameplay_test_.Shutdown();
+  view_settings_.Shutdown();
 }
 
 REX_DEFINE_APP(bfbc2_recomp, Bfbc2RecompApp::Create)

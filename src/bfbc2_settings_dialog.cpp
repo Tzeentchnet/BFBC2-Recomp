@@ -11,6 +11,7 @@
 #include <rex/cvar.h>
 
 #include "bfbc2_live_settings.h"
+#include "bfbc2_view_options.h"
 
 namespace bfbc2 {
 namespace {
@@ -130,6 +131,35 @@ bool RuntimeSettingsDialog::DrawBool(std::string_view name, const char* label,
   return true;
 }
 
+bool RuntimeSettingsDialog::DrawChoices(std::string_view name,
+                                        const char* label,
+                                        std::span<const int> choices,
+                                        int default_value, const char* unit,
+                                        const char* description) {
+  if (!IsLiveSetting(name)) {
+    return false;
+  }
+  const auto text = [&](int value) {
+    return std::to_string(value) + unit +
+           (value == default_value ? " (game default)" : "");
+  };
+  const int current = rex::cvar::Query<int32_t>(name);
+  const bool open = ImGui::BeginCombo(label, text(current).c_str());
+  if (!open && ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s", description);
+  }
+  if (open) {
+    for (const int value : choices) {
+      if (ImGui::Selectable(text(value).c_str(), value == current) &&
+          value != current) {
+        Apply(name, std::to_string(value));
+      }
+    }
+    ImGui::EndCombo();
+  }
+  return true;
+}
+
 void RuntimeSettingsDialog::OnDraw(ImGuiIO& io) {
   if (!visible_) {
     return;
@@ -185,6 +215,15 @@ void RuntimeSettingsDialog::OnDraw(ImGuiIO& io) {
           Apply("anisotropic_override", std::to_string(index - 1));
         }
       }
+
+      DrawChoices("bfbc2_field_of_view", "Field of view", kFieldOfViewChoices,
+                  kDefaultFieldOfView, " degrees",
+                  "What you see from side to side, for a 16:9 screen. Scopes "
+                  "keep their magnification.");
+      DrawChoices("bfbc2_shadow_distance", "Shadow distance",
+                  kShadowDistanceChoices, kDefaultShadowDistance, " m",
+                  "How far away you still see shadows. More distance makes "
+                  "near shadows a little softer and needs more GPU time.");
 
       if (IsLiveSetting("d3d12_present_frame_limiter") &&
           IsLiveSetting("d3d12_present_frame_limiter_fps")) {

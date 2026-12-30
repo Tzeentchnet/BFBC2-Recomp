@@ -178,6 +178,10 @@ int main() {
   const auto buttons = bfbc2::ParseStickScript("bt=64,ly=100@200");
   CHECK(buttons && (*buttons)[0].buttons == 64 && (*buttons)[0].ly == 100);
   CHECK(!bfbc2::ParseStickScript("bt=70000@10"));
+  const auto triggers = bfbc2::ParseStickScript("lt=255,rt=1@200");
+  CHECK(triggers && (*triggers)[0].lt == 255 && (*triggers)[0].rt == 1);
+  CHECK(!bfbc2::ParseStickScript("lt=256@10"));
+  CHECK(!bfbc2::ParseStickScript("lt=-1@10"));
 
   std::atomic<bool> start{false};
   std::array<SyntheticInputToken, 2> concurrent{};

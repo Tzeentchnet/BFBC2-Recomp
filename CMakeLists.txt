@@ -54,6 +54,7 @@ set(BFBC2_RECOMP_SOURCES
     src/bfbc2_shader_precompile.cpp
     src/bfbc2_static_scene.cpp
     src/bfbc2_survey.cpp
+    src/bfbc2_view_settings.cpp
     src/bfbc2_xenos_camera.cpp
     src/main.cpp
 )
@@ -156,6 +157,9 @@ endif()
 
 add_executable(bfbc2_survey_test EXCLUDE_FROM_ALL tests/bfbc2_survey_test.cpp)
 target_include_directories(bfbc2_survey_test PRIVATE src)
+
+add_executable(bfbc2_view_options_test EXCLUDE_FROM_ALL tests/bfbc2_view_options_test.cpp)
+target_include_directories(bfbc2_view_options_test PRIVATE src)
 
 add_executable(bfbc2_regpu_settings_test EXCLUDE_FROM_ALL
     tests/bfbc2_regpu_settings_test.cpp

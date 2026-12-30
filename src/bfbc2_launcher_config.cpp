@@ -211,6 +211,8 @@ bool LoadLauncherSettings(const std::filesystem::path& config_path,
   std::string game_data_root = settings.game_data_root.string();
   int64_t resolution_scale = settings.resolution_scale;
   int64_t anisotropic_override = settings.anisotropic_override;
+  int64_t field_of_view = settings.field_of_view;
+  int64_t shadow_distance = settings.shadow_distance;
   int64_t monitor = settings.monitor;
   int64_t audio_device_sample_frames = settings.audio_device_sample_frames;
   if (!ReadValue(config, "game_data_root", game_data_root, error) ||
@@ -218,6 +220,8 @@ bool LoadLauncherSettings(const std::filesystem::path& config_path,
       !ReadValue(config, "resolution", settings.resolution, error) ||
       !ReadValue(config, "resolution_scale", resolution_scale, error) ||
       !ReadValue(config, "anisotropic_override", anisotropic_override, error) ||
+      !ReadValue(config, "bfbc2_field_of_view", field_of_view, error) ||
+      !ReadValue(config, "bfbc2_shadow_distance", shadow_distance, error) ||
       !ReadValue(config, "swap_post_effect", settings.swap_post_effect, error) ||
       !ReadValue(config, "native_2x_msaa", settings.native_2x_msaa, error) ||
       !ReadValue(config, "texture_overrides", settings.texture_overrides,
@@ -239,6 +243,8 @@ bool LoadLauncherSettings(const std::filesystem::path& config_path,
   settings.game_data_root = game_data_root;
   settings.resolution_scale = static_cast<int>(resolution_scale);
   settings.anisotropic_override = static_cast<int>(anisotropic_override);
+  settings.field_of_view = static_cast<int>(field_of_view);
+  settings.shadow_distance = static_cast<int>(shadow_distance);
   settings.monitor = static_cast<int>(monitor);
   settings.audio_device_sample_frames =
       static_cast<int>(audio_device_sample_frames);
@@ -284,6 +290,19 @@ bool ValidateLauncherSettings(const LauncherSettings& settings,
   if (settings.anisotropic_override < -1 ||
       settings.anisotropic_override > 5) {
     error = "Texture filtering override must be Default, Off, or 1x through 16x.";
+    return false;
+  }
+  if (settings.field_of_view < kMinFieldOfView ||
+      settings.field_of_view > kMaxFieldOfView) {
+    error = "Field of view must be between " + std::to_string(kMinFieldOfView) +
+            " and " + std::to_string(kMaxFieldOfView) + " degrees.";
+    return false;
+  }
+  if (settings.shadow_distance < kMinShadowDistance ||
+      settings.shadow_distance > kMaxShadowDistance) {
+    error = "Shadow distance must be between " +
+            std::to_string(kMinShadowDistance) + " and " +
+            std::to_string(kMaxShadowDistance) + " meters.";
     return false;
   }
   if (!Contains(kSwapPostEffects,
@@ -343,6 +362,8 @@ bool SaveLauncherSettings(const std::filesystem::path& config_path,
                           settings.resolution_scale);
   config.insert_or_assign("anisotropic_override",
                           settings.anisotropic_override);
+  config.insert_or_assign("bfbc2_field_of_view", settings.field_of_view);
+  config.insert_or_assign("bfbc2_shadow_distance", settings.shadow_distance);
   config.insert_or_assign("swap_post_effect", settings.swap_post_effect);
   config.insert_or_assign("native_2x_msaa", settings.native_2x_msaa);
   config.insert_or_assign("texture_overrides", settings.texture_overrides);

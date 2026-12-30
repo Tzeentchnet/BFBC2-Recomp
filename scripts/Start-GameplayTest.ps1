@@ -83,7 +83,7 @@ param(
 
     # Timed stick steps played -StickScriptAfterIntroSeconds after the
     # automatic SP_02 or SP_04 intro skip, e.g. "ly=32767@40000;ry=-8000@500".
-    [ValidatePattern("^$|^(([lr][xy]|bt)=-?[0-9]+(,([lr][xy]|bt)=-?[0-9]+)*)?@[0-9]+(;(([lr][xy]|bt)=-?[0-9]+(,([lr][xy]|bt)=-?[0-9]+)*)?@[0-9]+)*$")]
+    [ValidatePattern("^$|^(([lr][xyt]|bt)=-?[0-9]+(,([lr][xyt]|bt)=-?[0-9]+)*)?@[0-9]+(;(([lr][xyt]|bt)=-?[0-9]+(,([lr][xyt]|bt)=-?[0-9]+)*)?@[0-9]+)*$")]
     [string]$StickScript = "",
 
     [ValidateRange(0, 300)]

@@ -10,9 +10,12 @@ namespace bfbc2 {
 
 // One timed step of a scripted stick sequence. Axis values are XInput thumb
 // values; zero leaves the device's value unchanged. buttons is an XInput
-// button mask held for the step (e.g. 64 = left thumb click).
+// button mask held for the step (e.g. 64 = left thumb click). lt and rt are
+// trigger values up to 255.
 struct StickScriptStep {
   uint16_t buttons = 0;
+  uint8_t lt = 0;
+  uint8_t rt = 0;
   int16_t lx = 0;
   int16_t ly = 0;
   int16_t rx = 0;
@@ -21,8 +24,8 @@ struct StickScriptStep {
 };
 
 // Parses "ly=32767@40000;rx=12000,ry=-8000@500;bt=64@200": steps separated
-// by ';', each a comma-separated list of lx/ly/rx/ry/bt assignments, '@', and a hold
-// time in milliseconds. A step without axes waits. Returns nothing on any
+// by ';', each a comma-separated list of lx/ly/rx/ry/lt/rt/bt assignments, '@', and
+// a hold time in milliseconds. A step without axes waits. Returns nothing on any
 // syntax error, out-of-range value, or zero hold time.
 inline std::optional<std::vector<StickScriptStep>> ParseStickScript(std::string_view text) {
   std::vector<StickScriptStep> steps;
@@ -56,12 +59,19 @@ inline std::optional<std::vector<StickScriptStep>> ParseStickScript(std::string_
         return std::nullopt;
       }
       const std::string_view name = assignment.substr(0, 2);
-      if (name == "bt") {
+      if (name == "bt" || name == "lt" || name == "rt") {
         const std::string_view value = assignment.substr(3);
+        uint16_t parsed = 0;
         auto [value_end, value_error] =
-            std::from_chars(value.data(), value.data() + value.size(), step.buttons);
-        if (value_error != std::errc{} || value_end != value.data() + value.size()) {
+            std::from_chars(value.data(), value.data() + value.size(), parsed);
+        if (value_error != std::errc{} || value_end != value.data() + value.size() ||
+            (name != "bt" && parsed > 255)) {
           return std::nullopt;
+        }
+        if (name == "bt") {
+          step.buttons = parsed;
+        } else {
+          (name == "lt" ? step.lt : step.rt) = static_cast<uint8_t>(parsed);
         }
         continue;
       }
