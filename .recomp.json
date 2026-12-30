@@ -6,7 +6,13 @@
   "type": "recomp",
   "original": {
     "region": "USA, Korea",
-    "sha1": "af5cb1c6729cfecdfbe036a517297a6f3e63d49c"
+    "sha1": "af5cb1c6729cfecdfbe036a517297a6f3e63d49c",
+    "crc32": "45cd153b",
+    "size": 589824,
+    "files": [
+      { "name": "Game.xex", "sha1": "64c25f58f0c53ff47fa544d432096714b1cfa168", "crc32": "5a9c9e80", "size": 5816320 },
+      { "name": "Splash.xex", "sha1": "a5cb79cea5c8dc54a1bb5612d8a8828db6e86400", "crc32": "0d153661", "size": 5226496 }
+    ]
   },
   "project": "Battlefield: Bad Company 2 Recomp",
   "status": "released",
@@ -16,9 +22,10 @@
   "maintainers": [{ "name": "Tzeentchnet", "link": "https://github.com/Tzeentchnet" }],
   "links": [
     { "label": "Setup guide", "url": "https://github.com/Tzeentchnet/BFBC2-Recomp/blob/main/docs/Implementation/SdkSetup.md" },
+    { "label": "In-game settings", "url": "https://github.com/Tzeentchnet/BFBC2-Recomp/blob/main/docs/SETTINGS.md" },
     { "label": "Known issues", "url": "https://github.com/Tzeentchnet/BFBC2-Recomp/blob/main/docs/Implementation/KnownIssues.md" }
   ],
   "launchers": [{ "path": "recomplauncher.json", "format": "RecompLauncher" }],
-  "tags": ["Direct3D 12", "Vulkan", "controller", "mouse and keyboard"],
-  "notes": "The campaign is playable: several single-player levels have been played through, but not every level and setting has been tested. Players supply their own USA/Korea disc (title ID 454108A8), extracted to a folder; the SHA-1 is of its default.xex."
+  "tags": ["Direct3D 12", "Vulkan", "shader preparation", "field of view", "controller", "mouse and keyboard"],
+  "notes": "The campaign is playable: several single-player levels have been played through, but not every level and setting has been tested. On Direct3D 12 with NVIDIA or AMD graphics, the first start prepares the shaders so that the game stutters less. Language, field of view and shadow distance can be set in the launcher and in the game. Players supply their own USA/Korea disc (title ID 454108A8), extracted to a folder; the checksums are of its default.xex, Game.xex and Splash.xex. Next: moving to the official ReXGlue SDK once it matches the current renderer."
 }
