@@ -95,7 +95,8 @@ It exposes only settings verified safe to change live, applies them
 immediately, and saves them automatically. A new language is saved there too,
 but needs a restart of the game. Gameplay input is suppressed while
 the menu owns keyboard or mouse input, but the game simulation does not pause.
-See [Launcher and in-game settings](docs/Implementation/LauncherAndRuntimeSettings.md)
+[In-game settings](docs/SETTINGS.md) explains every setting with pictures. See
+[Launcher and in-game settings](docs/Implementation/LauncherAndRuntimeSettings.md)
 for the complete startup/runtime split.
 
 Focus the game window and press Enter at the title screen. Mouse capture uses

@@ -131,7 +131,8 @@ listened to.
 
 ## In-game menu
 
-Press **Escape** to open or close the in-game settings menu. The menu contains
+Press **Escape** to open or close the in-game settings menu.
+[In-game settings](../SETTINGS.md) explains each setting to players. The menu contains
 only curated settings whose ReXGlue cvars are marked for hot reload:
 
 - **Video:** vertical synchronization, FPS counter, texture filtering, field of
