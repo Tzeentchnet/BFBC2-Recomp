@@ -3,23 +3,26 @@
 #include "bfbc2_upscaler.h"
 
 #include <algorithm>
-#include <cmath>
 #include <mutex>
 #include <string_view>
 #include <utility>
 
 #include <rex/cvar.h>
+#include <rex/graphics/graphics_system.h>
+#if BFBC2_HAS_FSR && REX_HAS_D3D12
+#include <rex/graphics/d3d12/graphics_system.h>
+#endif
 #include <rex/graphics/scene_upscaler.h>
 #include <rex/logging.h>
 #include <rex/runtime.h>
 #include <rex/ui/window.h>
-
-REXCVAR_DECLARE(std::string, gpu_backend);
+#include <rex/ui/windowed_app_context.h>
 
 REXCVAR_DEFINE_STRING(bfbc2_upscaler, "off", "BFBC2/Graphics",
-                      "Upscaling of the 3D scene to the window size with Direct3D 12: off, fsr "
-                      "(the newest AMD FSR that the graphics card supports) or fsr3 (FSR 3.1)")
-    .allowed({"off", "fsr", "fsr3"});
+                      "Upscaling to the window size: off, fsr1 (the finished image), or, with "
+                      "Direct3D 12, fsr3 (the 3D scene with AMD FSR 3.1) or fsr (the 3D scene with "
+                      "the newest AMD FSR that the graphics card supports, up to FSR 4)")
+    .allowed({"off", "fsr1", "fsr3", "fsr"});
 REXCVAR_DEFINE_INT32(bfbc2_upscaler_sharpness, 20, "BFBC2/Graphics",
                      "Sharpening by the upscaler in percent")
     .range(0, 100);
@@ -29,6 +32,9 @@ REXCVAR_DEFINE_BOOL(bfbc2_upscaler_debug_view, false, "BFBC2/Graphics",
 namespace bfbc2 {
 namespace {
 
+constexpr std::string_view kPresenterSettings[] = {"bfbc2_upscaler", "bfbc2_upscaler_sharpness"};
+
+std::atomic<bool> g_can_upscale_scene = false;
 std::mutex g_status_mutex;
 std::string g_status;
 
@@ -40,29 +46,25 @@ void WindowSize::OnResize(rex::ui::UISetupEvent& e) {
   }
 }
 
-UpscaleSize GetUpscaleSize(uint32_t render_width, uint32_t render_height, uint32_t window_width,
-                           uint32_t window_height) {
-  const double scale =
-      std::clamp(std::min(double(window_width) / render_width, double(window_height) / render_height),
-                 1.0, 3.0);
-  // Rounded to even numbers, but never below the render size.
-  const auto size = [scale](uint32_t render) {
-    return std::max(render, uint32_t(std::lround(render * scale / 2.0)) * 2);
-  };
-  return {size(render_width), size(render_height)};
-}
-
 void SetUpscalerStatus(std::string status) {
   std::lock_guard lock(g_status_mutex);
   if (status != g_status) {
-    if (!status.empty()) {
-      REXLOG_INFO("Upscaler: {}", status);
-    }
+    REXLOG_INFO("Upscaler: {}", status);
     g_status = std::move(status);
   }
 }
 
 std::string Upscaler::GetStatus() {
+  const std::string mode = REXCVAR_GET(bfbc2_upscaler);
+  if (mode == "off") {
+    return "";
+  }
+  if (mode == "fsr1") {
+    return "FSR 1";
+  }
+  if (!g_can_upscale_scene) {
+    return "FSR 1, because the newer FSR needs Direct3D 12 on Windows";
+  }
   std::lock_guard lock(g_status_mutex);
   return g_status;
 }
@@ -74,31 +76,62 @@ Upscaler::~Upscaler() {
   rex::graphics::SetSceneUpscaler(nullptr);
 }
 
-void Upscaler::Start(rex::Runtime&, rex::ui::Window& window) {
-  if (scene_upscaler_) {
-    return;
-  }
-  scene_upscaler_ = CreateFsrUpscaler(window_size_);
-  if (!scene_upscaler_) {
+void Upscaler::Start(rex::Runtime& runtime, rex::ui::Window& window) {
+  if (window_ || !runtime.graphics_system() || !runtime.graphics_system()->presenter()) {
     return;
   }
   window_ = &window;
-  window_size_.Set(window.GetActualPhysicalWidth(), window.GetActualPhysicalHeight());
-  window.AddListener(&window_size_);
-  rex::graphics::SetSceneUpscaler(scene_upscaler_.get());
-}
+  presenter_ = runtime.graphics_system()->presenter();
+  default_config_ = presenter_->GetGuestOutputPaintConfigFromUIThread();
+  ConfigurePresenter();
+  for (const std::string_view setting : kPresenterSettings) {
+    rex::cvar::RegisterChangeCallback(setting, [this](std::string_view, std::string_view) {
+      window_->app_context().CallInUIThread([this] { ConfigurePresenter(); });
+    });
+  }
 
-void Upscaler::Shutdown() {
-  if (window_) {
-    window_->RemoveListener(&window_size_);
-    window_ = nullptr;
+#if BFBC2_HAS_FSR && REX_HAS_D3D12
+  if (dynamic_cast<rex::graphics::d3d12::D3D12GraphicsSystem*>(runtime.graphics_system())) {
+    scene_upscaler_ = CreateFsrUpscaler(window_size_);
+  }
+#endif
+  if (scene_upscaler_) {
+    window_size_.Set(window.GetActualPhysicalWidth(), window.GetActualPhysicalHeight());
+    window.AddListener(&window_size_);
+    rex::graphics::SetSceneUpscaler(scene_upscaler_.get());
+    g_can_upscale_scene = true;
   }
 }
 
-#if !BFBC2_HAS_FSR
-std::unique_ptr<rex::graphics::SceneUpscaler> CreateFsrUpscaler(const WindowSize&) {
-  return nullptr;
+void Upscaler::Shutdown() {
+  if (!window_) {
+    return;
+  }
+  for (const std::string_view setting : kPresenterSettings) {
+    rex::cvar::UnregisterChangeCallbacks(setting);
+  }
+  if (scene_upscaler_) {
+    window_->RemoveListener(&window_size_);
+  }
+  window_ = nullptr;
+  presenter_ = nullptr;
 }
-#endif
+
+void Upscaler::ConfigurePresenter() {
+  using Config = rex::ui::Presenter::GuestOutputPaintConfig;
+  if (!presenter_) {
+    return;
+  }
+  Config config = default_config_;
+  if (REXCVAR_GET(bfbc2_upscaler) != "off") {
+    // An image that FSR 3.1 or 4 has upscaled has the final size already.
+    config.SetEffect(Config::Effect::kFsr);
+    config.SetFsrUpsamplingOnly(true);
+    // The same scale as in FSR 3.1.
+    const float sharpness = float(REXCVAR_GET(bfbc2_upscaler_sharpness)) / 100.0f;
+    config.SetFsrSharpnessReduction(Config::kFsrSharpnessReductionMax * (1.0f - sharpness));
+  }
+  presenter_->SetGuestOutputPaintConfigFromUIThread(config);
+}
 
 }  // namespace bfbc2

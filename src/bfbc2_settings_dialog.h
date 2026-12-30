@@ -39,6 +39,7 @@ class RuntimeSettingsDialog final : public rex::ui::ImGuiDialog {
   bool DrawChoices(std::string_view name, const char* label,
                    std::span<const int> choices, int default_value,
                    const char* unit, const char* description);
+  void DrawUpscaler();
   void DrawLanguage();
   bool DrawBool(std::string_view name, const char* label,
                 const char* description = nullptr);

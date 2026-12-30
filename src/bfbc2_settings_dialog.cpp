@@ -11,6 +11,7 @@
 #include <rex/cvar.h>
 
 #include "bfbc2_live_settings.h"
+#include "bfbc2_upscaler.h"
 #include "bfbc2_view_options.h"
 
 namespace bfbc2 {
@@ -160,6 +161,50 @@ bool RuntimeSettingsDialog::DrawChoices(std::string_view name,
   return true;
 }
 
+void RuntimeSettingsDialog::DrawUpscaler() {
+  constexpr std::string_view kSetting = "bfbc2_upscaler";
+  constexpr std::string_view kSharpness = "bfbc2_upscaler_sharpness";
+  if (!IsLiveSetting(kSetting) || !IsLiveSetting(kSharpness)) {
+    return;
+  }
+  const std::string current = rex::cvar::Query<std::string>(kSetting);
+  const char* current_label = current.c_str();
+  for (const UpscalerChoice& choice : kUpscalerChoices) {
+    if (current == choice.value) {
+      current_label = choice.label;
+    }
+  }
+  const bool open = ImGui::BeginCombo("Upscaling", current_label);
+  if (!open && ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        "AMD FSR fits the picture to your screen with sharper edges.\n"
+        "FSR 3.1 and 4 also remove jagged and flickering edges. They need "
+        "Direct3D 12.\n"
+        "Automatic uses FSR 4 if your graphics card supports it, else FSR 3.1.");
+  }
+  if (open) {
+    for (const UpscalerChoice& choice : kUpscalerChoices) {
+      if (ImGui::Selectable(choice.label, current == choice.value) &&
+          current != choice.value) {
+        Apply(kSetting, choice.value);
+      }
+    }
+    ImGui::EndCombo();
+  }
+  if (current == "off") {
+    return;
+  }
+  int sharpness = rex::cvar::Query<int32_t>(kSharpness);
+  if (ImGui::SliderInt("Upscaling sharpness", &sharpness, 0, 100, "%d%%",
+                       ImGuiSliderFlags_AlwaysClamp)) {
+    Apply(kSharpness, std::to_string(sharpness));
+  }
+  const std::string status = Upscaler::GetStatus();
+  if (!status.empty()) {
+    ImGui::TextDisabled("Now: %s", status.c_str());
+  }
+}
+
 // The game reads the language once while it starts, so that a change can be
 // saved at any time but only the next start uses it.
 void RuntimeSettingsDialog::DrawLanguage() {
@@ -244,6 +289,8 @@ void RuntimeSettingsDialog::OnDraw(ImGuiIO& io) {
           Apply("anisotropic_override", std::to_string(index - 1));
         }
       }
+
+      DrawUpscaler();
 
       DrawChoices("bfbc2_field_of_view", "Field of view", kFieldOfViewChoices,
                   kDefaultFieldOfView, " degrees",

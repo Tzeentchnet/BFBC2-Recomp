@@ -1,0 +1,110 @@
+Build the presenter's FSR 1 and CAS effects without the FidelityFX SDK, which
+they don't need, with the option REXGLUE_ENABLE_SPATIAL_FSR. The definition
+REX_HAS_FIDELITYFX_SDK is public now, because it changes the classes in
+rex/ui/presenter.h for everything that includes it. SetFsrUpsamplingOnly lets
+the FSR effect show an image that is large enough already as it is, rather than
+sharpen or shrink it with CAS.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 4392ea4..05d1738 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -16,6 +16,7 @@ project(ReXGlue
+ option(REXGLUE_BUILD_TESTS       "Build PPC instruction and unit tests" OFF)
+ option(REXGLUE_ENABLE_SANITIZERS "Enable UndefinedBehaviorSanitizer" OFF)
+ option(REXGLUE_ENABLE_FIDELITYFX "Enable optional AMD FidelityFX integration (experimental)" OFF)
++option(REXGLUE_ENABLE_SPATIAL_FSR "Enable FSR 1 and CAS in the presenter, which need no FidelityFX SDK" OFF)
+ option(REXGLUE_ENABLE_TRACY                "Enable Tracy profiler integration" ON)
+ option(REXGLUE_ENABLE_PERF_COUNTERS        "Enable lightweight perf counter registry and overlay" ON)
+ # Propagate profiling defines globally (compiled out in Release)
+@@ -225,6 +226,9 @@ add_compile_options(
+ 
+ include_directories(${REXGLUE_ROOT}/include)
+ 
++if(REXGLUE_FIDELITYFX_SOURCE_DIR)
++    set(REXGLUE_ENABLE_SPATIAL_FSR ON)
++endif()
+ add_subdirectory(src/core)
+ add_subdirectory(src/filesystem)
+ add_subdirectory(src/ui)
+diff --git a/include/rex/ui/presenter.h b/include/rex/ui/presenter.h
+index cc6e25b..84e4a84 100644
+--- a/include/rex/ui/presenter.h
++++ b/include/rex/ui/presenter.h
+@@ -269,6 +269,13 @@ class Presenter {
+           std::min(kFsrMaxUpscalingPassesMax, std::max(uint32_t(1), new_fsr_max_upsampling_passes));
+     }
+ 
++    // Whether kFsr shows an image that doesn't need upsampling as it is, rather
++    // than sharpening or downsampling it with Contrast Adaptive Sharpening.
++    bool GetFsrUpsamplingOnly() const { return fsr_upsampling_only_; }
++    void SetFsrUpsamplingOnly(bool new_fsr_upsampling_only) {
++      fsr_upsampling_only_ = new_fsr_upsampling_only;
++    }
++
+     // In stops.
+     float GetFsrSharpnessReduction() const { return fsr_sharpness_reduction_; }
+     void SetFsrSharpnessReduction(float new_fsr_sharpness_reduction) {
+@@ -299,6 +306,7 @@ class Presenter {
+ #if defined(REX_HAS_FIDELITYFX_SDK)
+     float cas_additional_sharpness_ = kCasAdditionalSharpnessDefault;
+     uint32_t fsr_max_upsampling_passes_ = kFsrMaxUpscalingPassesMax;
++    bool fsr_upsampling_only_ = false;
+     float fsr_sharpness_reduction_ = kFsrSharpnessReductionDefault;
+     FsrQualityMode fsr_quality_mode_ = FsrQualityMode::kAuto;
+ #endif
+diff --git a/src/system/CMakeLists.txt b/src/system/CMakeLists.txt
+index d01f0ed..7010046 100644
+--- a/src/system/CMakeLists.txt
++++ b/src/system/CMakeLists.txt
+@@ -128,3 +128,6 @@ if(REXGLUE_USE_VULKAN)
+     )
+     target_compile_definitions(rexruntime PUBLIC REX_HAS_VULKAN=1)
+ endif()
++if(REXGLUE_ENABLE_SPATIAL_FSR)
++    target_compile_definitions(rexruntime PUBLIC REX_HAS_FIDELITYFX_SDK=1)
++endif()
+diff --git a/src/ui/CMakeLists.txt b/src/ui/CMakeLists.txt
+index 8b4b31d..4140b20 100644
+--- a/src/ui/CMakeLists.txt
++++ b/src/ui/CMakeLists.txt
+@@ -119,7 +119,11 @@ if(REXGLUE_FIDELITYFX_SOURCE_DIR AND EXISTS "${REXGLUE_FIDELITYFX_SOURCE_DIR}/sd
+         "${REXGLUE_FIDELITYFX_SOURCE_DIR}/sdk/include"
+         "${REXGLUE_FIDELITYFX_SOURCE_DIR}/ffx-api/include"
+     )
+-    target_compile_definitions(rexui PRIVATE REX_HAS_FIDELITYFX_SDK=1)
++endif()
++if(REXGLUE_ENABLE_SPATIAL_FSR)
++    # Public, and also in rexruntime, because it changes the classes in
++    # rex/ui/presenter.h.
++    target_compile_definitions(rexui PUBLIC REX_HAS_FIDELITYFX_SDK=1)
+ endif()
+ 
+ set(REXUI_HAS_FIDELITYFX_RUNTIME OFF)
+diff --git a/src/ui/presenter.cpp b/src/ui/presenter.cpp
+index 72d7c07..d1a8458 100644
+--- a/src/ui/presenter.cpp
++++ b/src/ui/presenter.cpp
+@@ -849,6 +849,12 @@ void Presenter::SetGuestOutputPaintConfigFromUIThread(const GuestOutputPaintConf
+     request_repaint = true;
+   }
+ #if defined(REX_HAS_FIDELITYFX_SDK)
++  if (guest_output_paint_config_.GetFsrUpsamplingOnly() != new_config.GetFsrUpsamplingOnly()) {
++    modified = true;
++    if (new_config.GetEffect() == GuestOutputPaintConfig::Effect::kFsr) {
++      request_repaint = true;
++    }
++  }
+   if (guest_output_paint_config_.GetFsrSharpnessReduction() !=
+       new_config.GetFsrSharpnessReduction()) {
+     modified = true;
+@@ -1320,7 +1326,8 @@ Presenter::GuestOutputPaintFlow Presenter::GetGuestOutputPaintFlow(
+       assert_true(flow.effect_count < flow.effects.size());
+       flow.effect_output_sizes[flow.effect_count] = ffx_last_size;
+       flow.effects[flow.effect_count++] = GuestOutputPaintEffect::kFsrRcas;
+-    } else {
++    } else if (config.GetEffect() != GuestOutputPaintConfig::Effect::kFsr ||
++               !config.GetFsrUpsamplingOnly()) {
+       // AMD FidelityFX Contrast Adaptive Sharpening - sharpen or downsample, or
+       // upsample up to 2x2 if CAS is specified to be used for upscaling too.
+       // Using the unclamped output size as CAS may be the last pass - if a

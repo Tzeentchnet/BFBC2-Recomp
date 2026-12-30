@@ -31,6 +31,7 @@ enum ControlId {
   kBackendCombo,
   kResolutionCombo,
   kRenderScaleCombo,
+  kUpscalerCombo,
   kAnisotropicCombo,
   kFieldOfViewCombo,
   kShadowDistanceCombo,
@@ -140,6 +141,13 @@ constexpr wchar_t kRenderScaleTooltip[] =
     L"to four times as many pixels and 3x up to nine times as many. Higher "
     L"values may improve image quality but use more GPU time and memory. Some "
     L"rendering or presentation paths may remain unscaled.";
+constexpr wchar_t kUpscalerTooltip[] =
+    L"AMD FSR fits the picture to your screen with sharper edges, so that a "
+    L"lower Internal render scale is enough. FSR 3.1 and 4 also remove "
+    L"jagged and flickering edges, and replace Post-process AA. They need "
+    L"Direct3D 12; with Vulkan, FSR 1 is used.\n\nAutomatic uses FSR 4 if "
+    L"your graphics card supports it, else FSR 3.1. It can also be changed "
+    L"from the in-game Escape menu.";
 constexpr wchar_t kAnisotropicTooltip[] =
     L"Overrides texture anisotropic filtering. Higher levels keep surfaces "
     L"sharper at oblique angles but increase texture-sampling cost. Default "
@@ -628,11 +636,28 @@ private:
     AddSettingTooltip(render_scale_label, render_scale_combo_,
                       kRenderScaleTooltip);
 
+    HWND upscaler_label = AddPageLabel(LauncherPage::kGraphics, L"Upscaling",
+                                       52, 278, 180, 24);
+    upscaler_combo_ =
+        AddPageCombo(LauncherPage::kGraphics, kUpscalerCombo, 242, 274, 280);
+    int upscaler_index = 0;
+    for (size_t i = 0; i < bfbc2::kUpscalerChoices.size(); ++i) {
+      const std::string_view label = bfbc2::kUpscalerChoices[i].label;
+      const std::wstring wide_label(label.begin(), label.end());
+      SendMessageW(upscaler_combo_, CB_ADDSTRING, 0,
+                   reinterpret_cast<LPARAM>(wide_label.c_str()));
+      if (settings_.upscaler == bfbc2::kUpscalerChoices[i].value) {
+        upscaler_index = static_cast<int>(i);
+      }
+    }
+    SendMessageW(upscaler_combo_, CB_SETCURSEL, upscaler_index, 0);
+    AddSettingTooltip(upscaler_label, upscaler_combo_, kUpscalerTooltip);
+
     HWND anisotropic_label =
-        AddPageLabel(LauncherPage::kGraphics, L"Texture filtering", 52, 278,
+        AddPageLabel(LauncherPage::kGraphics, L"Texture filtering", 52, 318,
                      180, 24);
     anisotropic_combo_ = AddPageCombo(
-        LauncherPage::kGraphics, kAnisotropicCombo, 242, 274, 280);
+        LauncherPage::kGraphics, kAnisotropicCombo, 242, 314, 280);
     int anisotropic_index = 0;
     for (size_t i = 0; i < kAnisotropicValues.size(); ++i) {
       if (kAnisotropicValues[i] == settings_.anisotropic_override) {
@@ -646,28 +671,28 @@ private:
                       kAnisotropicTooltip);
 
     HWND post_aa_label =
-        AddPageLabel(LauncherPage::kGraphics, L"Post-process AA", 52, 318, 180,
+        AddPageLabel(LauncherPage::kGraphics, L"Post-process AA", 52, 358, 180,
                      24);
     post_aa_combo_ =
-        AddPageCombo(LauncherPage::kGraphics, kPostAaCombo, 242, 314, 280);
+        AddPageCombo(LauncherPage::kGraphics, kPostAaCombo, 242, 354, 280);
     FillChoiceCombo(post_aa_combo_, kPostAaChoices,
                     settings_.swap_post_effect);
     AddSettingTooltip(post_aa_label, post_aa_combo_, kPostAaTooltip);
 
     HWND monitor_label =
-        AddPageLabel(LauncherPage::kGraphics, L"Display monitor", 52, 358, 180,
+        AddPageLabel(LauncherPage::kGraphics, L"Display monitor", 52, 398, 180,
                      24);
     monitor_combo_ =
-        AddPageCombo(LauncherPage::kGraphics, kMonitorCombo, 242, 354, 280);
+        AddPageCombo(LauncherPage::kGraphics, kMonitorCombo, 242, 394, 280);
     FillLabelCombo(monitor_combo_, kMonitorLabels.data(), kMonitorLabels.size(),
                    settings_.monitor);
     AddSettingTooltip(monitor_label, monitor_combo_, kMonitorTooltip);
 
     HWND field_of_view_label =
-        AddPageLabel(LauncherPage::kGraphics, L"Field of view", 52, 398, 180,
+        AddPageLabel(LauncherPage::kGraphics, L"Field of view", 52, 438, 180,
                      24);
     field_of_view_combo_ = AddPageCombo(LauncherPage::kGraphics,
-                                        kFieldOfViewCombo, 242, 394, 280);
+                                        kFieldOfViewCombo, 242, 434, 280);
     FillValueCombo(field_of_view_combo_, bfbc2::kFieldOfViewChoices,
                    bfbc2::kDefaultFieldOfView, L" degrees",
                    settings_.field_of_view);
@@ -675,10 +700,10 @@ private:
                       kFieldOfViewTooltip);
 
     HWND shadow_distance_label =
-        AddPageLabel(LauncherPage::kGraphics, L"Shadow distance", 52, 438, 180,
+        AddPageLabel(LauncherPage::kGraphics, L"Shadow distance", 52, 478, 180,
                      24);
     shadow_distance_combo_ = AddPageCombo(LauncherPage::kGraphics,
-                                          kShadowDistanceCombo, 242, 434, 280);
+                                          kShadowDistanceCombo, 242, 474, 280);
     FillValueCombo(shadow_distance_combo_, bfbc2::kShadowDistanceChoices,
                    bfbc2::kDefaultShadowDistance, L" m",
                    settings_.shadow_distance);
@@ -719,9 +744,9 @@ private:
     AddTooltip(fps_counter_check_, kFpsCounterTooltip);
     AddPageLabel(
         LauncherPage::kGraphics,
-        L"Resolve readback remains fixed to Fast because disabling it makes "
-        L"campaign rendering almost completely black.",
-        52, 468, 700, 50);
+        L"Resolve readback is always Fast, because missions are almost black "
+        L"without it.",
+        554, 366, 220, 110);
 
     AddPageControl(LauncherPage::kInputAudio, L"BUTTON", L"Input and audio",
                    BS_GROUPBOX, 0, 34, 124, 752, 348);
@@ -856,6 +881,8 @@ private:
         static_cast<int>(SendMessageW(render_scale_combo_, CB_GETCURSEL, 0, 0));
     const int anisotropic = static_cast<int>(
         SendMessageW(anisotropic_combo_, CB_GETCURSEL, 0, 0));
+    const int upscaler =
+        static_cast<int>(SendMessageW(upscaler_combo_, CB_GETCURSEL, 0, 0));
     const int post_aa =
         static_cast<int>(SendMessageW(post_aa_combo_, CB_GETCURSEL, 0, 0));
     const int monitor =
@@ -873,6 +900,8 @@ private:
         render_scale >= static_cast<int>(kRenderScaleLabels.size()) ||
         anisotropic < 0 ||
         anisotropic >= static_cast<int>(kAnisotropicValues.size()) ||
+        upscaler < 0 ||
+        upscaler >= static_cast<int>(bfbc2::kUpscalerChoices.size()) ||
         post_aa < 0 || post_aa >= static_cast<int>(kPostAaChoices.size()) ||
         monitor < 0 || monitor >= static_cast<int>(kMonitorLabels.size()) ||
         input_backend < 0 ||
@@ -893,6 +922,7 @@ private:
     settings.shadow_distance =
         ReadValueCombo(shadow_distance_combo_, bfbc2::kShadowDistanceChoices,
                        settings_.shadow_distance);
+    settings.upscaler = bfbc2::kUpscalerChoices[upscaler].value;
     settings.swap_post_effect = kPostAaChoices[post_aa].value;
     settings.native_2x_msaa =
         SendMessageW(native_msaa_check_, BM_GETCHECK, 0, 0) == BST_CHECKED;
@@ -1133,6 +1163,7 @@ private:
   HWND anisotropic_combo_ = nullptr;
   HWND field_of_view_combo_ = nullptr;
   HWND shadow_distance_combo_ = nullptr;
+  HWND upscaler_combo_ = nullptr;
   HWND post_aa_combo_ = nullptr;
   HWND native_msaa_check_ = nullptr;
   HWND texture_overrides_check_ = nullptr;

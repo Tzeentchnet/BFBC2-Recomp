@@ -56,6 +56,8 @@ constexpr std::string_view kReportedSettings[] = {
     "fullscreen",
     "monitor",
     "anisotropic_override",
+    "bfbc2_upscaler",
+    "bfbc2_upscaler_sharpness",
     "swap_post_effect",
     "native_2x_msaa",
     "bfbc2_field_of_view",

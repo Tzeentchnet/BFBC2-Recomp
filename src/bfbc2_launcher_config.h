@@ -17,6 +17,7 @@ struct LauncherSettings {
   int anisotropic_override = -1;
   int field_of_view = kDefaultFieldOfView;
   int shadow_distance = kDefaultShadowDistance;
+  std::string upscaler = "off";
   std::string swap_post_effect = "none";
   bool native_2x_msaa = true;
   bool texture_overrides = true;

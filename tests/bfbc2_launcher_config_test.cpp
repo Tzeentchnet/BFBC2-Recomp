@@ -105,6 +105,7 @@ int main() {
   settings.anisotropic_override = 5;
   settings.field_of_view = 87;
   settings.shadow_distance = 150;
+  settings.upscaler = "fsr3";
   settings.swap_post_effect = "fxaa_extreme";
   settings.native_2x_msaa = false;
   settings.texture_overrides = false;
@@ -128,6 +129,7 @@ int main() {
   CHECK(parsed["anisotropic_override"].value<int64_t>() == 5);
   CHECK(parsed["bfbc2_field_of_view"].value<int64_t>() == 87);
   CHECK(parsed["bfbc2_shadow_distance"].value<int64_t>() == 150);
+  CHECK(parsed["bfbc2_upscaler"].value<std::string>() == "fsr3");
   CHECK(parsed["swap_post_effect"].value<std::string>() == "fxaa_extreme");
   CHECK(parsed["native_2x_msaa"].value<bool>() == false);
   CHECK(parsed["texture_overrides"].value<bool>() == false);
@@ -148,6 +150,7 @@ int main() {
   CHECK(loaded.anisotropic_override == 5);
   CHECK(loaded.field_of_view == 87);
   CHECK(loaded.shadow_distance == 150);
+  CHECK(loaded.upscaler == "fsr3");
   CHECK(loaded.swap_post_effect == "fxaa_extreme");
   CHECK(!loaded.native_2x_msaa);
   CHECK(!loaded.texture_overrides);
@@ -179,6 +182,9 @@ int main() {
   CHECK(!bfbc2::ValidateLauncherSettings(loaded, true, error));
   loaded = settings;
   loaded.shadow_distance = bfbc2::kMinShadowDistance - 1;
+  CHECK(!bfbc2::ValidateLauncherSettings(loaded, true, error));
+  loaded = settings;
+  loaded.upscaler = "fsr2";
   CHECK(!bfbc2::ValidateLauncherSettings(loaded, true, error));
   loaded = settings;
   loaded.swap_post_effect = "invalid";

@@ -47,20 +47,38 @@ rex::graphics::SceneCameraChange GetCameraChange(const SceneCameraView& previous
 // previous frame should be reused.
 bool IsCameraCut(const SceneCameraView& previous, const SceneCameraView& current);
 
+struct UpscaleSize {
+  uint32_t width = 0;
+  uint32_t height = 0;
+  bool operator==(const UpscaleSize&) const = default;
+};
+
+// The size of the upscaled scene: the largest one of the scene's shape in the
+// window, with the rounding of the presenter so that it isn't stretched again,
+// but not smaller than the scene and not larger than 3 times its size, which is
+// the most that FSR is made for.
+UpscaleSize GetUpscaleSize(const UpscaleSize& render, const UpscaleSize& window);
+
 // Follows how the game builds a frame, from its render target registers:
 //  - the scene goes to a 1280-pixel wide HDR target and, for some particles, to
 //    a 640-pixel wide one, with depth from 1 (near) to 0 (far) that is split
 //    into three viewport depth ranges,
-//  - the scene's depth is resolved after everything solid is drawn, and its
-//    color after everything is drawn,
+//  - the scene's depth is resolved after everything solid is drawn,
+//  - fog is drawn over the whole depth range, then smoke and other effects, and
+//    then the first-person weapon, whose depth is there from the start,
+//  - the scene's color is resolved after everything is drawn,
 //  - one draw reads the scene color, applies bloom and tone mapping, and writes
 //    a new 8-bit target,
 //  - the HUD is drawn over it, and the target is resolved to the front buffer.
 class SceneFrameTracker {
  public:
   rex::graphics::SceneDrawRole OnDraw(const rex::graphics::GuestDrawObservation& draw);
+  // Returns whether the output image is copied.
   bool OnResolve(const rex::graphics::GuestResolveObservation& resolve);
   void EndFrame();
+
+  // For the last draw, if it was a kScene one.
+  rex::graphics::SceneColorCopy color_copy() const { return color_copy_; }
 
   // Valid from the kComposite draw to the end of the frame.
   uint32_t color_fetch_index() const { return color_fetch_index_; }
@@ -72,6 +90,8 @@ class SceneFrameTracker {
   uint32_t color_address_ = 0;
   uint32_t color_fetch_index_ = 0;
   bool composite_seen_ = false;
+  enum class Stage { kSolid, kFog, kEffects, kWeapon } stage_ = Stage::kSolid;
+  rex::graphics::SceneColorCopy color_copy_ = rex::graphics::SceneColorCopy::kNone;
   std::optional<std::array<uint32_t, 6>> depth_fetch_;
   std::optional<SceneCameraView> camera_;
 };

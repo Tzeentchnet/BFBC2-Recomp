@@ -25,6 +25,18 @@ inline constexpr int kMinShadowDistance = 50;
 inline constexpr int kMaxShadowDistance = 200;
 inline constexpr std::array<int, 4> kShadowDistanceChoices = {50, 100, 150, 200};
 
+// How the picture is brought to the size of the window (docs/SETTINGS.md).
+struct UpscalerChoice {
+  const char* value;
+  const char* label;
+};
+inline constexpr std::array<UpscalerChoice, 4> kUpscalerChoices = {{
+    {"off", "Off"},
+    {"fsr1", "FSR 1"},
+    {"fsr3", "FSR 3.1"},
+    {"fsr", "FSR 4 or 3.1 (automatic)"},
+}};
+
 // The camera angle for the player's field of view, both in radians from top to
 // bottom. The picture gets wider or narrower by the same factor whatever the
 // camera does, so a scope keeps its magnification.

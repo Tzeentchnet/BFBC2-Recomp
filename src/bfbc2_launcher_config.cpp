@@ -224,6 +224,7 @@ bool LoadLauncherSettings(const std::filesystem::path& config_path,
       !ReadValue(config, "anisotropic_override", anisotropic_override, error) ||
       !ReadValue(config, "bfbc2_field_of_view", field_of_view, error) ||
       !ReadValue(config, "bfbc2_shadow_distance", shadow_distance, error) ||
+      !ReadValue(config, "bfbc2_upscaler", settings.upscaler, error) ||
       !ReadValue(config, "swap_post_effect", settings.swap_post_effect, error) ||
       !ReadValue(config, "native_2x_msaa", settings.native_2x_msaa, error) ||
       !ReadValue(config, "texture_overrides", settings.texture_overrides,
@@ -315,6 +316,12 @@ bool ValidateLauncherSettings(const LauncherSettings& settings,
             std::to_string(kMaxShadowDistance) + " meters.";
     return false;
   }
+  if (std::ranges::none_of(kUpscalerChoices, [&](const UpscalerChoice& choice) {
+        return settings.upscaler == choice.value;
+      })) {
+    error = "Unknown upscaling mode: " + settings.upscaler;
+    return false;
+  }
   if (!Contains(kSwapPostEffects,
                 std::string_view(settings.swap_post_effect))) {
     error = "Unknown post-process antialiasing mode: " +
@@ -375,6 +382,7 @@ bool SaveLauncherSettings(const std::filesystem::path& config_path,
                           settings.anisotropic_override);
   config.insert_or_assign("bfbc2_field_of_view", settings.field_of_view);
   config.insert_or_assign("bfbc2_shadow_distance", settings.shadow_distance);
+  config.insert_or_assign("bfbc2_upscaler", settings.upscaler);
   config.insert_or_assign("swap_post_effect", settings.swap_post_effect);
   config.insert_or_assign("native_2x_msaa", settings.native_2x_msaa);
   config.insert_or_assign("texture_overrides", settings.texture_overrides);

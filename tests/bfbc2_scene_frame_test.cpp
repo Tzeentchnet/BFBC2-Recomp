@@ -11,6 +11,7 @@ namespace {
 
 using rex::graphics::GuestDrawObservation;
 using rex::graphics::GuestResolveObservation;
+using rex::graphics::SceneColorCopy;
 using rex::graphics::SceneDrawRole;
 
 bool Check(bool condition, const char* expression, int line) {
@@ -187,8 +188,14 @@ class Frame {
     draw.fetch_constants = fetches_.data();
     return tracker.OnDraw(draw);
   }
-  SceneDrawRole DrawScene(const std::array<uint32_t, 6>& viewport) {
-    return Draw(0x14000500, 0x000C0000, 0x000102D0, viewport);
+  SceneDrawRole DrawScene(const std::array<uint32_t, 6>& viewport,
+                          uint32_t depth_control = 0x00700766) {
+    return Draw(0x14000500, 0x000C0000, 0x000102D0, viewport, 4, 0xF, depth_control);
+  }
+  // Draws to the scene and returns which copy of its color is needed before.
+  SceneColorCopy GetCopy(const std::array<uint32_t, 6>& viewport, uint32_t depth_control) {
+    return DrawScene(viewport, depth_control) == SceneDrawRole::kScene ? tracker.color_copy()
+                                                                       : SceneColorCopy::kNone;
   }
   SceneDrawRole DrawOutput(uint32_t color_mask = 0xF, uint32_t depth_control = 0x00700730) {
     return Draw(0x14000500, 0, 0x2D0, kScreenViewport, 4, color_mask, depth_control);
@@ -259,6 +266,38 @@ bool TestGameplayFrame() {
   return true;
 }
 
+bool TestEffects() {
+  constexpr uint32_t kSolid = 0x00700766;
+  constexpr uint32_t kSeeThrough = 0x00700762;
+  const std::array<uint32_t, 6> fog = Viewport(-1.0f, 1.0f);
+  const std::array<uint32_t, 6> weapon = Viewport(-0.986658f, 1.0f);
+  Frame frame;
+  // Decals are drawn before the fog.
+  CHECK(frame.GetCopy(kFarViewport, kSolid) == SceneColorCopy::kNone);
+  CHECK(frame.GetCopy(kFarViewport, kSeeThrough) == SceneColorCopy::kNone);
+  CHECK(frame.GetCopy(fog, kSeeThrough) == SceneColorCopy::kNone);
+  CHECK(frame.GetCopy(fog, kSeeThrough) == SceneColorCopy::kNone);
+  CHECK(frame.GetCopy(kFarViewport, kSeeThrough) == SceneColorCopy::kBeforeEffects);
+  CHECK(frame.GetCopy(kNearViewport, kSeeThrough) == SceneColorCopy::kNone);
+  CHECK(frame.DrawScene(kScreenViewport, kSeeThrough) == SceneDrawRole::kNone);
+  CHECK(frame.GetCopy(weapon, kSolid) == SceneColorCopy::kAfterEffects);
+  CHECK(frame.GetCopy(weapon, kSolid) == SceneColorCopy::kNone);
+  CHECK(frame.GetCopy(weapon, kSeeThrough) == SceneColorCopy::kNone);
+
+  // Nothing between the fog and the weapon.
+  frame.tracker.EndFrame();
+  CHECK(frame.GetCopy(fog, kSeeThrough) == SceneColorCopy::kNone);
+  CHECK(frame.GetCopy(weapon, kSolid) == SceneColorCopy::kNone);
+  CHECK(frame.GetCopy(weapon, kSeeThrough) == SceneColorCopy::kNone);
+
+  // A frame without fog.
+  frame.tracker.EndFrame();
+  CHECK(frame.GetCopy(kFarViewport, kSolid) == SceneColorCopy::kNone);
+  CHECK(frame.GetCopy(kFarViewport, kSeeThrough) == SceneColorCopy::kNone);
+  CHECK(frame.GetCopy(weapon, kSolid) == SceneColorCopy::kNone);
+  return true;
+}
+
 bool TestMenuFrame() {
   // A movie or a menu without a scene has no composite draw.
   Frame frame;
@@ -275,11 +314,27 @@ bool TestMenuFrame() {
   return true;
 }
 
+bool TestUpscaleSize() {
+  using bfbc2::GetUpscaleSize;
+  using bfbc2::UpscaleSize;
+  constexpr UpscaleSize kScene = {1280, 720};
+  CHECK((GetUpscaleSize(kScene, {1920, 1080}) == UpscaleSize{1920, 1080}));
+  CHECK((GetUpscaleSize(kScene, {1920, 1200}) == UpscaleSize{1920, 1080}));
+  CHECK((GetUpscaleSize(kScene, {3440, 1440}) == UpscaleSize{2560, 1440}));
+  CHECK((GetUpscaleSize(kScene, {2296, 941}) == UpscaleSize{1673, 941}));
+  // Not smaller than the scene, and not larger than 3 times its size.
+  CHECK((GetUpscaleSize(kScene, {1000, 1000}) == kScene));
+  CHECK((GetUpscaleSize(kScene, {0, 0}) == kScene));
+  CHECK((GetUpscaleSize(kScene, {7680, 4320}) == UpscaleSize{3840, 2160}));
+  CHECK((GetUpscaleSize(kScene, {7680, 2100}) == UpscaleSize{3733, 2100}));
+  return true;
+}
+
 }  // namespace
 
 int main() {
   if (!TestCameraDepthIsOneCurve() || !TestOtherConstantsAreNoCamera() || !TestCameraCuts() ||
-      !TestGameplayFrame() || !TestMenuFrame()) {
+      !TestGameplayFrame() || !TestEffects() || !TestMenuFrame() || !TestUpscaleSize()) {
     return 1;
   }
   std::puts("BFBC2 scene frame tests passed");

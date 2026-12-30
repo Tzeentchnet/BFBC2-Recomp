@@ -6,11 +6,12 @@ of the output resolution. Later effects that read the guest's copy of the output
 image read the output of the upscaler instead. The motion of the scene's objects
 is found by writing the vertex positions of every scene draw with stream output,
 matching the draws to those of the previous frame (scene_draw_matcher.h), and
-drawing the difference (d3d12/scene_motion.h). Nothing changes while no scene
-upscaler is registered.
+drawing the difference (d3d12/scene_motion.h). The upscaler can also have copies
+of the unfinished scene color, to see where smoke and other effects are. Nothing
+changes while no scene upscaler is registered.
 
 diff --git a/include/rex/graphics/command_processor.h b/include/rex/graphics/command_processor.h
-index 86876a5..84c83c3 100644
+index 86876a5..185fa0c 100644
 --- a/include/rex/graphics/command_processor.h
 +++ b/include/rex/graphics/command_processor.h
 @@ -25,6 +25,7 @@
@@ -21,12 +22,13 @@ index 86876a5..84c83c3 100644
  #include <rex/graphics/trace_writer.h>
  #include <rex/graphics/xenos.h>
  #include <rex/memory.h>
-@@ -240,6 +241,12 @@ class CommandProcessor {
+@@ -240,6 +241,13 @@ class CommandProcessor {
    // observer, if any. Resolve (EDRAM copy) draws are not reported.
    void NotifyGuestDrawObserver(xenos::PrimitiveType prim_type, uint32_t index_count,
                                 const IndexBufferInfo* index_buffer_info);
 +  // Role of the draw being issued for the registered scene upscaler.
 +  SceneDrawRole scene_draw_role_ = SceneDrawRole::kNone;
++  SceneColorCopy scene_color_copy_ = SceneColorCopy::kNone;
 +  // Whether the resolve being issued copies the scene upscaler's output image.
 +  bool scene_output_resolve_ = false;
 +  // Set by the backend if the current swap has presented that image.
@@ -35,7 +37,7 @@ index 86876a5..84c83c3 100644
                           IndexBufferInfo* index_buffer_info, bool major_mode_explicit) = 0;
    // Records a draw in the memory-export census when --memexport_census is
 diff --git a/include/rex/graphics/d3d12/command_processor.h b/include/rex/graphics/d3d12/command_processor.h
-index 1c8f625..e954616 100644
+index 1c8f625..ade070e 100644
 --- a/include/rex/graphics/d3d12/command_processor.h
 +++ b/include/rex/graphics/d3d12/command_processor.h
 @@ -29,6 +29,7 @@
@@ -46,7 +48,7 @@ index 1c8f625..e954616 100644
  #include <rex/graphics/d3d12/shared_memory.h>
  #include <rex/graphics/d3d12/texture_cache.h>
  #include <rex/graphics/pipeline/shader/dxbc.h>
-@@ -601,6 +602,72 @@ class D3D12CommandProcessor : public CommandProcessor {
+@@ -601,6 +602,77 @@ class D3D12CommandProcessor : public CommandProcessor {
    // the first swap with a native guest-output renderer registered.
    nrhi::Device* native_rhi_device_ = nullptr;
  
@@ -65,6 +67,8 @@ index 1c8f625..e954616 100644
 +    SceneOutputTexture scene;  // Upscaled, not tone mapped.
 +    // For draws that read a copy of the guest's output image.
 +    SceneOutputTexture copy;
++    // Of the scene's size, in the order of SceneColorCopy without kNone.
++    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 2> color_copies;
 +    Microsoft::WRL::ComPtr<ID3D12Resource> color;
 +    Microsoft::WRL::ComPtr<ID3D12Resource> depth;
 +    D3D12_RESOURCE_STATES color_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
@@ -75,6 +79,7 @@ index 1c8f625..e954616 100644
 +    SceneUpscaler* upscaler = nullptr;
 +    SceneUpscaleInputsD3D12 inputs;
 +    uint32_t color_fetch_index = 0;
++    std::array<bool, 2> color_copied = {};
 +    bool active = false;      // The upscaling has been recorded.
 +    bool composited = false;  // The first draw has been recorded.
 +    // Where the guest has copied the output image to, or 0.
@@ -95,6 +100,8 @@ index 1c8f625..e954616 100644
 +  // the guest's copy of the output image read the scene output instead.
 +  void UpdateSceneOutputCopyBinding(const D3D12Shader* pixel_shader);
 +  void OnSceneOutputResolve();
++  // Copies the color target of the draw that is being set up.
++  void CopySceneColor(SceneColorCopy copy);
 +  // Makes the following commands set everything in the command list again.
 +  void InvalidateCommandListState();
 +  void BeginSceneOutput(SceneUpscaler& upscaler);
@@ -166,6 +173,21 @@ index 3bf1684..0d8b681 100644
    void* WriteCommand(Command command, size_t arguments_size_bytes);
  
    D3D12CommandProcessor& command_processor_;
+diff --git a/include/rex/graphics/d3d12/render_target_cache.h b/include/rex/graphics/d3d12/render_target_cache.h
+index b9d2688..64c94d3 100644
+--- a/include/rex/graphics/d3d12/render_target_cache.h
++++ b/include/rex/graphics/d3d12/render_target_cache.h
+@@ -67,6 +67,10 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
+     are_current_command_list_render_targets_valid_ = false;
+   }
+ 
++  // For host render targets: the first color target of the last Update, or null.
++  // It's in the render target state.
++  ID3D12Resource* GetLastUpdateColorTarget() const;
++
+   bool msaa_2x_supported() const { return msaa_2x_supported_; }
+ 
+   void WriteEdramRawSRVDescriptor(D3D12_CPU_DESCRIPTOR_HANDLE handle);
 diff --git a/include/rex/graphics/d3d12/scene_motion.h b/include/rex/graphics/d3d12/scene_motion.h
 new file mode 100644
 index 0000000..7aa7151
@@ -589,10 +611,10 @@ index 0000000..dbd85e4
 +}  // namespace rex::graphics
 diff --git a/include/rex/graphics/scene_upscaler.h b/include/rex/graphics/scene_upscaler.h
 new file mode 100644
-index 0000000..a4b5646
+index 0000000..1da789c
 --- /dev/null
 +++ b/include/rex/graphics/scene_upscaler.h
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,155 @@
 +/**
 + * @file        rex/graphics/scene_upscaler.h
 + * @brief       Upscaling of the guest's 3D scene before its post-processing
@@ -638,6 +660,14 @@ index 0000000..a4b5646
 +  kOverlayClear,
 +};
 +
++// A copy of the unfinished scene color to make before a kScene draw. Whatever is
++// drawn between the two, such as smoke, isn't in the scene's depth and motion.
++enum class SceneColorCopy : uint8_t {
++  kNone,
++  kBeforeEffects,
++  kAfterEffects,
++};
++
 +// A resolve (EDRAM copy) that the guest has requested, as raw registers.
 +struct GuestResolveObservation {
 +  uint32_t rb_surface_info = 0;
@@ -667,6 +697,11 @@ index 0000000..a4b5646
 +  // with others that allow reading.
 +  ID3D12Resource* color = nullptr;
 +  ID3D12Resource* depth = nullptr;
++  // The kBeforeEffects and kAfterEffects copies of the color, or null if they
++  // weren't made in this frame. In the same state and of the same size as the
++  // color.
++  ID3D12Resource* color_before_effects = nullptr;
++  ID3D12Resource* color_after_effects = nullptr;
 +  // The motion of the objects in the scene, whatever moved them, or null.
 +  // R16G16_FLOAT with "previous - current" position in pixels, without jitter.
 +  // The first component is at least kNoObjectMotion where it's not known.
@@ -686,8 +721,10 @@ index 0000000..a4b5646
 +
 +  // Called for every guest draw that is not a resolve, before it's issued.
 +  virtual SceneDrawRole OnDraw(const GuestDrawObservation& draw) = 0;
-+  // Called for every resolve. Returns whether it copies the output image, to
-+  // the front buffer or to a texture for an effect.
++  // Called after OnDraw has returned kScene.
++  virtual SceneColorCopy GetColorCopy() const = 0;
++  // Called for every resolve, before it's issued. Returns whether it copies the
++  // output image, to the front buffer or to a texture for an effect.
 +  virtual bool OnResolve(const GuestResolveObservation& resolve) = 0;
 +  // Called at the end of the guest's frame, with whether the output image of
 +  // the upscaler was presented.
@@ -747,7 +784,7 @@ index 75ac55a..099a853 100644
          d3d12/shared_memory.cpp
          d3d12/texture_cache.cpp
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index c5a2d1b..66206da 100644
+index c5a2d1b..cd8111d 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
 @@ -1248,6 +1248,10 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, ui
@@ -761,12 +798,13 @@ index c5a2d1b..66206da 100644
  
  #ifdef REXGLUE_ENABLE_PERF_COUNTERS
    CpuProfileOnFrameEnd();
-@@ -1688,11 +1692,25 @@ void CommandProcessor::RecordMemExportCensusDraw(xenos::PrimitiveType prim_type,
+@@ -1688,11 +1692,26 @@ void CommandProcessor::RecordMemExportCensusDraw(xenos::PrimitiveType prim_type,
  void CommandProcessor::NotifyGuestDrawObserver(xenos::PrimitiveType prim_type,
                                                 uint32_t index_count,
                                                 const IndexBufferInfo* index_buffer_info) {
 -  if (!HasGuestDrawObserver()) {
 +  scene_draw_role_ = SceneDrawRole::kNone;
++  scene_color_copy_ = SceneColorCopy::kNone;
 +  scene_output_resolve_ = false;
 +  SceneUpscaler* scene_upscaler = GetSceneUpscaler();
 +  if (!scene_upscaler && !HasGuestDrawObserver()) {
@@ -788,7 +826,7 @@ index c5a2d1b..66206da 100644
      return;
    }
    GuestDrawObservation observation;
-@@ -1724,6 +1742,12 @@ void CommandProcessor::NotifyGuestDrawObserver(xenos::PrimitiveType prim_type,
+@@ -1724,6 +1743,15 @@ void CommandProcessor::NotifyGuestDrawObserver(xenos::PrimitiveType prim_type,
    for (uint32_t i = 0; i < 6; ++i) {
      observation.viewport[i] = regs[XE_GPU_REG_PA_CL_VPORT_XSCALE + i];
    }
@@ -797,12 +835,15 @@ index c5a2d1b..66206da 100644
 +  observation.rb_stencilrefmask = regs[XE_GPU_REG_RB_STENCILREFMASK];
 +  if (scene_upscaler) {
 +    scene_draw_role_ = scene_upscaler->OnDraw(observation);
++    if (scene_draw_role_ == SceneDrawRole::kScene) {
++      scene_color_copy_ = scene_upscaler->GetColorCopy();
++    }
 +  }
    NotifyGuestDraw(observation);
  }
  
 diff --git a/src/graphics/d3d12/command_processor.cpp b/src/graphics/d3d12/command_processor.cpp
-index 8507755..2ff3121 100644
+index 8507755..f37b173 100644
 --- a/src/graphics/d3d12/command_processor.cpp
 +++ b/src/graphics/d3d12/command_processor.cpp
 @@ -444,7 +444,8 @@ ID3D12RootSignature* D3D12CommandProcessor::GetRootSignature(const DxbcShader* v
@@ -900,7 +941,17 @@ index 8507755..2ff3121 100644
    // Process primitives.
    PrimitiveProcessor::ProcessingResult primitive_processing_result;
    {
-@@ -2726,6 +2759,9 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2680,6 +2713,9 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+       return false;
+     }
+   }
++  if (scene_color_copy_ != SceneColorCopy::kNone) {
++    CopySceneColor(scene_color_copy_);
++  }
+ 
+   // Create the pipeline (for this, need the actually used render target formats
+   // from the render target cache), translating the shaders - doing this now to
+@@ -2726,6 +2762,9 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
    {
      REX_D3D12_DRAW_STAGE_TIMER(kDrawStageTextureUs);
      texture_cache_->SetTextureOverrideShaders(*vertex_shader, pixel_shader);
@@ -910,7 +961,7 @@ index 8507755..2ff3121 100644
      texture_cache_->RequestTextures(used_texture_mask);
    }
  
-@@ -2803,6 +2839,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -2803,6 +2842,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
    // Update constant buffers, descriptors and root parameters.
    {
      REX_D3D12_DRAW_STAGE_TIMER(kDrawStageBindingsUs);
@@ -918,7 +969,7 @@ index 8507755..2ff3121 100644
      if (!UpdateBindings(vertex_shader, pixel_shader, root_signature, memexport_used)) {
        return false;
      }
-@@ -3064,6 +3101,22 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+@@ -3064,6 +3104,22 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
      }
    }
  
@@ -941,7 +992,7 @@ index 8507755..2ff3121 100644
    if (memexport_used) {
      // Make sure this memexporting draw is ordered with other work using shared
      // memory as a UAV.
-@@ -3268,6 +3321,9 @@ bool D3D12CommandProcessor::IssueCopy() {
+@@ -3268,6 +3324,9 @@ bool D3D12CommandProcessor::IssueCopy() {
    if (!BeginSubmission(true)) {
      return false;
    }
@@ -951,7 +1002,7 @@ index 8507755..2ff3121 100644
    ReadbackResolveMode readback_mode = GetReadbackResolveMode(REXCVAR_GET(d3d12_readback_resolve));
    const bool gameplay_state_active = IsGameplayStateActive(kernel_state_);
    // The app layer arms this around CPU screenshot grabs (Skate 3 photo flow);
-@@ -4404,11 +4460,18 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
+@@ -4404,11 +4463,18 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
    }
  
    // Conversion to Direct3D 12 normalized device coordinates.
@@ -992,6 +1043,25 @@ index f9d66f5..9c3a74d 100644
        default:
          assert_unhandled_case(header.command);
          break;
+diff --git a/src/graphics/d3d12/render_target_cache.cpp b/src/graphics/d3d12/render_target_cache.cpp
+index ecd5ef8..5fc0fe2 100644
+--- a/src/graphics/d3d12/render_target_cache.cpp
++++ b/src/graphics/d3d12/render_target_cache.cpp
+@@ -1097,6 +1097,14 @@ bool D3D12RenderTargetCache::Update(bool is_rasterization_done,
+   return true;
+ }
+ 
++ID3D12Resource* D3D12RenderTargetCache::GetLastUpdateColorTarget() const {
++  if (GetPath() != Path::kHostRenderTargets) {
++    return nullptr;
++  }
++  const RenderTarget* render_target = last_update_accumulated_render_targets()[1];
++  return render_target ? static_cast<const D3D12RenderTarget*>(render_target)->resource() : nullptr;
++}
++
+ void D3D12RenderTargetCache::WriteEdramRawSRVDescriptor(D3D12_CPU_DESCRIPTOR_HANDLE handle) {
+   const ui::d3d12::D3D12Provider& provider = command_processor_.GetD3D12Provider();
+   ID3D12Device* device = provider.GetDevice();
 diff --git a/src/graphics/d3d12/scene_motion.cpp b/src/graphics/d3d12/scene_motion.cpp
 new file mode 100644
 index 0000000..58c5199
@@ -1493,10 +1563,10 @@ index 0000000..58c5199
 +}  // namespace rex::graphics::d3d12
 diff --git a/src/graphics/d3d12/scene_output.cpp b/src/graphics/d3d12/scene_output.cpp
 new file mode 100644
-index 0000000..3895226
+index 0000000..1c7ad89
 --- /dev/null
 +++ b/src/graphics/d3d12/scene_output.cpp
-@@ -0,0 +1,529 @@
+@@ -0,0 +1,602 @@
 +/**
 + * @file        graphics/d3d12/scene_output.cpp
 + * @brief       Output image of the scene upscaler (see scene_upscaler.h)
@@ -1507,6 +1577,7 @@ index 0000000..3895226
 +#include <algorithm>
 +#include <array>
 +#include <cmath>
++#include <utility>
 +
 +#include <rex/graphics/d3d12/command_processor.h>
 +#include <rex/graphics/d3d12/scene_motion.h>
@@ -1625,6 +1696,9 @@ index 0000000..3895226
 +                                                      submission_current_);
 +    }
 +  }
++  for (Microsoft::WRL::ComPtr<ID3D12Resource>& copy : scene_output_.color_copies) {
++    DeleteAfterSubmission(copy);
++  }
 +  DeleteAfterSubmission(scene_output_.color);
 +  DeleteAfterSubmission(scene_output_.depth);
 +  scene_output_ = SceneOutput();
@@ -1683,6 +1757,65 @@ index 0000000..3895226
 +      register_file_->values[XE_GPU_REG_RB_COPY_DEST_BASE] & 0x1FFFFFFF;
 +  scene_output_.copy_swaps_red_and_blue = bool(copy_dest_info.copy_dest_swap);
 +  scene_output_.copy_outdated = true;
++}
++
++void D3D12CommandProcessor::CopySceneColor(SceneColorCopy copy) {
++  const size_t index = size_t(copy) - size_t(SceneColorCopy::kBeforeEffects);
++  Microsoft::WRL::ComPtr<ID3D12Resource>& texture = scene_output_.color_copies[index];
++  scene_output_.color_copied[index] = false;
++  // The size of the scene is known from the previous frames.
++  const uint32_t width = scene_output_.inputs.render_width;
++  const uint32_t height = scene_output_.inputs.render_height;
++  if (!scene_output_.color || !width || !height) {
++    return;
++  }
++  ID3D12Resource* source = render_target_cache_->GetLastUpdateColorTarget();
++  if (!source) {
++    return;
++  }
++  const D3D12_RESOURCE_DESC source_desc = source->GetDesc();
++  if (source_desc.Format != kSceneFormat || source_desc.SampleDesc.Count != 1 ||
++      source_desc.Width < width || source_desc.Height < height) {
++    return;
++  }
++  if (texture) {
++    const D3D12_RESOURCE_DESC desc = texture->GetDesc();
++    if (desc.Width != width || desc.Height != height) {
++      DeleteAfterSubmission(texture);
++    }
++  }
++  if (!texture) {
++    const ui::d3d12::D3D12Provider& provider = GetD3D12Provider();
++    D3D12_RESOURCE_DESC desc = {};
++    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
++    desc.Width = width;
++    desc.Height = height;
++    desc.DepthOrArraySize = 1;
++    desc.MipLevels = 1;
++    desc.Format = kSceneFormat;
++    desc.SampleDesc.Count = 1;
++    if (FAILED(provider.GetDevice()->CreateCommittedResource(
++            &ui::d3d12::util::kHeapPropertiesDefault, provider.GetHeapFlagCreateNotZeroed(), &desc,
++            kSceneReadState, nullptr, IID_PPV_ARGS(&texture)))) {
++      return;
++    }
++  }
++  ID3D12Resource* destination = texture.Get();
++  PushTransitionBarrier(source, D3D12_RESOURCE_STATE_RENDER_TARGET,
++                        D3D12_RESOURCE_STATE_COPY_SOURCE);
++  PushTransitionBarrier(destination, kSceneReadState, D3D12_RESOURCE_STATE_COPY_DEST);
++  SubmitBarriers();
++  D3D12_TEXTURE_COPY_LOCATION destination_location = {};
++  destination_location.pResource = destination;
++  D3D12_TEXTURE_COPY_LOCATION source_location = {};
++  source_location.pResource = source;
++  const D3D12_BOX box = {0, 0, 0, width, height, 1};
++  deferred_command_list_.D3DCopyTextureRegion(&destination_location, 0, 0, 0, &source_location,
++                                              &box);
++  PushTransitionBarrier(source, D3D12_RESOURCE_STATE_COPY_SOURCE,
++                        D3D12_RESOURCE_STATE_RENDER_TARGET);
++  PushTransitionBarrier(destination, D3D12_RESOURCE_STATE_COPY_DEST, kSceneReadState);
++  scene_output_.color_copied[index] = true;
 +}
 +
 +void D3D12CommandProcessor::UpdateSceneOutputCopyBinding(const D3D12Shader* pixel_shader) {
@@ -1763,6 +1896,8 @@ index 0000000..3895226
 +  scene_output_.active = false;
 +  scene_output_.composited = false;
 +  scene_output_.copy_address = 0;
++  const std::array<bool, 2> color_copied =
++      std::exchange(scene_output_.color_copied, std::array<bool, 2>{});
 +  if (render_target_cache_->GetPath() != RenderTargetCache::Path::kHostRenderTargets) {
 +    return;
 +  }
@@ -1810,6 +1945,14 @@ index 0000000..3895226
 +  inputs.device = device;
 +  inputs.color = color;
 +  inputs.depth = depth;
++  // Copies from before a change of the size are not used.
++  const bool same_size = inputs.render_width == request.render_width &&
++                         inputs.render_height == request.render_height;
++  const auto get_color_copy = [&](size_t index) {
++    return same_size && color_copied[index] ? scene_output_.color_copies[index].Get() : nullptr;
++  };
++  inputs.color_before_effects = get_color_copy(0);
++  inputs.color_after_effects = get_color_copy(1);
 +  const std::optional<SceneCameraChange> camera_change = upscaler.GetCameraChange();
 +  inputs.object_motion =
 +      scene_motion_

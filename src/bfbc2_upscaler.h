@@ -7,13 +7,13 @@
 #include <memory>
 #include <string>
 
+#include <rex/ui/presenter.h>
 #include <rex/ui/window_listener.h>
+
+#include "bfbc2_scene_frame.h"
 
 namespace rex {
 class Runtime;
-namespace graphics {
-class SceneUpscaler;
-}
 namespace ui {
 class Window;
 }
@@ -27,8 +27,10 @@ class WindowSize final : public rex::ui::WindowListener {
   void Set(uint32_t width, uint32_t height) {
     size_.store((uint64_t(width) << 32) | height, std::memory_order_relaxed);
   }
-  uint32_t width() const { return uint32_t(size_.load(std::memory_order_relaxed) >> 32); }
-  uint32_t height() const { return uint32_t(size_.load(std::memory_order_relaxed)); }
+  UpscaleSize Get() const {
+    const uint64_t size = size_.load(std::memory_order_relaxed);
+    return {uint32_t(size >> 32), uint32_t(size)};
+  }
 
   void OnResize(rex::ui::UISetupEvent& e) override;
 
@@ -36,8 +38,11 @@ class WindowSize final : public rex::ui::WindowListener {
   std::atomic<uint64_t> size_{0};
 };
 
-// Upscales the game's 3D scene with AMD FSR 3.1 or FSR 4 (the setting
-// bfbc2_upscaler), leaving the HUD sharp at the size of the window.
+// Upscaling to the size of the window (the setting bfbc2_upscaler):
+//  - FSR 3.1 and FSR 4 upscale the 3D scene, and leave the HUD sharp. They are
+//    only for Direct3D 12.
+//  - FSR 1 upscales the finished image. It's also used for images without a 3D
+//    scene, such as menus and films, and wherever the others can't be used.
 class Upscaler final {
  public:
   Upscaler();
@@ -47,31 +52,25 @@ class Upscaler final {
   void Start(rex::Runtime& runtime, rex::ui::Window& window);
   void Shutdown();
 
-  // What is being used now, or why it can't be used, for the settings menu.
-  // Empty if upscaling is off.
+  // What is being used now, or why something else is used than what was chosen,
+  // for the settings menu. Empty if nothing is known yet.
   static std::string GetStatus();
 
  private:
+  void ConfigurePresenter();
+
+  rex::ui::Presenter* presenter_ = nullptr;
+  // The presenter's own settings, for when upscaling is off.
+  rex::ui::Presenter::GuestOutputPaintConfig default_config_;
   rex::ui::Window* window_ = nullptr;
   WindowSize window_size_;
   std::unique_ptr<rex::graphics::SceneUpscaler> scene_upscaler_;
 };
 
-// Null if this build or platform has no FSR runtime. The window size must
-// outlive the upscaler.
+// In builds with BFBC2_HAS_FSR. The window size must outlive the upscaler.
 std::unique_ptr<rex::graphics::SceneUpscaler> CreateFsrUpscaler(const WindowSize& window_size);
 
+// The status of the FSR upscaler of the 3D scene.
 void SetUpscalerStatus(std::string status);
-
-// The size of the output image: the largest one of the scene's shape in the
-// window, but not smaller than the scene and not larger than 3 times its size,
-// which is the most that FSR is made for.
-struct UpscaleSize {
-  uint32_t width = 0;
-  uint32_t height = 0;
-  bool operator==(const UpscaleSize&) const = default;
-};
-UpscaleSize GetUpscaleSize(uint32_t render_width, uint32_t render_height, uint32_t window_width,
-                           uint32_t window_height);
 
 }  // namespace bfbc2

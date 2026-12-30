@@ -13,6 +13,8 @@ if(WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
     add_compile_options(-msse4.1)
 endif()
 
+# FSR 1 in the presenter (docs/Implementation/Upscaling.md).
+set(REXGLUE_ENABLE_SPATIAL_FSR ON)
 include(generated/rexglue.cmake)
 
 option(BFBC2_ENABLE_REGPU "Build the experimental ReGPU graphics system (Windows AMD64, D3D12)" OFF)

@@ -8,6 +8,7 @@
 namespace bfbc2 {
 namespace {
 
+using rex::graphics::SceneColorCopy;
 using rex::graphics::SceneDrawRole;
 
 // RB_SURFACE_INFO: the pitch in pixels and the sample count (0 is 1x).
@@ -35,6 +36,7 @@ constexpr uint32_t kCopySourceMask = 0x7;
 constexpr uint32_t kCopySourceDepth = 4;
 
 constexpr uint32_t kDepthControlStencilEnable = 0x1;
+constexpr uint32_t kDepthControlDepthWrite = 0x4;
 
 // The first word of a texture fetch constant has the type in the lowest bits;
 // the second has the address in 4 KB pages from bit 12.
@@ -143,6 +145,22 @@ std::optional<SceneCameraView> DecodeSceneCamera(std::span<const uint32_t> const
   return DecodeRows(constants.subspan(16, 16), constants.subspan(36, 4), z_scale, z_offset);
 }
 
+UpscaleSize GetUpscaleSize(const UpscaleSize& render, const UpscaleSize& window) {
+  if (window.width <= render.width || window.height <= render.height) {
+    return render;
+  }
+  if (window.width >= render.width * 3 && window.height >= render.height * 3) {
+    return {render.width * 3, render.height * 3};
+  }
+  const auto scale = [](uint32_t value, uint32_t to, uint32_t from) {
+    return uint32_t((uint64_t(value) * to + from / 2) / from);
+  };
+  if (uint64_t(window.width) * render.height > uint64_t(window.height) * render.width) {
+    return {scale(window.height, render.width, render.height), window.height};
+  }
+  return {window.width, scale(window.width, render.height, render.width)};
+}
+
 rex::graphics::SceneCameraChange GetCameraChange(const SceneCameraView& previous,
                                                  const SceneCameraView& current) {
   // The current x, y and w are along these axes from the current eye.
@@ -200,6 +218,21 @@ SceneDrawRole SceneFrameTracker::OnDraw(const rex::graphics::GuestDrawObservatio
       camera_ = DecodeSceneCamera(
           std::span(draw.shader_float_constants, size_t(draw.shader_float_constant_count) * 4),
           draw.viewport);
+    }
+    color_copy_ = SceneColorCopy::kNone;
+    if (full_scene) {
+      const bool writes_depth = (draw.rb_depthcontrol & kDepthControlDepthWrite) != 0;
+      if (z_scale == -1.0f && z_offset == 1.0f) {
+        stage_ = Stage::kFog;
+      } else if (stage_ == Stage::kFog && !writes_depth) {
+        stage_ = Stage::kEffects;
+        color_copy_ = SceneColorCopy::kBeforeEffects;
+      } else if (stage_ == Stage::kFog) {
+        stage_ = Stage::kWeapon;
+      } else if (stage_ == Stage::kEffects && writes_depth) {
+        stage_ = Stage::kWeapon;
+        color_copy_ = SceneColorCopy::kAfterEffects;
+      }
     }
     return SceneDrawRole::kScene;
   }

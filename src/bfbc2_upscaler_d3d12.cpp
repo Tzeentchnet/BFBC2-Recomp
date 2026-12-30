@@ -110,7 +110,9 @@ class FfxLibrary {
 
 // Finds where everything was in the previous frame. The motion of the objects is
 // known for almost all that is drawn; the rest is taken as a part of a world
-// that stands still while the camera moves.
+// that stands still while the camera moves. Also finds where smoke and other
+// see-through effects have changed the color of what is behind them: their own
+// motion is not known, so that the history is of little use there.
 constexpr char kMotionShader[] = R"(
 cbuffer Constants : register(b0) {
   // The rows of SceneCameraChange.
@@ -124,10 +126,19 @@ cbuffer Constants : register(b0) {
   float no_object_motion;
   uint has_previous;
   uint has_object_motion;
+  uint has_effects;
 };
 Texture2D<float> depth_texture : register(t0);
 Texture2D<float2> object_motion_texture : register(t1);
+Texture2D<float4> before_effects_texture : register(t2);
+Texture2D<float4> after_effects_texture : register(t3);
 RWTexture2D<float2> motion_texture : register(u0);
+RWTexture2D<unorm float> reactive_texture : register(u1);
+
+float3 LoadCompressed(Texture2D<float4> color_texture, uint2 pixel) {
+  float3 color = max(color_texture[pixel].rgb, 0.0);
+  return color / (1.0 + max(color.r, max(color.g, color.b)));
+}
 
 [numthreads(8, 8, 1)]
 void main(uint2 pixel : SV_DispatchThreadID) {
@@ -149,6 +160,15 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     }
   }
   motion_texture[pixel] = motion;
+
+  float reactive = 0.0;
+  if (has_effects) {
+    float3 change = abs(LoadCompressed(after_effects_texture, pixel) -
+                        LoadCompressed(before_effects_texture, pixel));
+    // More than 0.9 shows the pixels of the smaller image.
+    reactive = min(2.0 * max(change.r, max(change.g, change.b)), 0.9);
+  }
+  reactive_texture[pixel] = reactive;
 }
 )";
 
@@ -161,6 +181,7 @@ struct MotionConstants {
   float no_object_motion;
   uint32_t has_previous;
   uint32_t has_object_motion;
+  uint32_t has_effects;
 };
 constexpr UINT kMotionConstantCount = sizeof(MotionConstants) / sizeof(uint32_t);
 
@@ -178,20 +199,25 @@ class MotionPass {
     desc.Height = height;
     desc.DepthOrArraySize = 1;
     desc.MipLevels = 1;
-    desc.Format = DXGI_FORMAT_R16G16_FLOAT;
     desc.SampleDesc.Count = 1;
     desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-    motion_.Reset();
-    return SUCCEEDED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
-                                                     kReadState, nullptr,
-                                                     IID_PPV_ARGS(&motion_)));
+    const auto create = [&](DXGI_FORMAT format, ComPtr<ID3D12Resource>& texture) {
+      desc.Format = format;
+      texture.Reset();
+      return SUCCEEDED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+                                                       kReadState, nullptr,
+                                                       IID_PPV_ARGS(&texture)));
+    };
+    return create(DXGI_FORMAT_R16G16_FLOAT, motion_) && create(DXGI_FORMAT_R8_UNORM, reactive_);
   }
 
   void Release() { *this = MotionPass(); }
 
-  // Leaves the motion texture in kReadState.
-  void Record(ID3D12Device* device, ID3D12GraphicsCommandList* list, ID3D12Resource* depth,
-              ID3D12Resource* object_motion, const MotionConstants& constants) {
+  // Leaves the textures in kReadState.
+  void Record(const rex::graphics::SceneUpscaleInputsD3D12& inputs,
+              const MotionConstants& constants) {
+    ID3D12Device* device = inputs.device;
+    ID3D12GraphicsCommandList* list = inputs.command_list;
     // The textures may be other ones in each frame.
     const UINT slot = next_slot_++ % kSlotCount;
     D3D12_CPU_DESCRIPTOR_HANDLE cpu = heap_->GetCPUDescriptorHandleForHeapStart();
@@ -199,16 +225,23 @@ class MotionPass {
     D3D12_GPU_DESCRIPTOR_HANDLE gpu = heap_->GetGPUDescriptorHandleForHeapStart();
     gpu.ptr += UINT64(slot) * kDescriptorCount * descriptor_size_;
     D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
-    srv.Format = DXGI_FORMAT_R32_FLOAT;
     srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
     srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     srv.Texture2D.MipLevels = 1;
-    device->CreateShaderResourceView(depth, &srv, cpu);
-    cpu.ptr += descriptor_size_;
-    srv.Format = DXGI_FORMAT_R16G16_FLOAT;
-    device->CreateShaderResourceView(object_motion, &srv, cpu);
-    cpu.ptr += descriptor_size_;
-    device->CreateUnorderedAccessView(motion_.Get(), nullptr, nullptr, cpu);
+    const auto create_srv = [&](ID3D12Resource* texture, DXGI_FORMAT format) {
+      srv.Format = format;
+      device->CreateShaderResourceView(texture, &srv, cpu);
+      cpu.ptr += descriptor_size_;
+    };
+    create_srv(inputs.depth, DXGI_FORMAT_R32_FLOAT);
+    create_srv(inputs.object_motion, DXGI_FORMAT_R16G16_FLOAT);
+    create_srv(inputs.color_before_effects, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    create_srv(inputs.color_after_effects ? inputs.color_after_effects : inputs.color,
+               DXGI_FORMAT_R16G16B16A16_FLOAT);
+    for (ID3D12Resource* texture : {motion_.Get(), reactive_.Get()}) {
+      device->CreateUnorderedAccessView(texture, nullptr, nullptr, cpu);
+      cpu.ptr += descriptor_size_;
+    }
 
     Transition(list, kReadState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
@@ -222,11 +255,15 @@ class MotionPass {
   }
 
   ID3D12Resource* motion() const { return motion_.Get(); }
+  // 0 to 0.9: how little the history should be used.
+  ID3D12Resource* reactive() const { return reactive_.Get(); }
 
  private:
   // More than the frames that the GPU can be behind.
   static constexpr UINT kSlotCount = 8;
-  static constexpr UINT kDescriptorCount = 3;
+  static constexpr UINT kTextureCount = 4;
+  static constexpr UINT kOutputCount = 2;
+  static constexpr UINT kDescriptorCount = kTextureCount + kOutputCount;
 
   bool CreatePipeline(ID3D12Device* device) {
     ComPtr<ID3DBlob> shader, errors;
@@ -239,10 +276,10 @@ class MotionPass {
     }
     D3D12_DESCRIPTOR_RANGE ranges[2] = {};
     ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    ranges[0].NumDescriptors = 2;
+    ranges[0].NumDescriptors = kTextureCount;
     ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-    ranges[1].NumDescriptors = 1;
-    ranges[1].OffsetInDescriptorsFromTableStart = 2;
+    ranges[1].NumDescriptors = kOutputCount;
+    ranges[1].OffsetInDescriptorsFromTableStart = kTextureCount;
     D3D12_ROOT_PARAMETER parameters[2] = {};
     parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     parameters[0].Constants.Num32BitValues = kMotionConstantCount;
@@ -275,19 +312,22 @@ class MotionPass {
 
   void Transition(ID3D12GraphicsCommandList* list, D3D12_RESOURCE_STATES before,
                   D3D12_RESOURCE_STATES after) {
-    D3D12_RESOURCE_BARRIER barrier = {};
-    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    barrier.Transition.pResource = motion_.Get();
-    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-    barrier.Transition.StateBefore = before;
-    barrier.Transition.StateAfter = after;
-    list->ResourceBarrier(1, &barrier);
+    D3D12_RESOURCE_BARRIER barriers[kOutputCount] = {};
+    barriers[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barriers[0].Transition.pResource = motion_.Get();
+    barriers[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barriers[0].Transition.StateBefore = before;
+    barriers[0].Transition.StateAfter = after;
+    barriers[1] = barriers[0];
+    barriers[1].Transition.pResource = reactive_.Get();
+    list->ResourceBarrier(kOutputCount, barriers);
   }
 
   ComPtr<ID3D12RootSignature> root_signature_;
   ComPtr<ID3D12PipelineState> pipeline_;
   ComPtr<ID3D12DescriptorHeap> heap_;
   ComPtr<ID3D12Resource> motion_;
+  ComPtr<ID3D12Resource> reactive_;
   UINT descriptor_size_ = 0;
   UINT next_slot_ = 0;
 };
@@ -303,6 +343,8 @@ class FsrUpscaler final : public rex::graphics::SceneUpscaler {
     }
     return frame_.OnDraw(draw);
   }
+
+  rex::graphics::SceneColorCopy GetColorCopy() const override { return frame_.color_copy(); }
 
   bool OnResolve(const rex::graphics::GuestResolveObservation& resolve) override {
     return enabled_ && frame_.OnResolve(resolve);
@@ -327,11 +369,8 @@ class FsrUpscaler final : public rex::graphics::SceneUpscaler {
     if (mode != mode_) {
       mode_ = mode;
       failed_ = false;
-      if (mode == "off") {
-        SetUpscalerStatus("");
-      }
     }
-    enabled_ = mode != "off" && !failed_;
+    enabled_ = (mode == "fsr" || mode == "fsr3") && !failed_;
   }
 
   bool IsEnabled() const override { return enabled_; }
@@ -361,8 +400,7 @@ class FsrUpscaler final : public rex::graphics::SceneUpscaler {
   bool PrepareD3D12(ID3D12Device* device, rex::graphics::SceneUpscaleRequest& request,
                     void (*await_gpu_idle)(void* context), void* context) override {
     const UpscaleSize render = {request.render_width, request.render_height};
-    const UpscaleSize wanted = GetUpscaleSize(render.width, render.height, window_size_.width(),
-                                              window_size_.height());
+    const UpscaleSize wanted = GetUpscaleSize(render, window_size_.Get());
     const bool debug = REXCVAR_GET(bfbc2_upscaler_debug_view);
     const Clock::time_point now = Clock::now();
     if (wanted != wanted_) {
@@ -396,14 +434,14 @@ class FsrUpscaler final : public rex::graphics::SceneUpscaler {
     constants.jitter = jitter_;
     constants.has_object_motion = inputs.object_motion != nullptr;
     constants.no_object_motion = inputs.kNoObjectMotion;
+    constants.has_effects = inputs.color_before_effects != nullptr;
     if (!reset) {
       constants.has_previous = 1;
       constants.depth_offset = camera->depth_offset;
       constants.depth_scale = camera->depth_scale;
       constants.camera_change = *camera_change;
     }
-    motion_pass_.Record(inputs.device, inputs.command_list, inputs.depth, inputs.object_motion,
-                        constants);
+    motion_pass_.Record(inputs, constants);
 
     ffxDispatchDescUpscale dispatch = {};
     dispatch.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
@@ -414,6 +452,10 @@ class FsrUpscaler final : public rex::graphics::SceneUpscaler {
         ffxApiGetResourceDX12(inputs.depth, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
     dispatch.motionVectors =
         ffxApiGetResourceDX12(motion_pass_.motion(), FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
+    dispatch.reactive =
+        ffxApiGetResourceDX12(motion_pass_.reactive(), FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
+    // Without this one too, the outlines of what was behind stay visible in smoke.
+    dispatch.transparencyAndComposition = dispatch.reactive;
     dispatch.output = ffxApiGetResourceDX12(inputs.output, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
     dispatch.jitterOffset = {jitter_[0], jitter_[1]};
     dispatch.motionVectorScale = {1.0f, 1.0f};
@@ -433,7 +475,7 @@ class FsrUpscaler final : public rex::graphics::SceneUpscaler {
     const ffxReturnCode_t result = ffx_.dispatch(&context_, &dispatch.header);
     if (result != FFX_API_RETURN_OK) {
       REXLOG_ERROR("FSR could not upscale a frame (error {})", result);
-      SetUpscalerStatus("FSR has failed and was turned off");
+      SetUpscalerStatus("FSR 1, because the newer FSR has failed");
       failed_ = true;
     }
   }
@@ -474,7 +516,7 @@ class FsrUpscaler final : public rex::graphics::SceneUpscaler {
     context_mode_ = mode_;
     context_debug_ = debug;
     if (!ffx_.Load()) {
-      SetUpscalerStatus("FSR needs amd_fidelityfx_loader_dx12.dll beside the game");
+      SetUpscalerStatus("FSR 1, because amd_fidelityfx_loader_dx12.dll is missing");
       return false;
     }
 
@@ -513,7 +555,7 @@ class FsrUpscaler final : public rex::graphics::SceneUpscaler {
     ffxReturnCode_t result = ffx_.create_context(&context_, &create.header, nullptr);
     if (result != FFX_API_RETURN_OK) {
       REXLOG_ERROR("Cannot create the FSR upscaler (error {})", result);
-      SetUpscalerStatus("FSR cannot be used with this graphics card or driver");
+      SetUpscalerStatus("FSR 1, because the graphics card or its driver cannot use a newer one");
       context_ = nullptr;
       return false;
     }
@@ -523,7 +565,7 @@ class FsrUpscaler final : public rex::graphics::SceneUpscaler {
         ffx_.query(&context_, &version.header) == FFX_API_RETURN_OK && version.versionName;
 
     if (!motion_pass_.Create(device, render.width, render.height)) {
-      SetUpscalerStatus("The upscaler could not create its textures");
+      SetUpscalerStatus("FSR 1, because there is not enough graphics memory for a newer one");
       return false;
     }
 

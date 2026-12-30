@@ -50,6 +50,7 @@ $SdkPatches = [ordered]@{
     "rexglue-shader-storage-progress.patch" = "ReXGlue shader storage progress"
     "rexglue-xam-content-root-name.patch" = "ReXGlue saved-content root name copy"
     "rexglue-scene-upscaler.patch" = "ReXGlue scene upscaler"
+    "rexglue-presenter-fsr1.patch" = "ReXGlue presenter FSR 1 without the FidelityFX SDK"
 }
 
 function Invoke-Git {
