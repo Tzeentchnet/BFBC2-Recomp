@@ -147,6 +147,10 @@ Measured against official v0.16.1, the likely replacement:
 - The SDK patches have to be reviewed one by one: already fixed upstream, still
   needed, or only for diagnostics.
 
+The port has started in the [`official`](../official) folder, beside the build on
+the fork. [Build on the official SDK](./Implementation/OfficialSdk.md) says what
+it does and what is missing.
+
 ### Side-by-side trial
 
 Done 2026-12-29 with the prebuilt SDK v0.16.1 on an RTX 5070, in a separate
@@ -194,9 +198,13 @@ differ. The 2x values are two runs with a warm cache; 4x is one run.
   SP_02 the difference was about a second, but the graphics driver may have had
   its own cache by then. First-start loading needs its own test.
 
-Not compared yet: AMD hardware, Linux, longer play and fighting, saving, and
-sound (muted). The official SDK also lacks the fork's FSR and CAS output
-filters, which the BFBC2 launcher does not offer.
+These pictures came from starts with a filled shader cache. With an empty one,
+the official Vulkan renderer once kept wrong colours; see
+[First start on Vulkan](./Implementation/OfficialSdk.md#first-start-on-vulkan).
+
+Not compared yet: Linux, longer play and fighting, and sound (muted). The
+official SDK also lacks the fork's FSR and CAS output filters, which the BFBC2
+launcher does not offer.
 
 ## Skate fork update: not adopted
 

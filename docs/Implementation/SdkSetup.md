@@ -5,7 +5,8 @@ PowerShell from the repository root and the Windows AMD64 debug preset.
 
 That pin is due to be replaced; see
 [Leaving the Skate fork](../UpstreamNotes.md#leaving-the-skate-fork). Until
-then, set up the SDK as described here.
+then, set up the SDK as described here. The build that will replace this one is
+described in [Build on the official SDK](./OfficialSdk.md).
 
 ## Supported disc
 

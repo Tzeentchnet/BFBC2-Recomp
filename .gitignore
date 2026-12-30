@@ -6,6 +6,10 @@
 # ReXGlue-generated code
 /generated/*
 !/generated/rexglue.cmake
+/official/generated/
+
+# The prebuilt SDK of official/
+/third_party/rexglue-official/
 
 # Build output
 /out/

@@ -156,6 +156,7 @@ This mode is for renderer bring-up, not normal play or performance claims.
 ## Documentation
 
 - [Setup and SDK initialization](docs/Implementation/SdkSetup.md)
+- [Build on the official SDK](docs/Implementation/OfficialSdk.md) (in progress)
 - [Gameplay and regression testing](docs/Implementation/Testing.md)
 - [Graphics settings and resolution scaling](docs/Implementation/GraphicsSettings.md)
 - [Launcher and in-game settings](docs/Implementation/LauncherAndRuntimeSettings.md)
