@@ -1,6 +1,8 @@
 # Upstream graphics and runtime notes
 
-Last assessed: 2026-12-01 (ReGPU pin moved to `f45bc151`; the Skate SDK fork
+Last assessed: 2026-12-29 (the Skate SDK fork
+[moved 33 commits past the pin](#skate-fork-update-not-adopted-yet); official SDK
+v0.16.1; filed items); 2026-12-01 (ReGPU pin moved to `f45bc151`; the Skate SDK fork
 had not moved past `7eb0faf`); 2026-11-30 ([official SDK v0.12.0](#official-sdk-v0120-not-adopted));
 2026-11-10 (ReGPU integration candidates and
 physical-protection callback ordering);
@@ -17,19 +19,20 @@ the local worktree may have changed since then. See
 
 ## Submitted upstream items
 
-Status as of 2026-11-30:
+Status as of 2026-12-29:
 
 | Item | State | Follow-up |
 | --- | --- | --- |
 | [ReGPU PR #1](https://github.com/zer0ducksgiven/ReGPU/pull/1): native R16 textures | Merged 2026-11-12 | Done 2026-12-01: `regpu-r16-texture.patch` dropped with the move to `f45bc151`; the rollback switch is upstream's `REGPU_NO_NATIVE_R16=1`. |
-| [ReGPU PR #2](https://github.com/zer0ducksgiven/ReGPU/pull/2): stop-and-join lifecycle | Open; rebased and updated 2026-11-30, now mergeable | Changes requested on 2026-11-12; frame-rate numbers [posted 2026-12-01](https://github.com/zer0ducksgiven/ReGPU/pull/2#issuecomment-7308561570); awaiting review; see [ReGPU PR #2 rework](#regpu-pr-2-rework). |
+| [ReGPU PR #2](https://github.com/zer0ducksgiven/ReGPU/pull/2): stop-and-join lifecycle | Open; rebased 2026-11-30, mergeable | Changes requested on 2026-11-12; frame-rate numbers [posted 2026-12-01](https://github.com/zer0ducksgiven/ReGPU/pull/2#issuecomment-7308561570), last commit explained 2026-12-04; no maintainer reply since; awaiting review; see [ReGPU PR #2 rework](#regpu-pr-2-rework). |
 | [ReXGlue #611](https://github.com/rexglue/rexglue-sdk/issues/611): numeric settings apply partial text | Closed, fixed by `5ac3d9f1` | None. |
-| [ReXGlue #612](https://github.com/rexglue/rexglue-sdk/issues/612): Vulkan presenter reuses semaphores | Open, but fixed by `18e458195` on `development` | The commit says `Closes #612`, but only merges into `main` close issues automatically. Close it by hand with a reference to the commit. |
+| [ReXGlue #612](https://github.com/rexglue/rexglue-sdk/issues/612): Vulkan presenter reuses semaphores | Closed 2026-12-04, fixed by `18e458195` | None. |
 | [ReXGlue #613](https://github.com/rexglue/rexglue-sdk/issues/613): physical alias protection changes raw GPU view access | Closed, fixed by `5b8e119` | None. |
-| [ReXGlue #614](https://github.com/rexglue/rexglue-sdk/issues/614): `Allowed(...)` for numeric settings | Open, no maintainer response | Keep watching. |
+| [ReXGlue #614](https://github.com/rexglue/rexglue-sdk/issues/614): `Allowed(...)` for numeric settings | Closed 2026-12-05, fixed by `90f308947` and `a50ef05df` | None. |
 | [ReXGlue #561](https://github.com/rexglue/rexglue-sdk/issues/561): Defender detection of v0.10.0 archive | Closed | None. |
+| [Skate fork PR #26](https://github.com/mchughalex/rexglue-skate3/pull/26): configurable scalar subnormal handling | Open, mergeable | No review or comment yet. |
 
-Nothing has been filed on the Skate fork. The D3D12 queue-fence fix
+Nothing else has been filed on the Skate fork. The D3D12 queue-fence fix
 ([proposal 1](#1-d3d12-queue-fence-result-handling)) has not been filed; it
 must be written by a person under the official SDK's contribution policy.
 
@@ -95,7 +98,7 @@ showed about 22,000 changed lines. The PR is now 26 files, +1,239/-181. The
 [notified command-processor wait](../patches/regpu-command-processor-wait.patch).
 
 Follow-up fixes from a 2026-12-01 review, in BFBC2's patch and pushed to the
-PR as `94aef4f` (no PR comment posted yet): `Stop` returns `bool`, `false` when a guest GPU thread was left
+PR as `94aef4f` (explained in a PR comment on 2026-12-04): `Stop` returns `bool`, `false` when a guest GPU thread was left
 running, so the host keeps its `Host` callbacks valid (BFBC2 does). The timeout
 branch still saves the caches. Guest GPU threads are counted as they start, not
 when `createThread` is called, so a thread the host never creates no longer
@@ -118,7 +121,64 @@ Intel UHD 770 fault in `FrameResources::~FrameResources` that releasing the
 renderer during `Stop` would cover. Its author offered close and frame-rate
 testing once the PR is rebased.
 
+## Skate fork update: not adopted yet
+
+Assessed 2026-12-29. The fork's `skate3-sdk-clean` branch moved from the pin
+`7eb0faf` to `8cc12cdc`, 33 commits dated 2026-12-01 to 2026-12-08. BFBC2 stays
+on the pin until the update has been built and played.
+
+Changes that matter to BFBC2 on Windows:
+
+- `1b587a7e` and `537f5bdb` hand audio credits back to the guest at a steady
+  5.33 ms, instead of in bursts with large audio buffers.
+- `3bdf42a9` reuses freed descriptor ranges and `25cd28af` binds safe root
+  defaults, against AMD device hangs. Both are in the native-render RHI.
+- `00754f77` opens config files by their Unicode path. BFBC2 covers this with
+  [its own manifest](#unicode-paths-on-windows).
+- `fe7ccb05` pins stock ImGui v1.92.5 and drops `RasterizerGamma`, which should
+  make the ImGui fallback commit and gamma patch unnecessary.
+
+Of the first 30 SDK patches, applied in order to `8cc12cdc`, 25 apply. The other
+five have 12 rejected hunks:
+
+| Patch | Rejected hunks | Cause |
+| --- | --- | --- |
+| `rexglue-gameplay-diagnostics.patch` | 2, `function_dispatcher.cpp` | The fork now logs guest state itself (`7dd7f58c`). |
+| `rexglue-graphics-memory-and-readback.patch` | 2, D3D12 and Vulkan `command_processor.cpp` | The D3D12 hunk only changes formatting. |
+| `rexglue-vfs-longest-symbolic-link.patch` | 2, `virtual_file_system.cpp` | The fork has its own longest-match lookup (`203fdeaf`); probably droppable. |
+| `rexglue-runtime-settings-lifecycle.patch` | 3, `cvar.cpp` | Overlaps the new config reading and writing. |
+| `rexglue-silent-audio-pacing.patch` | 3, `audio_system.cpp`, `sdl_audio_system.cpp` | The fork paces the silent driver too (`597e0fbb`); probably droppable. |
+
+`rexglue-xam-content-root-name.patch` applies to `8cc12cdc` as well, because the
+fork still has that defect.
+
+## Unicode paths on Windows
+
+Fixed 2026-12-29. The launcher and the SDK turn paths into narrow strings, which
+Windows encodes in the PC's code page, while toml++ expects UTF-8. With v0.2.0
+in a folder named with an accent, the launcher stopped with "Cannot load BFBC2
+settings" and the game reported that `game_data_root` was missing. With letters
+outside the code page, both ended with an unhandled exception.
+
+[A manifest](../src/bfbc2_utf8.manifest) now makes UTF-8 the code page of the
+game and the launcher, on Windows 10 1903 and later. It covers the SDK and the
+project's own conversions, so the fork's `00754f77` was not ported. Keep the
+manifest after an SDK update, because that commit does not change BFBC2's code.
+Earlier launchers also cut a game folder off at its first accented letter when
+they saved it. Such a config still loads; select the game folder again.
+
 ## Official SDK v0.12.0: not adopted
+
+**Update 2026-12-29, v0.16.1:** the decision stands. Neither v0.16.1 nor
+`development` (`e6b7e0ee`) has the native renderer interface, and the D3D12
+queue-fence defect is still in both. From v0.16.1, the copy of the root name in
+`XamContentCreate` (`87fb6fd0`) is backported as
+`rexglue-xam-content-root-name.patch`. This is a precaution: BFBC2's profile
+save was seen to run on the calling thread, which the defect does not affect.
+The PowerPC codegen fixes in that release do not matter here: the
+generated code uses `mtfsf` only with the full mask 255, and none of `mftbu`,
+`rotld`, `crnot`, `crclr`, `crset` or `crmove`.
+
 
 Assessed 2026-11-30. BFBC2 explicitly stays on the pinned Skate SDK fork
 (`7eb0faf`) and does **not** update to official
@@ -216,6 +276,11 @@ linkcheck, resolve-layout, texture and ucode tests and
 [2026-12-01 smoke runs](./Implementation/Testing.md#regpu-mainline-integration-smoke)
 passed in the game, including a window close through `regpu::Stop`.
 
+On 2026-12-29 ReGPU `main` was still `f45bc151`. The copy inside
+[PGR4-ReGPU](https://github.com/zer0ducksgiven/PGR4-ReGPU) (`715ac0d0`,
+2026-12-13) has newer performance work, such as static geometry in video memory
+and lighter pixel shaders, that is not in ReGPU `main`.
+
 PR #2's line endings were restored to LF on 2026-12-01 (`f798d05`); see
 [ReGPU PR #2 rework](#regpu-pr-2-rework).
 
@@ -268,8 +333,9 @@ the permanent fix is not yet established.
 ### 1. D3D12 queue-fence result handling
 
 **Recommended first PR:** small, generic, and independently demonstrable.
-Still present in v0.12.0 and `development` on 2026-11-30
-(`src/gpu/xenos/d3d12/command_processor.cpp:2963`); no matching issue or PR
+Still present on 2026-12-29 in v0.16.1
+(`src/gpu/xenos/d3d12/command_processor.cpp:3000`), `development` and the Skate
+fork's `8cc12cdc`. On 2026-11-30, checked in v0.12.0, no matching issue or PR
 was found. The fence-completion event is auto-reset and unsignaled, so a
 successful `Signal` leads to an infinite wait on an unarmed event.
 
