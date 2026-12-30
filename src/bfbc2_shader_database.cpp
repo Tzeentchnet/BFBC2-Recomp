@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <bit>
 #include <limits>
+#include <map>
 #include <unordered_set>
+#include <utility>
 
 namespace bfbc2 {
 namespace {
@@ -15,6 +17,10 @@ constexpr size_t kProgramSize = 0x30;
 constexpr size_t kProgramReferenceOffset = 0x20;
 constexpr size_t kProgramKeySize = 0x58;
 constexpr size_t kVertexLayoutSize = 0x59;
+constexpr size_t kVertexLayoutElements = 0x10;
+constexpr size_t kVertexLayoutMaximumElements = 16;
+constexpr size_t kVertexLayoutElementCount = 0x50;
+constexpr size_t kVertexLayoutStrides = 0x55;
 constexpr size_t kTextureFieldSize = 0x80;
 constexpr size_t kVertexElementSize = 12;
 constexpr uint16_t kVertexElementEndStream = 0xFF;
@@ -213,16 +219,14 @@ bool ReadShader(Reader &reader, bool vertex,
 }
 
 bool ReadNamedRecords(Reader &reader, uint32_t maximum_count,
-                      size_t maximum_string_size, bool keep_entries,
+                      size_t maximum_string_size,
                       std::vector<ShaderDatabaseEntry> &entries,
                       std::string_view section, std::string &error) {
   uint32_t count = 0;
   if (!ReadCount(reader, maximum_count, section, count, error)) {
     return false;
   }
-  if (keep_entries) {
-    entries.reserve(count);
-  }
+  entries.reserve(count);
   for (uint32_t index = 0; index < count; ++index) {
     std::string name;
     std::span<const uint8_t> guid_bytes;
@@ -233,12 +237,10 @@ bool ReadNamedRecords(Reader &reader, uint32_t maximum_count,
               std::to_string(reader.cursor());
       return false;
     }
-    if (keep_entries) {
-      ShaderDatabaseEntry entry;
-      entry.name = std::move(name);
-      std::copy(guid_bytes.begin(), guid_bytes.end(), entry.group.begin());
-      entries.push_back(std::move(entry));
-    }
+    ShaderDatabaseEntry entry;
+    entry.name = std::move(name);
+    std::copy(guid_bytes.begin(), guid_bytes.end(), entry.group.begin());
+    entries.push_back(std::move(entry));
   }
   return true;
 }
@@ -476,24 +478,57 @@ bool ParseXenonShaderDatabase(std::span<const uint8_t> input,
   }
 
   uint32_t layout_count = 0;
+  std::span<const uint8_t> layouts;
   if (!ReadCount(reader, limits.maximum_named_records, "vertex-layout",
                  layout_count, error) ||
       !ProductFits(layout_count, kVertexLayoutSize, 0, section_size) ||
-      !reader.Skip(section_size)) {
+      !reader.Bytes(section_size, layouts)) {
     error = "vertex-layout section is truncated";
     return false;
   }
+  std::map<ShaderDatabaseGuid, uint32_t> layout_indices;
+  database.vertex_layouts.reserve(layout_count);
+  for (uint32_t index = 0; index < layout_count; ++index) {
+    const std::span<const uint8_t> record =
+        layouts.subspan(index * kVertexLayoutSize, kVertexLayoutSize);
+    const size_t element_count = record[kVertexLayoutElementCount];
+    if (element_count > kVertexLayoutMaximumElements) {
+      error = "vertex-layout record has too many elements";
+      return false;
+    }
+    MeshVertexLayout layout;
+    layout.stride = record[kVertexLayoutStrides];
+    layout.elements.reserve(element_count);
+    for (size_t element = 0; element < element_count; ++element) {
+      const size_t offset = kVertexLayoutElements + element * 4;
+      layout.elements.push_back({record[offset], record[offset + 1],
+                                 record[offset + 2], record[offset + 3]});
+    }
+    ShaderDatabaseGuid guid{};
+    std::copy_n(record.begin(), guid.size(), guid.begin());
+    layout_indices.emplace(guid, index);
+    database.vertex_layouts.push_back(std::move(layout));
+  }
 
+  std::vector<ShaderDatabaseEntry> fragments;
+  std::vector<ShaderDatabaseEntry> mesh_parts;
   if (!ReadNamedRecords(reader, limits.maximum_entries,
-                        limits.maximum_string_size, true, database.entries,
+                        limits.maximum_string_size, database.entries,
                         "entry", error) ||
       !ReadNamedRecords(reader, limits.maximum_named_records,
-                        limits.maximum_string_size, false, database.entries,
-                        "fragment", error) ||
+                        limits.maximum_string_size, fragments, "fragment",
+                        error) ||
       !ReadNamedRecords(reader, limits.maximum_named_records,
-                        limits.maximum_string_size, false, database.entries,
-                        "mesh-part", error)) {
+                        limits.maximum_string_size, mesh_parts, "mesh-part",
+                        error)) {
     return false;
+  }
+  database.mesh_part_layouts.reserve(mesh_parts.size());
+  for (const ShaderDatabaseEntry &part : mesh_parts) {
+    const auto layout = layout_indices.find(part.group);
+    if (layout != layout_indices.end()) {
+      database.mesh_part_layouts.emplace(FoldPath(part.name), layout->second);
+    }
   }
 
   uint32_t group_count = 0;
@@ -654,6 +689,30 @@ FindShaderDatabaseEntryGroup(const XenonShaderDatabase &database,
   }
   group = &*found;
   return ShaderDatabaseEntryStatus::kSuccess;
+}
+
+const MeshVertexLayout *
+FindMeshVertexLayout(const XenonShaderDatabase &database,
+                     std::string_view mesh_path,
+                     std::string_view subset_name) {
+  constexpr std::string_view kDataSuffix = "_data.res";
+  std::string prefix = FoldPath(mesh_path);
+  if (prefix.ends_with(kDataSuffix)) {
+    prefix.resize(prefix.size() - kDataSuffix.size());
+  }
+  prefix += '/';
+  prefix += FoldPath(subset_name);
+  // Instanced models only have the second variant.
+  for (const std::string_view variant :
+       {std::string_view("/standard"),
+        std::string_view("/streaminstancinghalf")}) {
+    const auto part =
+        database.mesh_part_layouts.find(prefix + std::string(variant));
+    if (part != database.mesh_part_layouts.end()) {
+      return &database.vertex_layouts[part->second];
+    }
+  }
+  return nullptr;
 }
 
 bool ParseShaderParameterTextures(std::span<const uint8_t> block,

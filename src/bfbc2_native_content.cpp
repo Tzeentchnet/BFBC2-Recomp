@@ -32,8 +32,9 @@ namespace {
 
 constexpr std::array<uint8_t, 8> kCacheMagic{'B', 'F', 'N', 'R',
                                               'C', '0', '0', '1'};
-// Version 2 added StaticMeshVertex::texcoord1 and its subset flag.
-constexpr uint32_t kCacheVersion = 2;
+// Version 2 added StaticMeshVertex::texcoord1 and its subset flag. Version 3
+// decodes meshes with their declared vertex layouts and has no BC5 textures.
+constexpr uint32_t kCacheVersion = 3;
 constexpr size_t kCachedVertexFloats = 7;
 constexpr size_t kCacheHeaderSize = 56;
 constexpr size_t kMaximumCacheSubresources = 1024;
@@ -199,6 +200,8 @@ struct AssetKey {
   std::string resource_path;
   std::string resource_type;
   uint64_t expected_payload_identity = 0;
+  // Meshes only.
+  std::vector<StaticMeshLayout> layouts;
 
   bool operator==(const AssetKey &) const = default;
 };
@@ -211,6 +214,15 @@ uint64_t HashAssetKey(const AssetKey &key, uint64_t source_revision) {
   HashString(hash, key.resource_path);
   HashString(hash, key.resource_type);
   HashU64(hash, key.expected_payload_identity);
+  for (const StaticMeshLayout &layout : key.layouts) {
+    constexpr uint8_t kNoOffset = 0xFF;
+    const std::array<uint8_t, 5> fields{
+        layout.stride, layout.position_offset,
+        static_cast<uint8_t>(layout.float_position ? 1 : 0),
+        layout.texcoord_offset.value_or(kNoOffset),
+        layout.texcoord1_offset.value_or(kNoOffset)};
+    hash = HashBytes(fields, hash);
+  }
   HashU64(hash, source_revision);
   return hash;
 }
@@ -402,7 +414,7 @@ bool DeserializeTexture(std::span<const uint8_t> body,
   uint32_t subresource_count = 0;
   DecodedTexture parsed;
   if (!reader.U32(format) ||
-      format > static_cast<uint32_t>(BlockTextureFormat::kBC5) ||
+      format > static_cast<uint32_t>(BlockTextureFormat::kBC3) ||
       !reader.U32(parsed.width) || !reader.U32(parsed.height) ||
       !reader.U32(parsed.mip_count) || !reader.U32(parsed.array_size) ||
       !reader.U32(subresource_count) ||
@@ -868,8 +880,8 @@ struct NativeContentStore::Impl {
       auto mesh = std::make_shared<StaticMesh>();
       StaticMeshDecodeStatus decode_status =
           StaticMeshDecodeStatus::kMalformed;
-      if (!DecodeXenonStaticMesh(bytes, document, *mesh, result.error,
-                                 &decode_status)) {
+      if (!DecodeXenonStaticMesh(bytes, document, entry.key.layouts, *mesh,
+                                 result.error, &decode_status)) {
         result.status = decode_status == StaticMeshDecodeStatus::kUnsupported
                             ? NativeContentStatus::kUnsupported
                             : NativeContentStatus::kFailed;
@@ -1030,7 +1042,8 @@ struct NativeContentStore::Impl {
   }
 
   template <typename Request>
-  Request MakeRequest(const SceneAssetIdentity &identity, AssetKind kind) {
+  Request MakeRequest(const SceneAssetIdentity &identity, AssetKind kind,
+                      std::span<const StaticMeshLayout> layouts = {}) {
     Request result;
     AssetKey key;
     key.kind = kind;
@@ -1038,6 +1051,7 @@ struct NativeContentStore::Impl {
     key.resource_path = FoldPath(identity.resource_path);
     key.resource_type = FoldPath(identity.resource_type);
     key.expected_payload_identity = identity.payload_identity;
+    key.layouts.assign(layouts.begin(), layouts.end());
 
     const std::string expected_type =
         kind == AssetKind::kMesh ? "meshdata" : "xenontexture";
@@ -1206,8 +1220,10 @@ void NativeContentStore::Shutdown() {
 }
 
 NativeMeshRequest
-NativeContentStore::RequestMesh(const SceneAssetIdentity &identity) {
-  return impl_->MakeRequest<NativeMeshRequest>(identity, AssetKind::kMesh);
+NativeContentStore::RequestMesh(const SceneAssetIdentity &identity,
+                                std::span<const StaticMeshLayout> layouts) {
+  return impl_->MakeRequest<NativeMeshRequest>(identity, AssetKind::kMesh,
+                                               layouts);
 }
 
 NativeTextureRequest

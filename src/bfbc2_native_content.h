@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -76,7 +77,9 @@ public:
              const NativeContentConfig &config = {});
   void Shutdown();
 
-  NativeMeshRequest RequestMesh(const SceneAssetIdentity &identity);
+  // `layouts` holds the declared vertex layout of every subset of the mesh.
+  NativeMeshRequest RequestMesh(const SceneAssetIdentity &identity,
+                                std::span<const StaticMeshLayout> layouts);
   NativeTextureRequest RequestTexture(const SceneAssetIdentity &identity);
   NativeContentStats stats() const;
   std::vector<std::string> DrainDiagnostics();

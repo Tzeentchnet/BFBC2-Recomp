@@ -58,8 +58,14 @@ std::vector<uint8_t> MakeMesh() {
   bytes.push_back(0);
   bytes.push_back(0);
   AppendU16BigEndian(bytes, 0);
-  bytes.push_back(0xA5);
-  bytes.insert(bytes.end(), 28, 0xCC);
+  AppendU32BigEndian(bytes, 1);
+  bytes.push_back(0);
+  AppendU32BigEndian(bytes, 0);
+  AppendU32BigEndian(bytes, 0);
+  AppendU32BigEndian(bytes, 0);
+  AppendU32BigEndian(bytes, 24);
+  AppendU32BigEndian(bytes, 6);
+  AppendU32BigEndian(bytes, 0);
   const std::array<uint16_t, 12> vertices{
       0x3C00, 0x0000, 0x0000, 0x3C00, 0x0000, 0x3C00,
       0x0000, 0x3C00, 0x0000, 0x0000, 0x3C00, 0x3C00};
@@ -175,10 +181,11 @@ MakePackageView(const std::filesystem::path &archive_path) {
 
 bfbc2::NativeMeshRequest
 WaitForMesh(bfbc2::NativeContentStore &store,
-            const bfbc2::SceneAssetIdentity &identity) {
+            const bfbc2::SceneAssetIdentity &identity,
+            const bfbc2::StaticMeshLayout &layout = {.stride = 8}) {
   bfbc2::NativeMeshRequest result;
   for (size_t attempt = 0; attempt < 500; ++attempt) {
-    result = store.RequestMesh(identity);
+    result = store.RequestMesh(identity, std::span(&layout, 1));
     if (result.status != bfbc2::NativeContentStatus::kQueued &&
         result.status != bfbc2::NativeContentStatus::kDecoding) {
       return result;
@@ -234,6 +241,11 @@ bool Run() {
   CHECK(cached.mesh != nullptr);
   CHECK(cached.payload_identity == decoded.payload_identity);
   const bfbc2::NativeContentStats cached_stats = store.stats();
+  // A cached mesh is only used with the layout it was decoded with.
+  const bfbc2::NativeMeshRequest other_layout =
+      WaitForMesh(store, identity, {.stride = 12});
+  CHECK(other_layout.status == bfbc2::NativeContentStatus::kUnsupported);
+  CHECK(store.stats().cache_misses == 1);
   CHECK(cached_stats.cache_hits == 1);
   CHECK(cached_stats.cache_misses == 0);
   CHECK(cached_stats.resident_archive_bytes == 0);
@@ -260,7 +272,7 @@ bool Run() {
 
   bfbc2::SceneAssetIdentity missing = identity;
   missing.package_path = "missing.fbrb";
-  const auto missing_result = store.RequestMesh(missing);
+  const auto missing_result = store.RequestMesh(missing, {});
   CHECK(missing_result.status == bfbc2::NativeContentStatus::kFailed);
   CHECK(missing_result.error.find("not present") != std::string::npos);
   store.Shutdown();

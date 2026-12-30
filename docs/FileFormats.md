@@ -390,18 +390,16 @@ Common element orders, where P is a position of three halves plus the sign:
 
 ### Current rigid-static decoder
 
-The runtime's decoder is narrower than the format. It serves only the optional
-native renderer, and accepts rigid, unskinned triangle lists. It assumes 16-bit
-indices, half-float positions, and texture coordinates in the last four bytes.
+The runtime's decoder serves only the optional native renderer, and accepts rigid,
+unskinned triangle lists. It takes the vertex layout of each part from the shader
+databases instead of guessing it, so it reads both index sizes, both position
+formats, and the right texture coordinates. A part without a declared layout is
+reported as unsupported.
 
-Applied to all 1,832 rigid resources, those assumptions fail in these cases:
-
-- Resources with 32-bit indices are rejected.
-- 13 resources have `float32` positions, which are read as halves.
-- 19 of the accepted resources have four halves before the normal, so the second
-  UV set is read from the tangent.
-- `Radio_Mesh_lod0` and `Radio_Mesh_lod1` are rejected, because their indices
-  exceed the part's vertex count.
+All 1,832 rigid resources decode. Until 2026-12-29 the decoder assumed 16-bit
+indices, half-float positions, and texture coordinates in the last four bytes. It
+rejected resources with 32-bit indices, `Radio_Mesh_lod0`, and `Radio_Mesh_lod1`,
+and read wrong positions or texture coordinates in 32 others.
 
 ### Mesh sets
 
@@ -480,8 +478,7 @@ for each level from offset 32 (**Reported**).
 
 Formats 19 and 20 are BC3, not BC5 as this document stated before. Read as BC3,
 the normals of format 19 stay within unit length; read as BC5, about 4% of the
-texels do not. The runtime decoder still labels them BC5. That has no visible
-effect, because the native renderer does not bind normal maps.
+texels do not. The runtime decoder also labeled them BC5 until 2026-12-29.
 
 Storage is the same for every format, counted in blocks or texels:
 

@@ -105,8 +105,13 @@ DatabaseFixture MakeDatabase() {
   AppendU32(bytes, 1);
   bytes.insert(bytes.end(), 0x58, 0);
 
+  // One vertex layout: a position of three halves and one UV set.
   AppendU32(bytes, 1);
-  bytes.insert(bytes.end(), 0x59, 0);
+  AppendGuid(bytes, 0x60);
+  bytes.insert(bytes.end(), {7, 1, 0, 0, 6, 0, 8, 0});
+  bytes.insert(bytes.end(), 14 * 4, 0);
+  bytes.push_back(2);
+  bytes.insert(bytes.end(), {0, 0xFF, 0xFF, 0xFF, 12, 0, 0, 0});
 
   AppendU32(bytes, 1);
   AppendString(bytes, "Objects/Test/Test_Mesh/Objects/Test/Shaders/Opaque");
@@ -116,9 +121,13 @@ DatabaseFixture MakeDatabase() {
   AppendString(bytes, "fragment");
   AppendGuid(bytes, 0x50);
 
-  AppendU32(bytes, 1);
-  AppendString(bytes, "mesh-part");
+  AppendU32(bytes, 3);
+  AppendString(bytes, "Objects/Test/Test_Mesh_lod0/lod0|Part/standard");
   AppendGuid(bytes, 0x60);
+  AppendString(bytes, "Objects/Test/Grass_lod0/Leaves/StreamInstancingHalf");
+  AppendGuid(bytes, 0x60);
+  AppendString(bytes, "Objects/Test/Other_lod0/Part/standard");
+  AppendGuid(bytes, 0x61);
 
   AppendU32(bytes, 1);
   AppendGuid(bytes, 0x40);
@@ -283,6 +292,22 @@ bool Run() {
   CHECK(bfbc2::FindShaderDatabaseEntryTexturePaths(
             database, "missing", textures) ==
         bfbc2::ShaderDatabaseEntryStatus::kNotFound);
+
+  CHECK(database.vertex_layouts.size() == 1);
+  const bfbc2::MeshVertexLayout *layout = bfbc2::FindMeshVertexLayout(
+      database, "objects\\test\\test_mesh_lod0_data.res", "LOD0|part");
+  CHECK(layout == database.vertex_layouts.data());
+  CHECK(layout->stride == 12);
+  CHECK(layout->elements.size() == 2);
+  CHECK(layout->elements[1].format == bfbc2::kMeshVertexFormatHalf2);
+  CHECK(layout->elements[1].offset == 8);
+  CHECK(bfbc2::FindMeshVertexLayout(
+            database, "Objects/Test/Grass_lod0_data.res", "Leaves") == layout);
+  // A part whose layout is not in the database, and an unknown part.
+  CHECK(!bfbc2::FindMeshVertexLayout(
+      database, "Objects/Test/Other_lod0_data.res", "Part"));
+  CHECK(!bfbc2::FindMeshVertexLayout(
+      database, "Objects/Test/Test_Mesh_lod0_data.res", "Part"));
 
   auto truncated = valid;
   truncated.pop_back();

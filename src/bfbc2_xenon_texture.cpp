@@ -48,10 +48,10 @@ std::optional<FormatLayout> GetFormatLayout(uint32_t source_format) {
   case 1:
     return FormatLayout{BlockTextureFormat::kBC2, 16, 4};
   case 2:
-    return FormatLayout{BlockTextureFormat::kBC3, 16, 4};
+  // Normal maps, with X in the alpha channel and Y in the green one.
   case 19:
   case 20:
-    return FormatLayout{BlockTextureFormat::kBC5, 16, 4};
+    return FormatLayout{BlockTextureFormat::kBC3, 16, 4};
   default:
     return std::nullopt;
   }

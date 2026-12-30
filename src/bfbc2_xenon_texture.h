@@ -17,7 +17,6 @@ enum class BlockTextureFormat {
   kBC1,
   kBC2,
   kBC3,
-  kBC5,
 };
 
 struct XenonTextureHeader {

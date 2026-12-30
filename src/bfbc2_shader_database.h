@@ -8,7 +8,10 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
+
+#include "bfbc2_mesh_data.h"
 
 namespace bfbc2 {
 
@@ -82,6 +85,9 @@ struct XenonShaderDatabase {
   std::vector<ShaderDatabaseProgram> programs;
   std::vector<ShaderDatabaseEntry> entries;
   std::vector<ShaderDatabaseGroup> groups;
+  std::vector<MeshVertexLayout> vertex_layouts;
+  // Folded "<mesh>/<subset>/<variant>" to an index into vertex_layouts.
+  std::unordered_map<std::string, uint32_t> mesh_part_layouts;
 };
 
 enum class ShaderDatabaseEntryStatus {
@@ -142,6 +148,12 @@ ShaderDatabaseEntryStatus
 FindShaderDatabaseEntryGroup(const XenonShaderDatabase &database,
                              std::string_view entry_name,
                              const ShaderDatabaseGroup *&group);
+
+// The declared vertex layout of a mesh subset, or null. `mesh_path` is the
+// path of the MeshData resource, with or without its _data.res ending.
+const MeshVertexLayout *
+FindMeshVertexLayout(const XenonShaderDatabase &database,
+                     std::string_view mesh_path, std::string_view subset_name);
 
 bool ParseShaderParameterTextures(std::span<const uint8_t> block,
                                   std::vector<ShaderDatabaseTexture> &textures,

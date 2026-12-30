@@ -7,6 +7,7 @@
 #include <cmath>
 #include <limits>
 #include <string_view>
+#include <utility>
 
 namespace bfbc2 {
 namespace {
@@ -75,8 +76,19 @@ bool ParseXenonMeshData(std::span<const uint8_t> input,
     return false;
   }
 
+  const auto unsupported = [&](std::string message) {
+    if (status) {
+      *status = MeshDataParseStatus::kUnsupported;
+    }
+    error = std::move(message);
+    return false;
+  };
+
   document.mesh_type = LoadU32BigEndian(input, 0);
-  document.unknown = LoadU16BigEndian(input, 4);
+  if (input[4] > 1 || input[5] != 0) {
+    return unsupported("MeshData index flag is not an observed value");
+  }
+  document.wide_indices = input[4] == 1;
   const size_t subset_count = input[6];
   if (subset_count > limits.maximum_subsets) {
     error = "MeshData subset count exceeds the configured limit";
@@ -85,8 +97,8 @@ bool ParseXenonMeshData(std::span<const uint8_t> input,
 
   document.subsets.reserve(subset_count);
   size_t cursor = 7;
-  uint64_t vertex_data_size = 0;
-  uint64_t index_data_size = 0;
+  uint64_t used_vertex_size = 0;
+  uint64_t used_index_size = 0;
   uint64_t total_vertices = 0;
   uint64_t total_indices = 0;
   for (size_t subset_index = 0; subset_index < subset_count;
@@ -122,7 +134,10 @@ bool ParseXenonMeshData(std::span<const uint8_t> input,
     subset.primitive_type = input[cursor + 17];
     subset.bones_per_vertex = input[cursor + 18];
     subset.bone_count = input[cursor + 19];
-    subset.secondary_count = LoadU16BigEndian(input, cursor + 20);
+    if (LoadU16BigEndian(input, cursor + 20) != subset.bone_count) {
+      error = "MeshData bone counts disagree";
+      return false;
+    }
     cursor += 22;
 
     const size_t bone_bytes = static_cast<size_t>(subset.bone_count) * 2;
@@ -156,17 +171,14 @@ bool ParseXenonMeshData(std::span<const uint8_t> input,
               : static_cast<uint64_t>(subset.primitive_count) + 2;
       break;
     default:
-      if (status) {
-        *status = MeshDataParseStatus::kUnsupported;
-      }
-      error = "MeshData uses unsupported primitive type " +
-              std::to_string(subset.primitive_type);
-      return false;
+      return unsupported("MeshData uses unsupported primitive type " +
+                         std::to_string(subset.primitive_type));
     }
     uint64_t subset_index_end = 0;
     if (!AddProduct(subset.index_offset, subset_index_count, 1,
                     subset_index_end) ||
-        !AddProduct(0, subset_index_end, 2, subset_index_end)) {
+        !AddProduct(0, subset_index_end, document.index_size(),
+                    subset_index_end)) {
       error = "MeshData index range overflows";
       return false;
     }
@@ -180,126 +192,68 @@ bool ParseXenonMeshData(std::span<const uint8_t> input,
       return false;
     }
     total_indices += subset_index_count;
-    vertex_data_size = std::max(vertex_data_size, subset_vertex_end);
-    index_data_size = std::max(index_data_size, subset_index_end);
+    used_vertex_size = std::max(used_vertex_size, subset_vertex_end);
+    used_index_size = std::max(used_index_size, subset_index_end);
     document.subsets.push_back(std::move(subset));
   }
 
-  const uint64_t data_size = vertex_data_size + index_data_size;
-  if (data_size > input.size()) {
-    error = "MeshData vertex and index regions exceed the resource "
+  for (std::vector<uint8_t> &list : document.draw_lists) {
+    if (input.size() - cursor < 4) {
+      error = "MeshData draw list is truncated";
+      return false;
+    }
+    const uint32_t count = LoadU32BigEndian(input, cursor);
+    cursor += 4;
+    if (count > input.size() - cursor) {
+      error = "MeshData draw list is truncated";
+      return false;
+    }
+    list.assign(input.begin() + cursor, input.begin() + cursor + count);
+    cursor += count;
+    if (std::any_of(list.begin(), list.end(), [&](uint8_t subset) {
+          return subset >= subset_count;
+        })) {
+      error = "MeshData draw list names a missing subset";
+      return false;
+    }
+  }
+
+  if (input.size() - cursor < 12) {
+    error = "MeshData data sizes are truncated";
+    return false;
+  }
+  const uint64_t vertex_data_size = LoadU32BigEndian(input, cursor);
+  const uint64_t index_data_size = LoadU32BigEndian(input, cursor + 4);
+  if (LoadU32BigEndian(input, cursor + 8) !=
+      (document.wide_indices ? 1u : 0u)) {
+    error = "MeshData index flags disagree";
+    return false;
+  }
+  cursor += 12;
+  if (vertex_data_size + index_data_size != input.size() - cursor) {
+    error = "MeshData vertex and index sizes do not match the resource "
             "(header=" +
-            std::to_string(cursor) + ", subsets=" +
-            std::to_string(subset_count) + ", vertices=" +
+            std::to_string(cursor) + ", vertices=" +
             std::to_string(vertex_data_size) + ", indices=" +
             std::to_string(index_data_size) + ", resource=" +
-            std::to_string(input.size()) + ", primitives=";
-    for (size_t i = 0; i < document.subsets.size(); ++i) {
-      if (i != 0) {
-        error += ",";
-      }
-      error += std::to_string(document.subsets[i].primitive_type) + ":" +
-               std::to_string(document.subsets[i].primitive_count) + "@" +
-               std::to_string(document.subsets[i].index_offset);
-    }
-    error += ")";
+            std::to_string(input.size()) + ")";
     return false;
   }
-  const auto layout_matches = [&](size_t subset_extra_size,
-                                  size_t &data_offset,
-                                  size_t &trailing_padding_size) {
-    const size_t extras_size = subset_extra_size * subset_count;
-    if (extras_size > input.size() - cursor ||
-        28 > input.size() - cursor - extras_size) {
-      return false;
-    }
-    data_offset = cursor + extras_size + 28;
-    if (data_size > input.size() - data_offset) {
-      return false;
-    }
-    trailing_padding_size =
-        input.size() - data_offset - static_cast<size_t>(data_size);
-    if (trailing_padding_size > 15) {
-      return false;
-    }
-    return std::all_of(input.end() - trailing_padding_size, input.end(),
-                       [](uint8_t value) { return value == 0; });
-  };
-
-  size_t selected_extra_size = 0;
-  size_t selected_data_offset = 0;
-  size_t selected_padding_size = 0;
-  bool found_layout = false;
-  bool ambiguous_layout = false;
-  for (size_t extra_size = 0; extra_size <= 2; ++extra_size) {
-    size_t candidate_data_offset = 0;
-    size_t candidate_padding_size = 0;
-    if (!layout_matches(extra_size, candidate_data_offset,
-                        candidate_padding_size)) {
-      continue;
-    }
-    if (!found_layout || candidate_padding_size < selected_padding_size) {
-      selected_extra_size = extra_size;
-      selected_data_offset = candidate_data_offset;
-      selected_padding_size = candidate_padding_size;
-      found_layout = true;
-      ambiguous_layout = false;
-    } else if (candidate_padding_size == selected_padding_size &&
-               candidate_data_offset != selected_data_offset) {
-      ambiguous_layout = true;
-    }
-  }
-  if (!found_layout) {
-    if (status) {
-      *status = MeshDataParseStatus::kUnsupported;
-    }
-    error = "MeshData header layout does not match the resource size "
-            "(mesh_type=" +
-            std::to_string(document.mesh_type) + ", unknown=" +
-            std::to_string(document.unknown) + ", header=" +
-            std::to_string(cursor) + ", subsets=" +
-            std::to_string(subset_count) + ", vertices=" +
-            std::to_string(vertex_data_size) + ", indices=" +
-            std::to_string(index_data_size) + ", resource=" +
-            std::to_string(input.size()) + ", strides=";
-    for (size_t i = 0; i < document.subsets.size(); ++i) {
-      if (i != 0) {
-        error += ",";
-      }
-      error += std::to_string(document.subsets[i].vertex_stride);
-    }
-    error += ")";
-    return false;
-  }
-  if (ambiguous_layout) {
-    if (status) {
-      *status = MeshDataParseStatus::kUnsupported;
-    }
-    error = "MeshData subset-extra layout is ambiguous";
+  if (used_vertex_size > vertex_data_size ||
+      used_index_size > index_data_size) {
+    error = "MeshData subset exceeds the vertex or index data";
     return false;
   }
 
-  document.subset_extra_size = selected_extra_size;
-  document.data_offset = selected_data_offset;
-  document.trailing_padding_size = selected_padding_size;
-  if (selected_extra_size != 0) {
-    for (auto &subset : document.subsets) {
-      subset.extra_bytes.assign(input.begin() + cursor,
-                                input.begin() + cursor + selected_extra_size);
-      cursor += selected_extra_size;
-    }
-  }
-  std::copy_n(input.begin() + cursor, document.unknown_block.size(),
-              document.unknown_block.begin());
+  document.data_offset = cursor;
   document.vertex_data_size = static_cast<size_t>(vertex_data_size);
   document.index_data_size = static_cast<size_t>(index_data_size);
-
   for (auto &subset : document.subsets) {
     subset.vertex_data_offset =
         document.data_offset + static_cast<size_t>(subset.vertex_offset);
     subset.index_data_offset =
         document.data_offset + document.vertex_data_size +
-        static_cast<size_t>(subset.index_offset) * 2;
+        static_cast<size_t>(subset.index_offset) * document.index_size();
   }
   if (status) {
     *status = MeshDataParseStatus::kSuccess;
@@ -307,8 +261,52 @@ bool ParseXenonMeshData(std::span<const uint8_t> input,
   return true;
 }
 
+std::optional<StaticMeshLayout>
+ResolveStaticMeshLayout(const MeshVertexLayout &layout) {
+  StaticMeshLayout result;
+  result.stride = layout.stride;
+  bool has_position = false;
+  size_t next_usage_index = 0;
+  for (const MeshVertexElement &element : layout.elements) {
+    if (element.usage == kMeshVertexUsageBinormalSign) {
+      continue;
+    }
+    const size_t usage_index = next_usage_index++;
+    if (element.stream != 0) {
+      continue;
+    }
+    if (element.usage == kMeshVertexUsagePosition) {
+      const bool is_float = element.format == kMeshVertexFormatFloat3;
+      if (has_position ||
+          (!is_float && element.format != kMeshVertexFormatHalf3 &&
+           element.format != kMeshVertexFormatHalf4) ||
+          element.offset + (is_float ? 12u : 6u) > layout.stride) {
+        return std::nullopt;
+      }
+      has_position = true;
+      result.float_position = is_float;
+      result.position_offset = element.offset;
+    } else if (element.usage == kMeshVertexUsageGeneric &&
+               element.format == kMeshVertexFormatHalf2) {
+      if (element.offset + 4u > layout.stride) {
+        return std::nullopt;
+      }
+      constexpr size_t kOcclusionUsageIndex = 4;
+      if (usage_index == kOcclusionUsageIndex) {
+        result.texcoord1_offset = element.offset;
+      }
+      if (!result.texcoord_offset ||
+          element.offset > *result.texcoord_offset) {
+        result.texcoord_offset = element.offset;
+      }
+    }
+  }
+  return has_position ? std::optional(result) : std::nullopt;
+}
+
 bool DecodeXenonStaticMesh(std::span<const uint8_t> input,
                            const MeshDataDocument &document,
+                           std::span<const StaticMeshLayout> layouts,
                            StaticMesh &mesh, std::string &error,
                            StaticMeshDecodeStatus *status,
                            const MeshCoordinatePolicy &coordinate_policy) {
@@ -317,12 +315,18 @@ bool DecodeXenonStaticMesh(std::span<const uint8_t> input,
   if (status) {
     *status = StaticMeshDecodeStatus::kMalformed;
   }
-  if (document.mesh_type != 0 || document.unknown != 0) {
+  const auto unsupported = [&](const char *message) {
     if (status) {
       *status = StaticMeshDecodeStatus::kUnsupported;
     }
-    error = "MeshData is not an observed rigid static mesh";
+    error = message;
     return false;
+  };
+  if (document.mesh_type != kMeshTypeRigid) {
+    return unsupported("MeshData is not a rigid static mesh");
+  }
+  if (layouts.size() != document.subsets.size()) {
+    return unsupported("MeshData has no declared vertex layout");
   }
   std::array<bool, 3> used_axes{};
   for (size_t axis = 0; axis < coordinate_policy.source_axis.size(); ++axis) {
@@ -336,53 +340,100 @@ bool DecodeXenonStaticMesh(std::span<const uint8_t> input,
     used_axes[source_axis] = true;
   }
 
+  const size_t index_size = document.index_size();
+  const size_t vertex_data_end =
+      document.data_offset + document.vertex_data_size;
   mesh.subsets.reserve(document.subsets.size());
-  for (const auto &source : document.subsets) {
+  for (size_t subset_index = 0; subset_index < document.subsets.size();
+       ++subset_index) {
+    const MeshDataSubset &source = document.subsets[subset_index];
+    const StaticMeshLayout &layout = layouts[subset_index];
     if (source.primitive_type != 3 || source.bones_per_vertex != 0 ||
         source.bone_count != 0) {
-      if (status) {
-        *status = StaticMeshDecodeStatus::kUnsupported;
-      }
-      error = "MeshData subset is not an observed rigid triangle list";
-      return false;
+      return unsupported(
+          "MeshData subset is not an observed rigid triangle list");
     }
-    if (source.vertex_stride < 8) {
-      if (status) {
-        *status = StaticMeshDecodeStatus::kUnsupported;
-      }
-      error = "MeshData rigid vertex stride is unsupported";
-      return false;
+    if (layout.stride != source.vertex_stride) {
+      return unsupported(
+          "MeshData declared vertex layout has a different stride");
     }
 
-    const uint64_t vertex_bytes =
-        static_cast<uint64_t>(source.vertex_count) * source.vertex_stride;
     const uint64_t index_count =
         static_cast<uint64_t>(source.primitive_count) * 3;
-    const uint64_t index_bytes = index_count * 2;
-    if (source.vertex_data_offset > input.size() ||
-        vertex_bytes > input.size() - source.vertex_data_offset ||
+    if (vertex_data_end > input.size() ||
         source.index_data_offset > input.size() ||
-        index_bytes > input.size() - source.index_data_offset) {
+        index_count * index_size > input.size() - source.index_data_offset) {
       error = "MeshData decoded subset range exceeds the resource";
+      return false;
+    }
+    const auto load_index = [&](size_t index) -> uint32_t {
+      const size_t offset = source.index_data_offset + index * index_size;
+      return document.wide_indices ? LoadU32BigEndian(input, offset)
+                                   : LoadU16BigEndian(input, offset);
+    };
+    uint32_t minimum = std::numeric_limits<uint32_t>::max();
+    uint32_t maximum = 0;
+    for (size_t index = 0; index < index_count; ++index) {
+      const uint32_t value = load_index(index);
+      minimum = std::min(minimum, value);
+      maximum = std::max(maximum, value);
+    }
+    // Some subsets share one vertex range from offset 0. Their indices then
+    // start at the first vertex of the subset instead of at 0.
+    const uint32_t first_vertex =
+        index_count != 0 && maximum >= source.vertex_count ? minimum : 0;
+    if (index_count != 0 && maximum - first_vertex >= source.vertex_count) {
+      error = "MeshData rigid index exceeds its subset vertex count";
+      return false;
+    }
+    if (index_count != 0 &&
+        maximum - first_vertex > std::numeric_limits<uint16_t>::max()) {
+      return unsupported("MeshData subset needs indices above 65535");
+    }
+    const uint64_t vertex_begin =
+        source.vertex_data_offset +
+        static_cast<uint64_t>(first_vertex) * source.vertex_stride;
+    const uint64_t vertex_bytes =
+        static_cast<uint64_t>(source.vertex_count) * source.vertex_stride;
+    if (vertex_begin > vertex_data_end ||
+        vertex_bytes > vertex_data_end - vertex_begin) {
+      error = "MeshData decoded subset range exceeds the vertex data";
       return false;
     }
 
     StaticMeshSubset subset;
     subset.name = source.name;
-    subset.has_texcoords = source.vertex_stride >= 12;
-    subset.has_texcoord1 =
-        source.vertex_stride == kStaticMeshTexcoord1Stride;
+    subset.has_texcoords = layout.texcoord_offset.has_value();
+    subset.has_texcoord1 = layout.texcoord1_offset.has_value();
     subset.vertices.reserve(source.vertex_count);
+    const auto load_texcoord = [&](size_t offset,
+                                   std::array<float, 2> &texcoord) {
+      texcoord[0] = DecodeHalf(LoadU16BigEndian(input, offset));
+      texcoord[1] = DecodeHalf(LoadU16BigEndian(input, offset + 2));
+      if (!std::isfinite(texcoord[0]) || !std::isfinite(texcoord[1])) {
+        error = "MeshData contains a non-finite rigid texture coordinate";
+        return false;
+      }
+      if (coordinate_policy.flip_texture_v) {
+        texcoord[1] = 1.0f - texcoord[1];
+      }
+      return true;
+    };
     for (size_t vertex_index = 0; vertex_index < source.vertex_count;
          ++vertex_index) {
-      const size_t offset =
-          source.vertex_data_offset + vertex_index * source.vertex_stride;
+      const size_t offset = static_cast<size_t>(vertex_begin) +
+                            vertex_index * source.vertex_stride;
       StaticMeshVertex vertex;
       std::array<float, 3> source_position{};
+      const size_t position = offset + layout.position_offset;
       for (size_t component = 0; component < vertex.position.size();
            ++component) {
         source_position[component] =
-            DecodeHalf(LoadU16BigEndian(input, offset + component * 2));
+            layout.float_position
+                ? std::bit_cast<float>(
+                      LoadU32BigEndian(input, position + component * 4))
+                : DecodeHalf(
+                      LoadU16BigEndian(input, position + component * 2));
         if (!std::isfinite(source_position[component])) {
           error = "MeshData contains a non-finite rigid position";
           return false;
@@ -394,48 +445,22 @@ bool DecodeXenonStaticMesh(std::span<const uint8_t> input,
             source_position[coordinate_policy.source_axis[component]] *
             coordinate_policy.axis_sign[component];
       }
-      if (subset.has_texcoords) {
-        const size_t texcoord_offset = offset + source.vertex_stride - 4;
-        vertex.texcoord[0] =
-            DecodeHalf(LoadU16BigEndian(input, texcoord_offset));
-        vertex.texcoord[1] =
-            DecodeHalf(LoadU16BigEndian(input, texcoord_offset + 2));
-        if (!std::isfinite(vertex.texcoord[0]) ||
-            !std::isfinite(vertex.texcoord[1])) {
-          error = "MeshData contains a non-finite rigid texture coordinate";
-          return false;
-        }
-        if (coordinate_policy.flip_texture_v) {
-          vertex.texcoord[1] = 1.0f - vertex.texcoord[1];
-        }
+      if (layout.texcoord_offset &&
+          !load_texcoord(offset + *layout.texcoord_offset, vertex.texcoord)) {
+        return false;
       }
-      if (subset.has_texcoord1) {
-        const size_t texcoord_offset = offset + kStaticMeshTexcoord1Offset;
-        vertex.texcoord1[0] =
-            DecodeHalf(LoadU16BigEndian(input, texcoord_offset));
-        vertex.texcoord1[1] =
-            DecodeHalf(LoadU16BigEndian(input, texcoord_offset + 2));
-        if (!std::isfinite(vertex.texcoord1[0]) ||
-            !std::isfinite(vertex.texcoord1[1])) {
-          error = "MeshData contains a non-finite rigid texture coordinate";
-          return false;
-        }
-        if (coordinate_policy.flip_texture_v) {
-          vertex.texcoord1[1] = 1.0f - vertex.texcoord1[1];
-        }
+      if (layout.texcoord1_offset &&
+          !load_texcoord(offset + *layout.texcoord1_offset,
+                         vertex.texcoord1)) {
+        return false;
       }
       subset.vertices.push_back(vertex);
     }
 
     subset.indices.reserve(static_cast<size_t>(index_count));
     for (size_t index = 0; index < index_count; ++index) {
-      const uint16_t value = LoadU16BigEndian(
-          input, source.index_data_offset + index * 2);
-      if (value >= source.vertex_count) {
-        error = "MeshData rigid index exceeds its subset vertex count";
-        return false;
-      }
-      subset.indices.push_back(value);
+      subset.indices.push_back(
+          static_cast<uint16_t>(load_index(index) - first_vertex));
     }
     if (coordinate_policy.reverse_winding) {
       for (size_t index = 0; index < subset.indices.size(); index += 3) {

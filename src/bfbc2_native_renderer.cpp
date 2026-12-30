@@ -218,6 +218,11 @@ struct StaticTextureFailure {
   std::string reason;
 };
 
+struct ExpectedMesh {
+  SceneAssetIdentity identity;
+  std::shared_ptr<const std::vector<StaticMeshLayout>> layouts;
+};
+
 struct GpuStaticMesh {
   SceneAssetIdentity identity;
   rex::graphics::nrhi::Buffer *buffer = nullptr;
@@ -274,8 +279,6 @@ bool TextureFormat(BlockTextureFormat source,
     format = Format::kBC3_UNORM;
     bytes_per_block = 16;
     return true;
-  case BlockTextureFormat::kBC5:
-    return false;
   }
   return false;
 }
@@ -389,7 +392,7 @@ struct NativeRenderSystem::Impl {
   rex::graphics::nrhi::TextureView *fallback_texture_view = nullptr;
   uint32_t depth_width = 0;
   uint32_t depth_height = 0;
-  std::vector<SceneAssetIdentity> expected_mesh_identities;
+  std::vector<ExpectedMesh> expected_meshes;
   std::vector<SceneAssetIdentity> expected_texture_identities;
   std::vector<GpuStaticMesh> gpu_static_meshes;
   std::vector<GpuStaticTexture> gpu_static_textures;
@@ -763,11 +766,12 @@ bool NativeRenderSystem::Impl::CommitStaticMeshes() {
   if (static_render_failed || !device) {
     return false;
   }
-  for (const SceneAssetIdentity &identity : expected_mesh_identities) {
+  for (const auto &[identity, layouts] : expected_meshes) {
     if (FindGpuStaticMesh(identity)) {
       continue;
     }
-    const NativeMeshRequest request = content_store.RequestMesh(identity);
+    const NativeMeshRequest request =
+        content_store.RequestMesh(identity, *layouts);
     if (request.status != NativeContentStatus::kReady || !request.mesh) {
       if (request.status == NativeContentStatus::kQueued ||
           request.status == NativeContentStatus::kDecoding) {
@@ -876,7 +880,7 @@ bool NativeRenderSystem::Impl::CommitStaticMeshes() {
     gpu_mesh.bounds_max = bounds_max;
     gpu_static_meshes.push_back(std::move(gpu_mesh));
   }
-  return gpu_static_meshes.size() == expected_mesh_identities.size();
+  return gpu_static_meshes.size() == expected_meshes.size();
 }
 
 const GpuStaticMesh *NativeRenderSystem::Impl::FindGpuStaticMesh(
@@ -1204,10 +1208,9 @@ std::optional<bool> NativeRenderSystem::Impl::PrepareStaticScene(
   }
   size_t ready_meshes = 0;
   size_t failed_meshes = 0;
-  for (const SceneAssetIdentity &identity :
-       expected_mesh_identities) {
+  for (const auto &[identity, layouts] : expected_meshes) {
     const NativeMeshRequest request =
-        content_store.RequestMesh(identity);
+        content_store.RequestMesh(identity, *layouts);
     if (request.status == NativeContentStatus::kReady && request.mesh) {
       ++ready_meshes;
     } else if (request.status != NativeContentStatus::kQueued &&
@@ -1219,7 +1222,7 @@ std::optional<bool> NativeRenderSystem::Impl::PrepareStaticScene(
     REXLOG_ERROR(
         "BFBC2 native static meshes failed validation ({} of {}); "
         "static rendering will yield to emulation",
-        failed_meshes, expected_mesh_identities.size());
+        failed_meshes, expected_meshes.size());
     static_asset_failure_logged = true;
     static_render_failed = true;
   } else if (!static_assets_ready_logged &&
@@ -1525,9 +1528,9 @@ bool NativeRenderSystem::Start(rex::Runtime &runtime,
   }
   impl_->expected_static_meshes = static_stats.unique_mesh_count;
   for (const StaticSceneInstance &instance : static_instances) {
-    if (!instance.subset_materials) {
+    if (!instance.subset_materials || !instance.mesh_layouts) {
       REXLOG_ERROR(
-          "BFBC2 static scene contains an unclassified material table for "
+          "BFBC2 static scene has no material table or vertex layout for "
           "'{}'",
           instance.mesh.resource_path);
       impl_->content_store.Shutdown();
@@ -1535,12 +1538,12 @@ bool NativeRenderSystem::Start(rex::Runtime &runtime,
       return false;
     }
     if (std::none_of(
-            impl_->expected_mesh_identities.begin(),
-            impl_->expected_mesh_identities.end(),
-            [&](const SceneAssetIdentity &identity) {
-              return SameAsset(identity, instance.mesh);
+            impl_->expected_meshes.begin(), impl_->expected_meshes.end(),
+            [&](const ExpectedMesh &mesh) {
+              return SameAsset(mesh.identity, instance.mesh);
             })) {
-      impl_->expected_mesh_identities.push_back(instance.mesh);
+      impl_->expected_meshes.push_back(
+          {instance.mesh, instance.mesh_layouts});
     }
     for (const StaticSubsetMaterial &material :
          *instance.subset_materials) {
@@ -1575,21 +1578,20 @@ bool NativeRenderSystem::Start(rex::Runtime &runtime,
       }
     }
   }
-  if (impl_->expected_mesh_identities.size() !=
+  if (impl_->expected_meshes.size() !=
       impl_->expected_static_meshes) {
     REXLOG_ERROR(
         "BFBC2 static-scene mesh identity count changed during startup "
         "({} expected, {} found)",
         impl_->expected_static_meshes,
-        impl_->expected_mesh_identities.size());
+        impl_->expected_meshes.size());
     impl_->content_store.Shutdown();
     impl_->frame_capture.Shutdown();
     return false;
   }
-  for (const SceneAssetIdentity &identity :
-       impl_->expected_mesh_identities) {
+  for (const auto &[identity, layouts] : impl_->expected_meshes) {
     const NativeMeshRequest request =
-        impl_->content_store.RequestMesh(identity);
+        impl_->content_store.RequestMesh(identity, *layouts);
     if (request.status == NativeContentStatus::kFailed ||
         request.status == NativeContentStatus::kQueueFull ||
         request.status == NativeContentStatus::kStopped) {
@@ -1704,7 +1706,7 @@ void NativeRenderSystem::Shutdown() {
     impl_->diagnostic_ps = nullptr;
     impl_->diagnostic_layout = nullptr;
     impl_->device = nullptr;
-    impl_->expected_mesh_identities.clear();
+    impl_->expected_meshes.clear();
     impl_->expected_texture_identities.clear();
     impl_->static_texture_failures.clear();
     impl_->texture_assets_terminal_logged = false;

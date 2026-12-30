@@ -28,6 +28,7 @@ struct VisualMesh {
   std::string resource_path;
   std::string material_path;
   uint64_t payload_identity = 0;
+  std::shared_ptr<const std::vector<StaticMeshLayout>> layouts;
   std::shared_ptr<const std::vector<StaticSubsetMaterial>> subset_materials;
   std::shared_ptr<const std::vector<StaticDrawSignature>> draw_signatures;
 };
@@ -50,7 +51,8 @@ void AppendDrawSignatures(std::span<const uint8_t> mesh_bytes,
     StaticDrawSignature signature;
     signature.index_count = uint32_t(index_count);
     signature.index_hash = HashIndexData(mesh_bytes.subspan(
-        subset.index_data_offset, size_t(index_count) * 2));
+        subset.index_data_offset,
+        size_t(index_count) * document.index_size()));
     signature.lod = lod;
     signatures.push_back(signature);
   }
@@ -212,10 +214,33 @@ public:
     return true;
   }
 
+  // The declared layout of every subset, or null when the level does not
+  // declare one that the decoder can read.
+  std::shared_ptr<const std::vector<StaticMeshLayout>>
+  ResolveLayouts(std::string_view mesh_path,
+                 const MeshDataDocument &mesh_document) {
+    auto layouts = std::make_shared<std::vector<StaticMeshLayout>>();
+    layouts->reserve(mesh_document.subsets.size());
+    for (const MeshDataSubset &subset : mesh_document.subsets) {
+      const MeshVertexLayout *declared =
+          FindMeshVertexLayout(shader_database_, mesh_path, subset.name);
+      const std::optional<StaticMeshLayout> layout =
+          declared ? ResolveStaticMeshLayout(*declared) : std::nullopt;
+      if (!layout || layout->stride != subset.vertex_stride) {
+        AddDiagnostic("no usable vertex layout for subset '" + subset.name +
+                      "' of '" + std::string(mesh_path) + "'");
+        return nullptr;
+      }
+      layouts->push_back(*layout);
+    }
+    return layouts;
+  }
+
   std::shared_ptr<const std::vector<StaticSubsetMaterial>>
   Resolve(std::string_view mesh_partition,
           const FbrbEntry *material_entry,
           const MeshDataDocument &mesh_document,
+          std::span<const StaticMeshLayout> layouts,
           std::string_view shader_set_partition = {}) {
     // A placement may name its shader set (StaticModelGroupMemberData
     // SpawnDatas MeshShaderSet); otherwise the best resolvable set is used.
@@ -231,7 +256,8 @@ public:
     auto materials =
         std::make_shared<std::vector<StaticSubsetMaterial>>();
     materials->reserve(mesh_document.subsets.size());
-    for (const MeshDataSubset &subset : mesh_document.subsets) {
+    for (size_t index = 0; index < mesh_document.subsets.size(); ++index) {
+      const MeshDataSubset &subset = mesh_document.subsets[index];
       StaticSubsetMaterial material;
       material.subset_name = subset.name;
       if (EndsWith(FoldPath(subset.name), "_zonly")) {
@@ -239,7 +265,7 @@ public:
             StaticMaterialFallbackReason::kDepthOnlySubset;
       } else {
         material.fallback_reason =
-            subset.vertex_stride >= 12
+            layouts[index].texcoord_offset
                 ? StaticMaterialFallbackReason::kMaterialDocumentMissing
                 : StaticMaterialFallbackReason::kNoTextureCoordinates;
       }
@@ -568,8 +594,8 @@ public:
           ResolveTexture(*diffuse, material.diffuse_texture);
       if (material.textured() && material.layered) {
         const size_t subset_index = size_t(&material - materials->data());
-        ResolveLayeredModel(shader_entry_name,
-                            mesh_document.subsets[subset_index], material);
+        ResolveLayeredModel(shader_entry_name, layouts[subset_index],
+                            material);
       }
     }
 
@@ -826,7 +852,7 @@ private:
   // and every layer texture the family samples resolves. Otherwise the
   // material stays a layered substitute.
   void ResolveLayeredModel(const std::string &shader_entry_name,
-                           const MeshDataSubset &subset,
+                           const StaticMeshLayout &layout,
                            StaticSubsetMaterial &material) {
     const ShaderDatabaseGroup *group = nullptr;
     if (FindShaderDatabaseEntryGroup(shader_database_, shader_entry_name,
@@ -858,19 +884,19 @@ private:
       const auto &elements =
           shader_database_.vertex_shaders[program.vertex_shader]
               .vertex_elements;
-      const auto has_element = [&](uint8_t usage_index, uint16_t offset) {
-        return std::any_of(
-            elements.begin(), elements.end(),
-            [&](const XenonVertexElement &element) {
-              return element.stream == 0 &&
-                     element.usage_index == usage_index &&
-                     element.offset == offset &&
-                     element.type == kXenonDeclTypeFloat16x2;
-            });
+      const auto has_element = [&](uint8_t usage_index,
+                                   std::optional<uint8_t> offset) {
+        return offset &&
+               std::any_of(elements.begin(), elements.end(),
+                           [&](const XenonVertexElement &element) {
+                             return element.stream == 0 &&
+                                    element.usage_index == usage_index &&
+                                    element.offset == *offset &&
+                                    element.type == kXenonDeclTypeFloat16x2;
+                           });
       };
-      if (subset.vertex_stride != kStaticMeshTexcoord1Stride ||
-          !has_element(4, kStaticMeshTexcoord1Offset) ||
-          !has_element(6, kStaticMeshTexcoord1Stride - 4)) {
+      if (!has_element(4, layout.texcoord1_offset) ||
+          !has_element(6, layout.texcoord_offset)) {
         AddDiagnostic("subset '" + material.subset_name + "' of '" +
                       shader_entry_name +
                       "' does not have the decoded layered vertex layout");
@@ -1033,12 +1059,18 @@ std::optional<VisualMesh> ResolveVisualMesh(
               "': " + mesh_error;
       return std::nullopt;
     }
-    if (mesh_document.mesh_type != 0 || mesh_document.unknown != 0) {
+    if (mesh_document.mesh_type != kMeshTypeRigid) {
       continue;
     }
     AppendDrawSignatures(mesh_bytes, mesh_document, uint8_t(lod),
                          *signatures);
     if (result) {
+      continue;
+    }
+
+    std::shared_ptr<const std::vector<StaticMeshLayout>> layouts =
+        material_resolver.ResolveLayouts(mesh_entry->path, mesh_document);
+    if (!layouts) {
       continue;
     }
 
@@ -1050,7 +1082,9 @@ std::optional<VisualMesh> ResolveVisualMesh(
         material_entry ? material_entry->path : mesh_partition + ".dbx";
     result->payload_identity = HashBytes(mesh_bytes);
     result->subset_materials = material_resolver.Resolve(
-        mesh_partition, material_entry, mesh_document, shader_set_partition);
+        mesh_partition, material_entry, mesh_document, *layouts,
+        shader_set_partition);
+    result->layouts = std::move(layouts);
   }
 
   if (!result) {
@@ -1275,6 +1309,7 @@ bool AppendGroupInstances(
     instance.mesh.resource_path = visual->second->resource_path;
     instance.mesh.resource_type = "MeshData";
     instance.mesh.payload_identity = visual->second->payload_identity;
+    instance.mesh_layouts = visual->second->layouts;
     instance.material.package_path = source.logical_path;
     instance.material.resource_path = visual->second->material_path;
     instance.material.resource_type = "DbxMaterialGraph";
@@ -1290,6 +1325,11 @@ bool AppendGroupInstances(
       }
       instance.transform[component] = value;
     }
+    // The last word of each row is padding, which some levels leave
+    // uninitialized.
+    instance.transform[3] = 0.0f;
+    instance.transform[7] = 0.0f;
+    instance.transform[11] = 0.0f;
     instance.transform[15] = 1.0f;
     unique_meshes.insert(FoldPath(instance.mesh.resource_path));
     instances.push_back(std::move(instance));

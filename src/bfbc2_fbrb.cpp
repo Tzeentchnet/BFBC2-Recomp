@@ -203,8 +203,8 @@ bool ReadFbrbArchiveIndex(const std::filesystem::path &path,
         maximum_entry_end - parsed.uncompressed_payload_size ==
             kRetailStoredPayloadCorrection;
     if (recognized_stored_size_bug) {
-      // Two retail on-demand archives under-report their stored payload by
-      // exactly one 64-byte block while the entry table and file agree.
+      // In two retail on-demand archives the declared size omits the 64-byte
+      // RES header of the last entry, while the entry table and file agree.
       parsed.uncompressed_payload_size =
           static_cast<uint32_t>(maximum_entry_end);
     } else {

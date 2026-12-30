@@ -14,6 +14,8 @@
 #include <string>
 #include <vector>
 
+#include "bfbc2_mesh_data.h"
+
 namespace bfbc2 {
 
 struct SceneCamera {
@@ -111,6 +113,8 @@ struct StaticDrawSignature {
 
 struct StaticSceneInstance {
   SceneAssetIdentity mesh;
+  // The declared vertex layout of every subset of the mesh.
+  std::shared_ptr<const std::vector<StaticMeshLayout>> mesh_layouts;
   SceneAssetIdentity material;
   std::shared_ptr<const std::vector<StaticSubsetMaterial>> subset_materials;
   // Signatures of every subset in every LOD of the placed mesh, so guest

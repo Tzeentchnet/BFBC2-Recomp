@@ -17,7 +17,7 @@
 namespace bfbc2 {
 
 // FNV-1a over index data exactly as stored in MeshData and guest memory
-// (big-endian 16-bit words), so both sides hash the same bytes.
+// (big-endian 16-bit or 32-bit words), so both sides hash the same bytes.
 inline uint64_t HashIndexData(std::span<const uint8_t> bytes) {
   uint64_t hash = 0xCBF29CE484222325ull;
   for (const uint8_t byte : bytes) {

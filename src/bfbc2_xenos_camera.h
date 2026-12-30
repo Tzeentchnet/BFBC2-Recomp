@@ -21,9 +21,8 @@ struct XenosCameraCandidate {
   std::array<float, 3> guest_eye{};
 };
 
-// Decodes the c188-c195 view-projection and camera-to-world block. In SP_02
-// this block is populated only during the first gameplay frames; afterwards it
-// is zero.
+// Decodes the c188-c195 view-projection and camera-to-world block, which
+// belongs to particle shaders. Other draws leave it at zero.
 std::optional<XenosCameraCandidate>
 DecodeXenosCameraConstants(std::span<const uint32_t> constants);
 
@@ -31,8 +30,8 @@ DecodeXenosCameraConstants(std::span<const uint32_t> constants);
 // DecodeXenosObjectCameraConstants. It matches the guest's near weapon pass.
 inline constexpr float kNativeCameraNear = 0.1f;
 
-// Decodes the per-object vertex-shader layout found by the SP_02 constant
-// dump: c0-c3 object-to-world, c4-c7 object-to-clip, c8-c11 world-to-view,
+// Decodes the vertex constants that vegetation shaders use for each object:
+// c0-c3 object-to-world, c4-c7 object-to-clip, c8-c11 world-to-view,
 // and c12.xyz eye position, each stored as rows applied to column vectors.
 // The guest varies its depth mapping between passes and objects, so only the
 // view and the x/y projection scales are taken from the guest. The returned

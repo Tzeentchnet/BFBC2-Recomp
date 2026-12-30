@@ -17,6 +17,7 @@
 #include "bfbc2_fbrb.h"
 #include "bfbc2_gzip.h"
 #include "bfbc2_mesh_data.h"
+#include "bfbc2_shader_database.h"
 #include "bfbc2_xenon_texture.h"
 
 namespace {
@@ -143,9 +144,31 @@ uint32_t LoadU32BigEndian(std::span<const uint8_t> bytes, size_t offset) {
          static_cast<uint32_t>(bytes[offset + 3]);
 }
 
+bool AppendShaderDatabases(const bfbc2::FbrbArchive &archive,
+                           std::span<const uint8_t> payload,
+                           std::vector<bfbc2::XenonShaderDatabase> &databases) {
+  for (const auto &entry : archive.entries) {
+    if (entry.active != bfbc2::kFbrbActiveEntry ||
+        entry.resource_type != "Dx9ShaderDatabase") {
+      continue;
+    }
+    std::string error;
+    if (!bfbc2::ParseXenonShaderDatabase(
+            payload.subspan(static_cast<size_t>(entry.payload_offset),
+                            static_cast<size_t>(entry.payload_size)),
+            databases.emplace_back(), error)) {
+      std::fprintf(stderr, "shader database parse failed for %s: %s\n",
+                   entry.path.c_str(), error.c_str());
+      return false;
+    }
+  }
+  return true;
+}
+
 bool ValidateArchiveCorpus(const std::filesystem::path &path,
                            bool list_entries, bool print_mesh_stats,
-                           bool print_texture_stats) {
+                           bool print_texture_stats,
+                           std::span<char *const> layout_archives = {}) {
   static_assert(sizeof(size_t) >= sizeof(uint32_t));
   bfbc2::FbrbArchive archive;
   std::string error;
@@ -181,6 +204,29 @@ bool ValidateArchiveCorpus(const std::filesystem::path &path,
   std::map<std::string, std::string> mesh_layout_samples;
   std::map<std::string, size_t> texture_layout_counts;
   std::map<std::string, std::string> texture_layout_samples;
+  // The vertex layouts of the archive's meshes. Archives without the shader
+  // database of their level only have their mesh headers checked.
+  std::vector<bfbc2::XenonShaderDatabase> shader_databases;
+  if (!AppendShaderDatabases(archive, payload, shader_databases)) {
+    return false;
+  }
+  for (const char *layout_path : layout_archives) {
+    bfbc2::FbrbArchive layout_archive;
+    std::vector<uint8_t> layout_payload;
+    if (!bfbc2::ReadFbrbArchiveIndex(layout_path, layout_archive, error) ||
+        !bfbc2::ReadFbrbPayload(
+            layout_archive,
+            static_cast<size_t>(layout_archive.uncompressed_payload_size),
+            layout_payload, error)) {
+      std::fprintf(stderr, "%s\n", error.c_str());
+      return false;
+    }
+    if (!AppendShaderDatabases(layout_archive, layout_payload,
+                               shader_databases)) {
+      return false;
+    }
+  }
+  size_t undeclared_mesh_count = 0;
   for (const auto &entry : archive.entries) {
     if (entry.active != bfbc2::kFbrbActiveEntry) {
       continue;
@@ -248,10 +294,40 @@ bool ValidateArchiveCorpus(const std::filesystem::path &path,
         return false;
       }
       ++mesh_data_count;
-      if (mesh.mesh_type == 0 && mesh.unknown == 0) {
+      std::vector<bfbc2::StaticMeshLayout> layouts;
+      if (mesh.mesh_type == bfbc2::kMeshTypeRigid) {
+        size_t declared_count = 0;
+        for (const auto &subset : mesh.subsets) {
+          const bfbc2::MeshVertexLayout *declared = nullptr;
+          for (const auto &database : shader_databases) {
+            declared = bfbc2::FindMeshVertexLayout(database, entry.path,
+                                                   subset.name);
+            if (declared) {
+              break;
+            }
+          }
+          if (!declared) {
+            continue;
+          }
+          ++declared_count;
+          if (const auto layout = bfbc2::ResolveStaticMeshLayout(*declared)) {
+            layouts.push_back(*layout);
+          }
+        }
+        if (layouts.size() != declared_count) {
+          std::fprintf(stderr, "vertex layout is not decoded for %s\n",
+                       entry.path.c_str());
+          return false;
+        }
+        if (declared_count != mesh.subsets.size()) {
+          ++undeclared_mesh_count;
+          layouts.clear();
+        }
+      }
+      if (!layouts.empty()) {
         bfbc2::StaticMesh decoded;
         bfbc2::StaticMeshDecodeStatus decode_status;
-        if (!bfbc2::DecodeXenonStaticMesh(bytes, mesh, decoded, error,
+        if (!bfbc2::DecodeXenonStaticMesh(bytes, mesh, layouts, decoded, error,
                                           &decode_status)) {
           std::fprintf(stderr, "static MeshData decode failed for %s: %s\n",
                        entry.path.c_str(), error.c_str());
@@ -265,11 +341,10 @@ bool ValidateArchiveCorpus(const std::filesystem::path &path,
       for (const auto &subset : mesh.subsets) {
         const std::string key =
             "type=" + std::to_string(mesh.mesh_type) +
-            " unknown=" + std::to_string(mesh.unknown) +
+            " wide=" + std::to_string(mesh.wide_indices ? 1 : 0) +
             " stride=" + std::to_string(subset.vertex_stride) +
             " primitive=" + std::to_string(subset.primitive_type) +
-            " bones=" + std::to_string(subset.bones_per_vertex) +
-            " extra=" + std::to_string(mesh.subset_extra_size);
+            " bones=" + std::to_string(subset.bones_per_vertex);
         ++mesh_layout_counts[key];
         if (!mesh_layout_samples.contains(key)) {
           std::string sample;
@@ -302,11 +377,12 @@ bool ValidateArchiveCorpus(const std::filesystem::path &path,
 
   std::fprintf(stdout,
                "validated %zu entries, %zu DBX documents, %zu supported "
-               "MeshData resources (%zu rigid static), and %zu unsupported "
+               "MeshData resources (%zu rigid static decoded, %zu without a "
+               "declared layout), and %zu unsupported "
                "MeshData resources; %zu supported and %zu unsupported "
                "XenonTexture resources in %s\n",
                archive.entries.size(), dbx_count, mesh_data_count,
-               static_mesh_count,
+               static_mesh_count, undeclared_mesh_count,
                unsupported_mesh_data_count,
                texture_count, unsupported_texture_count,
                path.string().c_str());
@@ -678,6 +754,14 @@ int main(int argc, char **argv) {
   }
   if (argc == 3 && std::string_view(argv[2]) == "--texture-stats") {
     return ValidateArchiveCorpus(argv[1], false, false, true) ? 0 : 1;
+  }
+  // Archives shared by several levels have no shader database of their own.
+  if (argc >= 4 && std::string_view(argv[2]) == "--layouts-from") {
+    return ValidateArchiveCorpus(
+               argv[1], false, false, false,
+               std::span(argv + 3, static_cast<size_t>(argc - 3)))
+               ? 0
+               : 1;
   }
   if (argc == 4 && std::string_view(argv[2]) == "--dbx-dump") {
     return DumpDbxResource(argv[1], argv[3]) ? 0 : 1;

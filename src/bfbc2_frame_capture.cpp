@@ -58,6 +58,7 @@ constexpr uint32_t kMaximumDumpDraws = 8192;
 // Guest physical memory is 512 MiB; index data must lie inside it.
 constexpr uint64_t kGuestPhysicalSize = 0x20000000;
 constexpr uint32_t kIndexFormatInt16 = 0;
+constexpr uint32_t kIndexFormatInt32 = 1;
 
 std::mutex g_frame_boundary_mutex;
 FrameCapture *g_active_capture = nullptr;
@@ -310,7 +311,7 @@ void FrameCapture::OnGuestDraw(
       }
       if (object_layout && !first_object_camera_logged_) {
         REXLOG_INFO(
-            "BFBC2 decoded a per-object camera from Xenos c0-c12 at "
+            "BFBC2 decoded a vegetation shader's camera from Xenos c0-c12 at "
             "position ({:.3f}, {:.3f}, {:.3f}), projection scale "
             "({:.4f}, {:.4f}), surface pitch {}, {} indices",
             camera->camera_to_world[12], camera->camera_to_world[13],
@@ -335,7 +336,7 @@ void FrameCapture::OnGuestDraw(
         block_camera_ = DecodeXenosCameraConstants(constants);
         if (block_camera_ && !first_block_camera_logged_) {
           REXLOG_INFO(
-              "BFBC2 decoded a camera from Xenos c188-c195 at position "
+              "BFBC2 decoded a particle shader's camera from Xenos c188-c195 at position "
               "({:.3f}, {:.3f}, {:.3f}), surface pitch {}, {} indices",
               block_camera_->camera_to_world[12],
               block_camera_->camera_to_world[13],
@@ -411,13 +412,16 @@ void FrameCapture::ObserveCoverage(
     const rex::graphics::GuestDrawObservation &observation,
     std::optional<size_t> pass_group) {
   if (!coverage_index_ || observation.index_buffer_address == 0 ||
-      observation.index_format != kIndexFormatInt16 ||
+      (observation.index_format != kIndexFormatInt16 &&
+       observation.index_format != kIndexFormatInt32) ||
       !coverage_index_->IsCandidateIndexCount(observation.index_count) ||
       !runtime_ || !runtime_->memory()) {
     return;
   }
   const uint64_t address = observation.index_buffer_address & 0x1FFFFFFF;
-  const uint64_t size = uint64_t(observation.index_count) * 2;
+  const uint64_t size =
+      uint64_t(observation.index_count) *
+      (observation.index_format == kIndexFormatInt32 ? 4 : 2);
   if (size > kGuestPhysicalSize - address) {
     coverage_.AddCandidate();
     return;
@@ -432,8 +436,8 @@ void FrameCapture::ObserveCoverage(
     coverage_.AddCandidate();
     return;
   }
-  // The main pass's per-object layout uploads world rows in c0-c2 and
-  // object-to-clip in c4-c7. Other main-target and shadow draws swap them:
+  // Vegetation shaders hold world rows in c0-c2 and object-to-clip in c4-c7.
+  // Other main-target and shadow draws swap them:
   // object-to-clip in c0-c3 and world rows in c4-c6.
   std::array<CoverageWorldCandidate, 2> candidates;
   size_t candidate_count = 0;
