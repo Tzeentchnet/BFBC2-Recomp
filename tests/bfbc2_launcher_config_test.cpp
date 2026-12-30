@@ -174,5 +174,21 @@ int main() {
       config_path, bfbc2::LauncherSettings{}, loaded, error));
   CHECK(!bfbc2::SaveLauncherSettings(config_path, settings, error));
 
+  // Neither folder name fits every Windows code page, and the second fits none
+  // that also has the first one's letter.
+  const auto unicode_directory =
+      temporary.path() / L"Jos\u00E9" / L"\u0418\u0433\u0440\u044B";
+  std::filesystem::create_directories(unicode_directory);
+  std::ofstream(unicode_directory / "Default.xex") << "test";
+  const auto unicode_config_path = unicode_directory / "bfbc2_recomp.toml";
+  settings.game_data_root = unicode_directory;
+  // The second save reads the first one's file back.
+  CHECK(bfbc2::SaveLauncherSettings(unicode_config_path, settings, error));
+  CHECK(bfbc2::SaveLauncherSettings(unicode_config_path, settings, error));
+  CHECK(bfbc2::LoadLauncherSettings(
+      unicode_config_path, bfbc2::LauncherSettings{}, loaded, error));
+  CHECK(loaded.game_data_root == unicode_directory);
+  CHECK(loaded.gpu_backend == "vulkan");
+
   return 0;
 }

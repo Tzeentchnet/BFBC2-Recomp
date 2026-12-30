@@ -54,7 +54,10 @@ set(BFBC2_RECOMP_SOURCES
     src/main.cpp
 )
 if(WIN32)
-    list(APPEND BFBC2_RECOMP_SOURCES src/bfbc2_host_diagnostics.cpp)
+    list(APPEND BFBC2_RECOMP_SOURCES
+        src/bfbc2_host_diagnostics.cpp
+        src/bfbc2_utf8.manifest
+    )
 endif()
 
 if(WIN32)
@@ -125,6 +128,7 @@ if(WIN32)
     add_executable(bfbc2_launcher WIN32
         src/bfbc2_launcher.cpp
         src/bfbc2_launcher_config.cpp
+        src/bfbc2_utf8.manifest
     )
     target_include_directories(bfbc2_launcher PRIVATE src)
     target_link_libraries(bfbc2_launcher PRIVATE
@@ -276,6 +280,9 @@ add_executable(bfbc2_launcher_config_test EXCLUDE_FROM_ALL
     tests/bfbc2_launcher_config_test.cpp
     src/bfbc2_launcher_config.cpp
 )
+if(WIN32)
+    target_sources(bfbc2_launcher_config_test PRIVATE src/bfbc2_utf8.manifest)
+endif()
 target_include_directories(bfbc2_launcher_config_test PRIVATE src)
 target_link_libraries(bfbc2_launcher_config_test PRIVATE tomlplusplus)
 
