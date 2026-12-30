@@ -109,10 +109,11 @@ While pipelines compile, the SDK's Vulkan renderer keeps showing the last
 complete picture, so a level that loads with an empty shader cache looks frozen
 for 10 to 20 seconds, or longer on a busy computer. It continues by itself. D3D12 does not do this.
 
-In one run out of several, draws that were left out during that time ended up in
-pictures the game renders only once: the clouds stayed purple and the weapon
-dark for as long as the level ran. It did not happen once the graphics driver
-had the pipelines in its own cache.
+In some of these first starts, draws that were left out during that time ended up
+in pictures the game renders only once: the clouds stayed purple and the weapon
+dark or purple for as long as the level ran. It did not happen once the graphics
+driver had the pipelines in its own cache. The SDK's unreleased `development`
+branch (`e6b7e0ee`) does it as well, and its first start is not faster.
 
 The settings that change this are worse. With
 `--gpu.vulkan.async_skip_incomplete_frames=false` the wrong colours are visible

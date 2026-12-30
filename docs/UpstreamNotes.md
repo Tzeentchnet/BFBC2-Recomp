@@ -2,7 +2,8 @@
 
 Last assessed: 2026-12-29 (the Skate SDK fork
 [moved 33 commits past the pin](#skate-fork-update-not-adopted) and is
-[to be replaced](#leaving-the-skate-fork); official SDK v0.16.1; filed items); 2026-12-01 (ReGPU pin moved to `f45bc151`; the Skate SDK fork
+[to be replaced](#leaving-the-skate-fork); official SDK v0.16.1 and its
+[unreleased changes](#unreleased-changes-after-v0161); filed items); 2026-12-01 (ReGPU pin moved to `f45bc151`; the Skate SDK fork
 had not moved past `7eb0faf`); 2026-11-30 ([official SDK v0.12.0](#official-sdk-v0120-not-adopted));
 2026-11-10 (ReGPU integration candidates and
 physical-protection callback ordering);
@@ -51,8 +52,8 @@ The maintainer's review asks for:
 3. A before/after frame-rate measurement on a real title (BFBC2 can supply it).
 4. A bounded wait in `GpuStop` for a guest thread stuck in an interrupt
    callback: time out with a log line and leave that thread detached.
-   [dwreckgg's bounded stop](https://github.com/dwreckgg/ReGPU/tree/up/stop-interrupts)
-   is a model: in-flight counting, one deadline, then later interrupts are
+   dwreckgg's bounded stop (branch `up/stop-interrupts` of `dwreckgg/ReGPU`,
+   a repository that no longer exists as of 2026-12-29) is a model: in-flight counting, one deadline, then later interrupts are
    dropped. On timeout, `Stop` must call `Host::joinThreads` only after the
    wait and skip releasing the renderer, because the command processor still
    returns into it.
@@ -174,10 +175,12 @@ not show the [known Vulkan defect](./Implementation/KnownIssues.md) of the fork.
 The SP_02 view was also correct at 2x and 4x resolution, although the official
 SDK logs that Vulkan resolution scaling is experimental.
 
-**Performance.** Measured one instance at a time, vsync off, 1280x720 window,
-for 30 seconds at the first view in play of SP_02. At 2x, BFBC2's own 30 FPS
+**Performance.** Measured one instance at a time, vsync off, for 30 seconds at the
+first view in play of SP_02. The window was 1280x720 with the official SDK and
+1920x1080 with Skate, which only affects the final copy to the window. At 2x, BFBC2's own 30 FPS
 limit decides the frame rate, so the CPU and GPU columns are the ones that
-differ. The 2x values are two runs with a warm cache; 4x is one run.
+differ. The 2x values are two runs with a warm cache. The 4x values are every
+run, in order, starting with an empty shader cache.
 
 | | Skate D3D12 | Official D3D12 | Skate Vulkan | Official Vulkan |
 | --- | --- | --- | --- | --- |
@@ -185,12 +188,15 @@ differ. The 2x values are two runs with a warm cache; 4x is one run.
 | p99 frame time at 2x, ms | 34.3, 34.3 | 34.2, 34.1 | 34.4, 34.5 | 34.1, 34.0 |
 | CPU, all threads, ms per frame at 2x | 29.5, 29.0 | 21.3, 22.1 | 28.6, 29.7 | 22.7, 19.7 |
 | GPU busy at 2x | 28% at 2,680 MHz | 27% at 1,965 MHz | 27% at 2,670 MHz | 36% at 2,700 MHz |
-| FPS at 4x, GPU-limited | 26.7 | 27.4 | 24.7 | 23.4 |
+| FPS at 4x, each run | 26.7, 26.6 | 27.4, 30.0 | 24.7, 30.0 | 23.4, 28.4, 28.4, 26.1 |
 
 - The official SDK needs about a quarter less CPU time on both backends.
-- Its Vulkan renderer is the heaviest on the GPU: at 4x a frame takes 43.6 ms,
-  against 36.5 ms on its D3D12 renderer. Skate's Vulkan figures are too low,
-  because it leaves models out.
+- Its Vulkan renderer is heavier on the GPU than its D3D12 renderer: at 4x only
+  D3D12 reached the 30 FPS limit in later runs. Skate's Vulkan figures are too
+  good, because it leaves models out.
+- At 4x the first run of three of the four was 3 to 5 FPS slower from beginning
+  to end than later runs of the same scene, at a higher GPU power draw. The cause
+  is not known. Compare 4x results only between later runs.
 - Skate frame times come from the command processor and the trial's from the
   game's swap call, so compare p99 only roughly.
 - With an empty shader cache and four instances running, the official SDK took
@@ -199,12 +205,76 @@ differ. The 2x values are two runs with a warm cache; 4x is one run.
   its own cache by then. First-start loading needs its own test.
 
 These pictures came from starts with a filled shader cache. With an empty one,
-the official Vulkan renderer once kept wrong colours; see
+the official Vulkan renderer sometimes keeps wrong colours; see
 [First start on Vulkan](./Implementation/OfficialSdk.md#first-start-on-vulkan).
 
 Not compared yet: Linux, longer play and fighting, and sound (muted). The
 official SDK also lacks the fork's FSR and CAS output filters, which the BFBC2
 launcher does not offer.
+
+### Unreleased changes after v0.16.1
+
+Assessed 2026-12-29. v0.16.1 is the newest release. The `development` branch is
+69 commits ahead, up to `e6b7e0ee` of 2026-12-27. It was built from source, and
+a copy of [`official`](../official) was built and run on it.
+
+**Recommendation: stay on v0.16.1 and move to the next release.** Nothing in the branch
+fixes a problem that BFBC2 has today, and it would replace a checked, prebuilt
+download with a 1,255-step build of an unreleased commit.
+
+Results, on an RTX 5070:
+
+| Check | Result on `e6b7e0ee` |
+| --- | --- |
+| SP_01, SP_02, SP_03, SP_04 | Start with correct pictures. SP_02 on both backends, SP_01 on D3D12, SP_03 and SP_04 on Vulkan |
+| Menu and saved game | A copied save loads and Resume Campaign starts. Writing a new save was not tested |
+| First start of SP_02 on Vulkan, two runs each | No change: picture frozen until after 30 seconds, in play before 35, on both versions |
+| Wrong colours after a first start on Vulkan | [Still there](./Implementation/OfficialSdk.md#first-start-on-vulkan): purple clouds and weapon in the first run at 4x |
+| SP_02 at 4x, Vulkan, later runs | 29.7, 28.9, 28.5 FPS, against 28.4, 28.4, 26.1 on v0.16.1. Within the spread between runs |
+| SP_02 at 4x, D3D12, later runs | 30.0 FPS on both, GPU 79% busy against 81% |
+
+What the next release will bring that BFBC2 can use:
+
+- `b76abee2` keeps the stored shaders when a player switches between D3D12 and
+  Vulkan.
+- `21649671` adds `LIBRARY_FOLDER`, which puts the 20 or so DLLs in a folder
+  beside the program.
+- `872164ab` keeps a short button press until the game reads the gamepad, and
+  `3e9048ae` applies the stick deadzone in every direction.
+- `7f822edf`, `44ca69c4`, `ba83a84f` and `15f273c5` are Vulkan fixes for waiting
+  on pipelines and for memory export.
+
+What does not matter to BFBC2: the four fixes for translated instructions
+(`0716dcdd`, `c4d82c17`, `33a88a6d`, `1954ac12`). The game has no `rotld`, `crnot`,
+`crclr`, `crset` or `crmove`, its 9 `mtfsf` write the whole register, and none of
+its 105 `mftb` reads the upper half.
+
+What our code needs for the move:
+
+- `gpu.driver` takes full names: `xenos-d3d12` and `xenos-vulkan` instead of
+  `d3d12` and `vulkan`. `any` still works. This is one line in
+  `official/src/settings.cpp`, and the only change that the test build needed.
+- The `vector_math` table of the manifest became an accuracy table. BFBC2 does
+  not use it.
+
+### Other projects
+
+Checked 2026-12-29. None has something to take over now:
+
+- **Skate fork:** no commits since 2026-12-08, see
+  [below](#skate-fork-update-not-adopted). Its new open PRs (#34 to #40) are
+  mostly for its native renderer, Linux and ARM.
+- **ReGPU:** `main` is still our pin `f45bc151`. The Forza Horizon fork
+  `FH1-ReImagined/ReGPU` has 14 commits of its own. If work on ReGPU continues,
+  look at `0311caae` and `3db109a1`, which publish a resolve only after its copy
+  is recorded.
+- **bfbc2-tool-suite:** now written in Rust, 1,749 commits past the version we
+  took file format knowledge from. It has a specification of the formats, an
+  XMA2 decoder and a shader translator checked against BFBC2's Xbox shaders. It
+  is a reference for texture and shader work, not a dependency.
+- **shiftglue-sdk and pinyon-shift:** active Vulkan work, specific to Forza. The
+  way they prepare pipelines before play (`bff64c34`) is a useful example for the
+  shader preparation that the official build still lacks.
 
 ## Skate fork update: not adopted
 
@@ -380,7 +450,7 @@ The upstream disposition of the remaining patches is:
 | [Notified command-processor wait](../patches/regpu-command-processor-wait.patch) | Focused ReGPU PR | Generic ring-doorbell change with an immediate rollback. Three BFBC2 trials reduced command CPU by 60.8% without changing packet semantics. Rebase and repeat the benchmark against current main. |
 | [Foreign 1x MSAA view handling](../patches/regpu-foreign-1x-msaa-view.patch) | ReGPU PR after a focused regression | Fixes a generic 4x-view clear incorrectly covering only the top-left of a foreign 1x target. Add a minimal renderer test or reproducible trace that contains no game data. |
 | [Memory-export draw count](../patches/regpu-memexport-draw-count.patch) | Keep local unless upstream wants diagnostics | Logging-only census used to prove BFBC2 has zero exporting draws on validated routes. It does not implement memory exports. |
-| [Native R16 textures](../patches/regpu-r16-texture.patch) | [ReGPU PR #1](https://github.com/zer0ducksgiven/ReGPU/pull/1), merged 2026-11-12 | Submitted the two-byte `DXGI_FORMAT_R16_UNORM` path with a focused format/source-size/fallback test. `REGPU_NO_NATIVE_R16=1` retains the decoded RGBA8 path for A/B testing and rollback. |
+| Native R16 textures (`regpu-r16-texture.patch`, since removed) | [ReGPU PR #1](https://github.com/zer0ducksgiven/ReGPU/pull/1), merged 2026-11-12 | Submitted the two-byte `DXGI_FORMAT_R16_UNORM` path with a focused format/source-size/fallback test. `REGPU_NO_NATIVE_R16=1` retains the decoded RGBA8 path for A/B testing and rollback. |
 | [Native RGBA32F textures](../patches/regpu-rgba32f-texture.patch) | Separate ReGPU PR after a format test | Generic native-format support, but it should not be coupled to the R16 review merely because the patches share a table. |
 | [Standalone 565 channel order](../patches/regpu-texture-565-channel-order.patch) | Issue or PR with conformance evidence | BFBC2 and ReXGlue evidence says standalone `k_5_6_5` has red in the low five bits, unlike BC endpoints. Because changing it may alter other titles, include an isolated payload test and call out compatibility risk. |
 | [1D/2D texture weights](../patches/regpu-texture-weights.patch) | ReGPU PR after translator tests | Implements previously zero `getWeights1D`/`getWeights2D` results. Add instruction-level expected-output tests before submission. |
