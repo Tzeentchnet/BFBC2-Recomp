@@ -7,3 +7,46 @@ setjmp_address = 0x82F14580
 0x82DDD718 = {}
 0x82DDE000 = {}
 0x82F81FD0 = {}
+
+# Called only through a function table. Discovery does not find them.
+0x82DD90C8 = {}
+0x82DD90E0 = {}
+0x82DD90E8 = {}
+0x82DD90F0 = {}
+0x82DD90F8 = {}
+0x82DDD6F8 = {}
+0x82DDD700 = {}
+0x82DDD708 = {}
+0x82DDD710 = {}
+0x82DDD728 = {}
+0x82DDD730 = {}
+0x82DDD9A0 = {}
+0x82DDD9A8 = {}
+0x82DDD9B8 = {}
+0x82DDD9C0 = {}
+0x82DDEC40 = {}
+0x82DDF988 = {}
+0x82DE27C0 = {}
+0x82DE2A50 = {}
+0x82DF15B8 = {}
+0x82E91E70 = {}
+0x82E92018 = {}
+0x82E92040 = {}
+0x82E92068 = {}
+0x82E92090 = {}
+0x82E924C0 = {}
+0x83003100 = {}
+0x8303D210 = {}
+
+# Used only as a callback: the code calculates the address and passes it on.
+0x82E924E0 = {}
+0x82E924F0 = {}
+0x82E92500 = {}
+0x82E92510 = {}
+0x82E92520 = {}
+0x82E92530 = {}
+0x82E92540 = {}
+0x82E92550 = {}
+0x82E92560 = {}
+0x82E92570 = {}
+0x82F4C588 = {}

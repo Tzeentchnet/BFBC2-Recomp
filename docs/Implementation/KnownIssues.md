@@ -32,20 +32,20 @@ Still to check: a transition in play from the end of one mission into the next.
 Issue #1 reports the same exception code in the prologue with v0.1.0, but its
 cause has not been confirmed.
 
-## Four functions missing from the player build
+## Functions missing from the player build (fixed)
 
-Found 2026-12-30, not fixed. Code generation with the current SDK missed four
-small functions that the game calls only through tables: `0x82C0C368`,
-`0x82C41CF0`, `0x82FC3850` and `0x83365C90`. If the game calls one of them, it
-stops with `Missing function 0x...` in the log. None of the run logs kept on the
-development PC shows that, and which part of the game uses the four is not known.
-The build on the official SDK contains them.
+Found and fixed 2026-12-30. The releases up to v0.2.0 lack 24 small functions of
+`Game.xex` and 39 of `Splash.xex`. The game calls them only through tables or as
+callbacks, so code generation with the current SDK did not see them. If the game
+calls one, those releases stop with `Missing function 0x...` in the log and exit
+code 3.
 
-To fix it, add the addresses to
-[game_functions.toml](../../config/game_functions.toml), generate the code again
-and rebuild. See
-[Functions that code generation missed](./ResearchNotes.md#functions-that-code-generation-missed)
-for how they were found.
+None of the run logs kept on the development PC shows that, and it is not known
+which situations use these functions. Missions 1 to 4 did not call any of the 24
+in the first 100 seconds. The build on the official SDK always had them.
+
+See [Functions that code generation missed](./ResearchNotes.md#functions-that-code-generation-missed)
+for the search.
 
 ## Friendly squad movement
 

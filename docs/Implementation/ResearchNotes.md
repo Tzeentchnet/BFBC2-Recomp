@@ -151,34 +151,36 @@ These classes were traced for the
 
 ## Functions that code generation missed
 
-Code generation finds functions by following calls. A small function that is only
-called through a table can be missed. When the game calls one, it stops with
-`Missing function 0x...` in the log and exit code 3. Such functions are listed by
-hand in [game_functions.toml](../../config/game_functions.toml).
+Code generation finds functions by following calls. A small function whose
+address is only stored in a table or passed on as a callback can be missed. When
+the game calls one, it stops with `Missing function 0x...` in the log and exit
+code 3. Such functions are listed by hand in
+[game_functions.toml](../../config/game_functions.toml) and
+[splash_functions.toml](../../config/splash_functions.toml).
 
-To find them, look for aligned words in the data part of the game image that
-point into the code range (`0x82B50000-0x835F9710`) but not at a registered
-function. Most hits are not functions: they are jump targets inside one. Keep a
-hit only if
+To find them, collect every address in the code range that the program uses as a
+value:
 
-- the words next to it in the table point at registered functions, and
-- it lies in a gap between two generated functions.
+- aligned words outside the code range, and
+- addresses that the code calculates with a `lis` and `addi` pair.
 
-### Still missing
+Leave out those that are already registered functions or lie inside one. Most of
+what remains in a gap between two functions is real. The rest are easy to tell
+apart: jump tables (the words there are addresses), exception handlers (named by
+a table at `0x82AFBxxx`-`0x82AFCxxx` in `Game.xex`), and zeros.
 
-Comparing the function lists of this build and the
-[official SDK build](./OfficialSdk.md) on 2026-12-30 gave four functions that
-only the official build has and that a table in the game points to:
+A search on 2026-12-30 found 24 in `Game.xex` and 39 in `Splash.xex`. The
+[official SDK build](./OfficialSdk.md) finds all of them by itself, and its code
+for them is the same. They are now in the two lists, and the same search finds
+no more. Two kinds are common:
 
-| Function | Pointed to from |
-| --- | --- |
-| `0x82C0C368` | `0x83618E94` |
-| `0x82C41CF0` | `0x82A0FE9C` |
-| `0x82FC3850` | `0x82A3B1E0` |
-| `0x83365C90` | `0x83634254` |
+- Steps that call an object's table entry, four instructions long, passed on as
+  a callback (`0x83100F68` and the ones after it).
+- In `Splash.xex`, two-instruction steps that correct the object address and jump
+  to the real function (`0x82DD90C8` and the ones after it).
 
-They are real functions. See
-[Known issues](./KnownIssues.md#four-functions-missing-from-the-player-build).
+Generating the code again takes about two minutes with the release build of the
+generator.
 
 ### Do not add these
 
@@ -192,5 +194,5 @@ function:
 
 The eighth, `0x82FA899C`, is the exception handler of `sub_82FA8178`.
 
-`0x82C0C368` and `0x82C41CF0` were left out together with these eight, but they
-are real functions; see the table above.
+`0x82C0C368` and `0x82C41CF0` were left out together with these eight until
+2026-12-30, but they are real functions.
