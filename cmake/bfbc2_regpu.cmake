@@ -1,4 +1,4 @@
-# Experimental ReGPU graphics system (docs/Implementation/ReGPUPlan.md).
+# Experimental ReGPU graphics system (open work: TODO.md).
 #
 # Included only when BFBC2_ENABLE_REGPU is ON. With the option off nothing in
 # this file runs, so normal builds never fetch, compile, or link ReGPU.
@@ -106,7 +106,7 @@ if(NOT EXISTS "${_bfbc2_ffx_kit}/upscalers/fsr3/include/gpu/fsr1/ffx_fsr1.h")
 endif()
 
 # BFBC2's changes to the pinned ReGPU, applied in name order to the fetched
-# checkout by bfbc2_regpu_patch.cmake. Each one is recorded in the plan.
+# checkout by bfbc2_regpu_patch.cmake. Each one is listed in docs/UpstreamNotes.md.
 file(GLOB _bfbc2_regpu_patches CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/patches/regpu-*.patch")
 list(SORT _bfbc2_regpu_patches)
 # Measurement only (ReGPU PR #2's before/after frame rate): OFF leaves out the

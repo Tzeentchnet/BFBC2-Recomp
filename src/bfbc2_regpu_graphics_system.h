@@ -1,6 +1,6 @@
 #pragma once
 
-// Experimental ReGPU graphics system (docs/Implementation/ReGPUPlan.md, R3).
+// Experimental ReGPU graphics system (open work: TODO.md).
 // Built only with BFBC2_ENABLE_REGPU; selected with bfbc2_gpu_system=regpu.
 
 #include <cstdint>

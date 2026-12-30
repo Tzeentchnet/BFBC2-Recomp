@@ -7,8 +7,8 @@
 namespace bfbc2 {
 
 // Startup selector for the graphics system (bfbc2_gpu_system). ReXGlue is the
-// default and the oracle; ReGPU is the experimental backend from
-// docs/Implementation/ReGPUPlan.md.
+// default and the oracle; ReGPU is an experimental backend
+// (open work: TODO.md).
 enum class GpuSystem {
   kReXGlue,
   kReGpu,

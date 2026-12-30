@@ -293,9 +293,8 @@ host integration is no longer hypothetical. ReGPU still translates the Xenos
 command stream and emulates Xenos-visible behavior; it may be a faster route
 to a complete experimental frame and temporal upscaling, but it does not meet
 the stricter goal of eliminating GPU emulation. Migrating BFBC2 from ReXGlue
-to XenonRecomp is not justified. The implementation sequence and acceptance
-gates are defined in the
-[ReGPU feasibility and integration plan](./Implementation/ReGPUPlan.md).
+to XenonRecomp is not justified. The remaining phases and their acceptance
+gates are in the [TODO list](../TODO.md#regpu).
 
 Surveyed revisions:
 
@@ -646,7 +645,7 @@ generation are separate features.
   Vulkan, supplies inline HLSL, and deliberately leaves emulated draws enabled.
   The Vulkan native RHI requires SPIR-V. Its static-scene reconstruction is
   still incomplete and does not draw terrain, characters, or dynamic objects;
-  see the [current TODO](../TODO_NATIVERENDERING.md).
+  see the [current TODO](../TODO.md#native-renderer).
 - `RuntimeConfig::graphics` and `OnPreSetup` provide an injection point, but
   the pinned SDK's [video exports](../third_party/rexglue-sdk/src/kernel/xboxkrnl/xboxkrnl_video.cpp)
   cast the injected object to the concrete emulated `GraphicsSystem` for

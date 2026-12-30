@@ -709,8 +709,7 @@ generic command-processor lifecycle fixes rather than BFBC2-specific behavior.
 
 [rexglue-graphics-system-abstraction.patch](../patches/rexglue-graphics-system-abstraction.patch)
 lets a title inject an `IGraphicsSystem` that is not a ReXGlue
-`GraphicsSystem` (the ReGPU spike; see the
-[plan](./Implementation/ReGPUPlan.md#rexglue-abstraction-work)). It moves ring
+`GraphicsSystem` (the [ReGPU experiment](../TODO.md#regpu)). It moves ring
 setup, read-pointer writeback, the interrupt callback, and shader storage onto
 the interface, adds `provider()` and `presenter()` getters that return null by
 default, and removes the unchecked `static_cast`s in `xboxkrnl_video.cpp` and
@@ -807,7 +806,8 @@ support BFBC2's exact package aliases and archive overlays; see
 The SDK pin `f2523cf` (2026-11-03) carried two changes that no patch
 reproduced. They were extracted on 2026-11-03 so that `7eb0faf` plus the
 patch series matches the pin; see the
-[R2 notes](./Implementation/ReGPUPlan.md#r2-generalize-the-rexglue-graphics-system-boundary).
+[R2 notes](https://github.com/Tzeentchnet/BFBC2-Recomp/blob/dad9eae/docs/Implementation/ReGPUPlan.md#r2-generalize-the-rexglue-graphics-system-boundary)
+in the former ReGPU plan.
 Neither has been assessed for upstream yet.
 
 - [rexglue-silent-audio-pacing.patch](../patches/rexglue-silent-audio-pacing.patch)

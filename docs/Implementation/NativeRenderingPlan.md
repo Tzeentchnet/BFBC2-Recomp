@@ -749,7 +749,7 @@ existing `bfbc2_recomp.exe`. In that mode, BFBC2 will:
 This is a title-native scene renderer, not a replacement Xenos command
 processor. ReGPU is an MIT-licensed behavioral and algorithmic reference, not
 the renderer integration boundary. The separate, default-off
-[ReGPU feasibility plan](./ReGPUPlan.md) does not change this delivery or its
+[ReGPU experiment](../../TODO.md#regpu) does not change this delivery or its
 acceptance gates.
 
 ## Confirmed decisions
@@ -825,7 +825,7 @@ Rules:
   code is reused, resolve provenance and retain every applicable BSD/MIT notice.
 - Do not vendor ReGPU or add a ReGPU backend in this delivery. Any optional
   command-stream backend work belongs to the separate
-  [ReGPU feasibility plan](./ReGPUPlan.md).
+  [ReGPU experiment](../../TODO.md#regpu).
 - Do not commit extracted archives, decoded assets, captures, generated guest
   code, or game-derived golden images.
 

@@ -142,7 +142,7 @@ RecompLauncher installs from there.
 ## Optional ReGPU build
 
 The experimental ReGPU graphics system
-([plan](./ReGPUPlan.md)) is off by default. With `BFBC2_ENABLE_REGPU=OFF`,
+([status and open work](../../TODO.md#regpu)) is off by default. With `BFBC2_ENABLE_REGPU=OFF`,
 nothing is fetched or built for it. It is supported only with the
 `win-amd64-*` presets; other presets fail at configure time.
 

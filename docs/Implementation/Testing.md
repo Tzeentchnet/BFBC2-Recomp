@@ -408,7 +408,7 @@ same executable, output setup, and warm-cache state. Report the mean, min-max,
 sample standard deviation, and coefficient of variation for every timing
 field. The 2026-11-04 reference set and its executable hash are recorded under
 R0 in
-[the ReGPU plan](./ReGPUPlan.md#r0-establish-the-oracle-and-measurement-baseline).
+[the former ReGPU plan](https://github.com/Tzeentchnet/BFBC2-Recomp/blob/dad9eae/docs/Implementation/ReGPUPlan.md#r0-establish-the-oracle-and-measurement-baseline).
 Its raw guest-state and presented-frame hashes are not repeatable: use them as
 diagnostic fingerprints, not as a tolerant similarity metric. Stable
 campaign/output metadata remains exact, and R5 stays blocked until normalized
@@ -455,7 +455,7 @@ draw_resolution_scale=...` line and ReGPU's `Graphics system: ReGPU ... output
 
 The three-trial 2026-11-04 D3D12/ReGPU sweep, executable hashes, run IDs, and
 results are recorded in
-[the ReGPU plan](./ReGPUPlan.md#exploratory-resolution-sweep-2026-11-04).
+[the former ReGPU plan](https://github.com/Tzeentchnet/BFBC2-Recomp/blob/dad9eae/docs/Implementation/ReGPUPlan.md#exploratory-resolution-sweep-2026-11-04).
 It is a bounded comparison, not the formal R6 gate.
 
 For ReGPU's internal CPU-stage diagnostics, add `REGPU_PERF=1` through the
