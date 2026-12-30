@@ -209,6 +209,7 @@ bool LoadLauncherSettings(const std::filesystem::path& config_path,
   }
 
   std::string game_data_root = settings.game_data_root.string();
+  int64_t language = settings.language;
   int64_t resolution_scale = settings.resolution_scale;
   int64_t anisotropic_override = settings.anisotropic_override;
   int64_t field_of_view = settings.field_of_view;
@@ -216,6 +217,7 @@ bool LoadLauncherSettings(const std::filesystem::path& config_path,
   int64_t monitor = settings.monitor;
   int64_t audio_device_sample_frames = settings.audio_device_sample_frames;
   if (!ReadValue(config, "game_data_root", game_data_root, error) ||
+      !ReadValue(config, "user_language", language, error) ||
       !ReadValue(config, "gpu_backend", settings.gpu_backend, error) ||
       !ReadValue(config, "resolution", settings.resolution, error) ||
       !ReadValue(config, "resolution_scale", resolution_scale, error) ||
@@ -241,6 +243,10 @@ bool LoadLauncherSettings(const std::filesystem::path& config_path,
   }
 
   settings.game_data_root = game_data_root;
+  // The console has languages that the game lacks. It uses English for them.
+  settings.language = FindGameLanguage(static_cast<int>(language))
+                          ? static_cast<int>(language)
+                          : kEnglish.id;
   settings.resolution_scale = static_cast<int>(resolution_scale);
   settings.anisotropic_override = static_cast<int>(anisotropic_override);
   settings.field_of_view = static_cast<int>(field_of_view);
@@ -274,6 +280,10 @@ bool ValidateLauncherSettings(const LauncherSettings& settings,
       error = "The selected game folder does not contain Default.xex.";
       return false;
     }
+  }
+  if (!FindGameLanguage(settings.language)) {
+    error = "Unknown game language: " + std::to_string(settings.language);
+    return false;
   }
   if (!Contains(kBackends, std::string_view(settings.gpu_backend))) {
     error = "Unknown graphics backend: " + settings.gpu_backend;
@@ -353,6 +363,7 @@ bool SaveLauncherSettings(const std::filesystem::path& config_path,
   }
 
   config.insert_or_assign("game_data_root", settings.game_data_root.string());
+  config.insert_or_assign("user_language", settings.language);
   config.insert_or_assign("gpu_backend", settings.gpu_backend);
   config.insert_or_assign("resolution", settings.resolution);
   config.insert_or_assign("resolution_scale", settings.resolution_scale);

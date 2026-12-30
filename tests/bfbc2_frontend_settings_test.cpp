@@ -109,6 +109,27 @@ int main() {
                                             error));
   CHECK(!error.empty());
 
+  const bfbc2::GameLanguage* german = bfbc2::FindGameLanguage(3);
+  CHECK(german != nullptr && std::string_view(german->name) == "German");
+  CHECK(bfbc2::FindGameLanguage(7) == nullptr);
+  const std::string language_source =
+      "game.enabledlanguages English, French\r\nClient.LoadMenu false\r\n";
+  CHECK(bfbc2::BuildNormalFrontendSettings(language_source, settings, error,
+                                           german));
+  CHECK(settings ==
+        "Client.LoadMenu true\r\nGame.EnabledLanguages English, German\r\n");
+  CHECK(bfbc2::BuildNormalFrontendSettings(language_source, settings, error));
+  CHECK(settings ==
+        "game.enabledlanguages English, French\r\nClient.LoadMenu true\r\n");
+  CHECK(bfbc2::BuildDirectCampaignSettings("", "SP_01", settings, error,
+                                           &bfbc2::kEnglish));
+  CHECK(settings ==
+        "Client.LoadMenu false\r\nClient.Level Levels/SP_01\r\n"
+        "Server.Level Levels/SP_01\r\nGame.EnabledLanguages English\r\n");
+  CHECK(bfbc2::BuildLanguageSettings(language_source, settings, error, *german));
+  CHECK(settings ==
+        "Client.LoadMenu false\r\nGame.EnabledLanguages English, German\r\n");
+
   TemporaryDirectory temporary;
   const auto game_root = temporary.path() / "game data";
   std::filesystem::create_directories(game_root);
@@ -131,6 +152,7 @@ int main() {
   CHECK(file_system.RegisterDevice(std::move(host_device)));
   CHECK(file_system.RegisterSymbolicLink("game:", "\\Device\\Harddisk0\\Partition1"));
   CHECK(file_system.RegisterSymbolicLink("d:", "\\Device\\Harddisk0\\Partition1"));
+  CHECK(!bfbc2::HasGameLanguage(file_system, *german));
   auto* original_entry = file_system.ResolvePath("game:\\XenonGameSettings.cfg");
   CHECK(original_entry != nullptr);
   CHECK(original_entry->device()->mount_path() == "\\Device\\Harddisk0\\Partition1");
@@ -191,6 +213,30 @@ int main() {
   CHECK(direct_entry != nullptr);
   CHECK(direct_entry->size() == direct_expected.size());
   CHECK(ReadFile(settings_path) == source);
+
+  const auto package_root = temporary.path() / "packages";
+  std::filesystem::create_directories(package_root / "dist/xenon/menu/shared");
+  for (const char* name :
+       {"menu/shared/fonts_de", "menu/shared/fonts_sd_de", "streaming_vo_de",
+        "menu/shared/fonts_fr", "menu/shared/fonts_sd_fr"}) {
+    std::ofstream(package_root / "dist/xenon" / (std::string(name) + "-00.fbrb"))
+        << "test";
+  }
+  rex::filesystem::VirtualFileSystem language_file_system;
+  auto package_device = std::make_unique<rex::filesystem::HostPathDevice>(
+      "\\Device\\Harddisk0\\Partition1", package_root, true);
+  CHECK(package_device->Initialize());
+  CHECK(language_file_system.RegisterDevice(std::move(package_device)));
+  CHECK(language_file_system.RegisterSymbolicLink(
+      "game:", "\\Device\\Harddisk0\\Partition1"));
+  CHECK(bfbc2::HasGameLanguage(language_file_system, *german));
+  // French has its texts here but not its speech.
+  CHECK(!bfbc2::HasGameLanguage(language_file_system,
+                                *bfbc2::FindGameLanguage(4)));
+  CHECK(bfbc2::MountLanguageSettings(language_file_system, package_root, error,
+                                     *german));
+  CHECK(language_file_system.ResolvePath("game:\\XenonGameSettings.cfg") !=
+        nullptr);
 
   const auto empty_root = temporary.path() / "empty";
   std::filesystem::create_directories(empty_root);

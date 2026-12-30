@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <string>
 #include <exception>
+#include <vector>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -110,6 +111,26 @@ bool RegisterGameplayTestSettings(rex::Runtime& runtime) {
   return true;
 }
 
+// The language to allow in the game's settings. None if the game's own
+// settings already lead to the right one, which is so for English.
+const bfbc2::GameLanguage* SelectLanguage(rex::filesystem::VirtualFileSystem& file_system) {
+  const uint32_t id = rex::cvar::Query<uint32_t>("user_language");
+  const auto* language = bfbc2::FindGameLanguage(static_cast<int>(id));
+  if (!language) {
+    REXLOG_WARN("The game has no language {} (user_language) and uses English", id);
+    return nullptr;
+  }
+  if (language->id == bfbc2::kEnglish.id) {
+    return nullptr;
+  }
+  if (!bfbc2::HasGameLanguage(file_system, *language)) {
+    REXLOG_WARN("This copy of the game has no {} files and uses English", language->name);
+    return &bfbc2::kEnglish;
+  }
+  REXLOG_INFO("Game language: {}", language->name);
+  return language;
+}
+
 #ifdef _WIN32
 using bfbc2::WriteAbortReport;
 
@@ -205,28 +226,52 @@ void Bfbc2RecompApp::OnPostLoadXexImage() {
     return;
   }
 
+  auto* file_system = runtime()->file_system();
+  const bfbc2::GameLanguage* language = nullptr;
+  if (file_system) {
+    if (settings_root.empty()) {
+      language = SelectLanguage(*file_system);
+    }
+    if (runtime_settings_dialog_) {
+      std::vector<const bfbc2::GameLanguage*> languages;
+      for (const auto& candidate : bfbc2::kGameLanguages) {
+        if (bfbc2::HasGameLanguage(*file_system, candidate)) {
+          languages.push_back(&candidate);
+        }
+      }
+      runtime_settings_dialog_->SetLanguages(std::move(languages));
+    }
+  }
+
   if (normal_frontend) {
-    auto* file_system = runtime()->file_system();
     std::string error;
     if (!file_system ||
-        !bfbc2::MountNormalFrontendSettings(*file_system, runtime()->game_data_root(), error)) {
+        !bfbc2::MountNormalFrontendSettings(*file_system, runtime()->game_data_root(), error,
+                                            language)) {
       REX_FATAL("Cannot use normal frontend settings: {}",
                 file_system ? error : "VFS is unavailable");
       return;
     }
     REXLOG_INFO("Using a menu-enabled in-memory copy of XenonGameSettings.cfg");
   } else if (!direct_campaign.empty()) {
-    auto* file_system = runtime()->file_system();
     std::string error;
     if (!file_system ||
         !bfbc2::MountDirectCampaignSettings(
-            *file_system, runtime()->game_data_root(), direct_campaign, error)) {
+            *file_system, runtime()->game_data_root(), direct_campaign, error,
+            language)) {
       REX_FATAL("Cannot use direct-campaign settings: {}",
                 file_system ? error : "VFS is unavailable");
       return;
     }
     REXLOG_INFO("Using an in-memory XenonGameSettings.cfg for '{}'",
                 direct_campaign);
+  } else if (language) {
+    std::string error;
+    if (!bfbc2::MountLanguageSettings(*file_system, runtime()->game_data_root(), error,
+                                      *language)) {
+      REX_FATAL("Cannot use language settings: {}", error);
+      return;
+    }
   }
 
   const std::string campaign_level = REXCVAR_GET(campaign_level);

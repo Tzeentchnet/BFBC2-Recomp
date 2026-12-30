@@ -28,21 +28,19 @@ bool EqualAsciiIgnoreCase(std::string_view left, std::string_view right) {
   return true;
 }
 
-bool IsFrontendOverride(std::string_view line) {
+// The name of the setting on a line of XenonGameSettings.cfg, if it has one.
+std::string_view SettingName(std::string_view line) {
   const size_t first = line.find_first_not_of(" \t");
   if (first == std::string_view::npos) {
-    return false;
+    return {};
   }
   line.remove_prefix(first);
-  const size_t end = line.find_first_of(" \t");
-  const std::string_view key = line.substr(0, end);
-  constexpr std::array<std::string_view, 3> kOverriddenKeys = {
-      "Client.LoadMenu", "Client.Level", "Server.Level"};
-  return std::any_of(kOverriddenKeys.begin(), kOverriddenKeys.end(),
-                     [key](std::string_view candidate) {
-                       return EqualAsciiIgnoreCase(key, candidate);
-                     });
+  return line.substr(0, line.find_first_of(" \t"));
 }
+
+constexpr std::array<std::string_view, 3> kFrontendSettings = {
+    "Client.LoadMenu", "Client.Level", "Server.Level"};
+constexpr std::string_view kLanguageSetting = "Game.EnabledLanguages";
 
 bool IsDirectCampaignLevel(std::string_view campaign_level) {
   constexpr std::array<std::string_view, 4> kCampaignLevels = {
@@ -52,13 +50,23 @@ bool IsDirectCampaignLevel(std::string_view campaign_level) {
 }
 
 bool BuildSettingsOverlay(std::string_view source,
+                          std::span<const std::string_view> removed_settings,
                           std::span<const std::string_view> directives,
-                          std::string& settings, std::string& error) {
+                          const GameLanguage* language, std::string& settings,
+                          std::string& error) {
   error.clear();
   if (source.find('\0') != std::string_view::npos) {
     error = "XenonGameSettings.cfg contains null bytes";
     return false;
   }
+
+  const auto is_removed = [&](std::string_view name) {
+    return (language && EqualAsciiIgnoreCase(name, kLanguageSetting)) ||
+           std::any_of(removed_settings.begin(), removed_settings.end(),
+                       [name](std::string_view removed) {
+                         return EqualAsciiIgnoreCase(name, removed);
+                       });
+  };
 
   std::string result;
   if (source.starts_with(kUtf8Bom)) {
@@ -73,7 +81,7 @@ bool BuildSettingsOverlay(std::string_view source,
         chunk_end < source.size() && source[chunk_end] == '\n') {
       ++chunk_end;
     }
-    if (!IsFrontendOverride(source.substr(0, line_end))) {
+    if (!is_removed(SettingName(source.substr(0, line_end)))) {
       result.append(source.substr(0, chunk_end));
     }
     source.remove_prefix(chunk_end);
@@ -84,6 +92,16 @@ bool BuildSettingsOverlay(std::string_view source,
   }
   for (std::string_view directive : directives) {
     result.append(directive);
+    result.append("\r\n");
+  }
+  if (language) {
+    result.append(kLanguageSetting);
+    result.append(" ");
+    result.append(kEnglish.name);
+    if (language->id != kEnglish.id) {
+      result.append(", ");
+      result.append(language->name);
+    }
     result.append("\r\n");
   }
   settings = std::move(result);
@@ -139,15 +157,18 @@ bool ReadGameSettings(const std::filesystem::path& game_data_root,
 }
 
 bool BuildNormalFrontendSettings(std::string_view source, std::string& settings,
-                                 std::string& error) {
+                                 std::string& error,
+                                 const GameLanguage* language) {
   constexpr std::array<std::string_view, 1> kDirectives = {
       "Client.LoadMenu true"};
-  return BuildSettingsOverlay(source, kDirectives, settings, error);
+  return BuildSettingsOverlay(source, kFrontendSettings, kDirectives, language,
+                              settings, error);
 }
 
 bool BuildDirectCampaignSettings(std::string_view source,
                                  std::string_view campaign_level,
-                                 std::string& settings, std::string& error) {
+                                 std::string& settings, std::string& error,
+                                 const GameLanguage* language) {
   if (!IsDirectCampaignLevel(campaign_level)) {
     error = "Direct campaign level must be SP_01, SP_02, SP_03, or SP_04";
     return false;
@@ -158,7 +179,13 @@ bool BuildDirectCampaignSettings(std::string_view source,
       "Server.Level Levels/" + std::string(campaign_level);
   const std::array<std::string_view, 3> directives = {
       "Client.LoadMenu false", client_level, server_level};
-  return BuildSettingsOverlay(source, directives, settings, error);
+  return BuildSettingsOverlay(source, kFrontendSettings, directives, language,
+                              settings, error);
+}
+
+bool BuildLanguageSettings(std::string_view source, std::string& settings,
+                           std::string& error, const GameLanguage& language) {
+  return BuildSettingsOverlay(source, {}, {}, &language, settings, error);
 }
 
 }  // namespace bfbc2

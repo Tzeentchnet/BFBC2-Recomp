@@ -65,14 +65,23 @@ bool MountSettingsOverlay(rex::filesystem::VirtualFileSystem& file_system,
 
 }  // namespace
 
+bool HasGameLanguage(rex::filesystem::VirtualFileSystem& file_system,
+                     const GameLanguage& language) {
+  return HasLanguageFiles(language, [&](std::string path) {
+    std::replace(path.begin(), path.end(), '/', '\\');
+    return file_system.ResolvePath("game:\\" + path) != nullptr;
+  });
+}
+
 bool MountNormalFrontendSettings(rex::filesystem::VirtualFileSystem& file_system,
                                  const std::filesystem::path& game_data_root,
-                                 std::string& error) {
+                                 std::string& error,
+                                 const GameLanguage* language) {
   error.clear();
   std::string source;
   std::string settings;
   if (!ReadGameSettings(game_data_root, source, error) ||
-      !BuildNormalFrontendSettings(source, settings, error)) {
+      !BuildNormalFrontendSettings(source, settings, error, language)) {
     return false;
   }
   return MountSettingsOverlay(file_system, std::move(settings), error);
@@ -81,12 +90,27 @@ bool MountNormalFrontendSettings(rex::filesystem::VirtualFileSystem& file_system
 bool MountDirectCampaignSettings(
     rex::filesystem::VirtualFileSystem& file_system,
     const std::filesystem::path& game_data_root,
-    std::string_view campaign_level, std::string& error) {
+    std::string_view campaign_level, std::string& error,
+    const GameLanguage* language) {
   error.clear();
   std::string source;
   std::string settings;
   if (!ReadGameSettings(game_data_root, source, error) ||
-      !BuildDirectCampaignSettings(source, campaign_level, settings, error)) {
+      !BuildDirectCampaignSettings(source, campaign_level, settings, error,
+                                   language)) {
+    return false;
+  }
+  return MountSettingsOverlay(file_system, std::move(settings), error);
+}
+
+bool MountLanguageSettings(rex::filesystem::VirtualFileSystem& file_system,
+                           const std::filesystem::path& game_data_root,
+                           std::string& error, const GameLanguage& language) {
+  error.clear();
+  std::string source;
+  std::string settings;
+  if (!ReadGameSettings(game_data_root, source, error) ||
+      !BuildLanguageSettings(source, settings, error, language)) {
     return false;
   }
   return MountSettingsOverlay(file_system, std::move(settings), error);

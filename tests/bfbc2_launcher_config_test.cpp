@@ -98,6 +98,7 @@ int main() {
 
   bfbc2::LauncherSettings settings;
   settings.game_data_root = game_directory;
+  settings.language = 12;
   settings.gpu_backend = "vulkan";
   settings.resolution = "1080p";
   settings.resolution_scale = 3;
@@ -121,6 +122,7 @@ int main() {
 
   const auto parsed = toml::parse_file(config_path.string());
   CHECK(parsed["unrelated_setting"].value<std::string>() == "preserve-me");
+  CHECK(parsed["user_language"].value<int64_t>() == 12);
   CHECK(parsed["draw_resolution_scale_x"].value<int64_t>() == 3);
   CHECK(parsed["draw_resolution_scale_y"].value<int64_t>() == 3);
   CHECK(parsed["anisotropic_override"].value<int64_t>() == 5);
@@ -139,6 +141,7 @@ int main() {
   CHECK(bfbc2::LoadLauncherSettings(
       config_path, bfbc2::LauncherSettings{}, loaded, error));
   CHECK(loaded.game_data_root == game_directory);
+  CHECK(loaded.language == 12);
   CHECK(loaded.gpu_backend == "vulkan");
   CHECK(loaded.resolution == "1080p");
   CHECK(loaded.resolution_scale == 3);
@@ -166,6 +169,9 @@ int main() {
   loaded.mnk_capture_mouse = true;
   CHECK(!bfbc2::ValidateLauncherSettings(loaded, true, error));
   loaded = settings;
+  loaded.language = 7;
+  CHECK(!bfbc2::ValidateLauncherSettings(loaded, true, error));
+  loaded = settings;
   loaded.anisotropic_override = 6;
   CHECK(!bfbc2::ValidateLauncherSettings(loaded, true, error));
   loaded = settings;
@@ -177,6 +183,11 @@ int main() {
   loaded = settings;
   loaded.swap_post_effect = "invalid";
   CHECK(!bfbc2::ValidateLauncherSettings(loaded, true, error));
+
+  // Korean is a language of the console that the game lacks.
+  std::ofstream(config_path, std::ios::trunc) << "user_language = 7\n";
+  CHECK(bfbc2::LoadLauncherSettings(config_path, settings, loaded, error));
+  CHECK(loaded.language == bfbc2::kEnglish.id);
 
   {
     std::ofstream malformed(config_path, std::ios::trunc);

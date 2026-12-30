@@ -45,6 +45,7 @@ constexpr uint32_t kMaximumLongFrameLinesPerInterval = 10;
 // The settings that affect frame pacing, load, or rendering. Paths and other
 // personal values are left out on purpose.
 constexpr std::string_view kReportedSettings[] = {
+    "user_language",
     "gpu_backend",
     "vsync",
     "d3d12_present_frame_limiter",

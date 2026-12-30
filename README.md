@@ -71,7 +71,9 @@ Start the player-facing launcher:
 The batch file starts
 `.\out\build\win-amd64-debug\bfbc2_launcher.exe`. Choose the extracted game
 folder containing `Default.xex`, configure the General, Graphics, and Input &
-Audio tabs, and select **Launch Game**. Settings are saved in
+Audio tabs, and select **Launch Game**. The General tab also sets the language
+of the game's texts and speech: English, French, German, Italian, Japanese (with
+English speech), Polish, Russian, or Spanish. Settings are saved in
 `bfbc2_recomp.toml` beside the executable. The Graphics tab includes backend,
 resolution, render scale, texture filtering, post-process AA, field of view,
 shadow distance, native guest 2x MSAA, local texture overrides,
@@ -90,7 +92,8 @@ SP_01's rendered scene rather than only its text and HUD overlays.
 
 Press **Escape** while the game is running to open the in-game settings menu.
 It exposes only settings verified safe to change live, applies them
-immediately, and saves them automatically. Gameplay input is suppressed while
+immediately, and saves them automatically. A new language is saved there too,
+but needs a restart of the game. Gameplay input is suppressed while
 the menu owns keyboard or mouse input, but the game simulation does not pause.
 See [Launcher and in-game settings](docs/Implementation/LauncherAndRuntimeSettings.md)
 for the complete startup/runtime split.

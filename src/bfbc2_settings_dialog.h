@@ -5,8 +5,11 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <rex/ui/imgui_dialog.h>
+
+#include "bfbc2_language.h"
 
 namespace bfbc2 {
 
@@ -22,6 +25,10 @@ class RuntimeSettingsDialog final : public rex::ui::ImGuiDialog {
   void Hide();
   void Toggle();
   bool visible() const { return visible_; }
+  // The languages that the player's copy of the game has.
+  void SetLanguages(std::vector<const GameLanguage*> languages) {
+    languages_ = std::move(languages);
+  }
 
  protected:
   void OnDraw(ImGuiIO& io) override;
@@ -32,6 +39,7 @@ class RuntimeSettingsDialog final : public rex::ui::ImGuiDialog {
   bool DrawChoices(std::string_view name, const char* label,
                    std::span<const int> choices, int default_value,
                    const char* unit, const char* description);
+  void DrawLanguage();
   bool DrawBool(std::string_view name, const char* label,
                 const char* description = nullptr);
 
@@ -39,6 +47,7 @@ class RuntimeSettingsDialog final : public rex::ui::ImGuiDialog {
   bool visible_ = false;
   bool just_shown_ = false;
   std::string status_;
+  std::vector<const GameLanguage*> languages_;
   std::array<std::array<char, 64>, kKeybindCount> keybind_values_{};
 };
 

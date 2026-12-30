@@ -160,6 +160,34 @@ bool RuntimeSettingsDialog::DrawChoices(std::string_view name,
   return true;
 }
 
+// The game reads the language once while it starts, so that a change can be
+// saved at any time but only the next start uses it.
+void RuntimeSettingsDialog::DrawLanguage() {
+  constexpr std::string_view kSetting = "user_language";
+  if (languages_.empty() || !IsLiveSetting(kSetting)) {
+    return;
+  }
+  const GameLanguage* current =
+      FindGameLanguage(static_cast<int>(rex::cvar::Query<uint32_t>(kSetting)));
+  if (!current) {
+    current = &kEnglish;
+  }
+  if (ImGui::BeginCombo("Language", current->name)) {
+    for (const GameLanguage* language : languages_) {
+      if (ImGui::Selectable(language->name, language == current) &&
+          language != current &&
+          Apply(kSetting, std::to_string(language->id))) {
+        status_ = std::string("Saved. The game uses ") + language->name +
+                  " after you restart it.";
+      }
+    }
+    ImGui::EndCombo();
+  }
+  ImGui::TextDisabled(
+      "Texts and speech. The game loads them when it starts, so a new language "
+      "needs a restart.");
+}
+
 void RuntimeSettingsDialog::OnDraw(ImGuiIO& io) {
   if (!visible_) {
     return;
@@ -192,7 +220,7 @@ void RuntimeSettingsDialog::OnDraw(ImGuiIO& io) {
   }
 
   ImGui::TextUnformatted(
-      "Only settings verified safe for live changes are shown here.");
+      "Only settings verified safe to change while you play are shown here.");
   ImGui::TextDisabled(
       "Use bfbc2_launcher.exe for renderer, resolution, fullscreen, device, "
       "and audio-buffer changes.");
@@ -322,6 +350,11 @@ void RuntimeSettingsDialog::OnDraw(ImGuiIO& io) {
       ImGui::EndTabItem();
     }
 
+    if (ImGui::BeginTabItem("Language")) {
+      DrawLanguage();
+      ImGui::EndTabItem();
+    }
+
     if (ImGui::BeginTabItem("About")) {
       ImGui::TextWrapped(
           "Press Escape to close this menu. Gameplay input is suppressed while "
@@ -340,7 +373,9 @@ void RuntimeSettingsDialog::OnDraw(ImGuiIO& io) {
   if (!status_.empty()) {
     ImGui::TextWrapped("%s", status_.c_str());
   } else {
-    ImGui::TextDisabled("Changes apply immediately and are saved automatically.");
+    ImGui::TextDisabled(
+        "Changes are saved automatically and, except for the language, apply "
+        "immediately.");
   }
 
   ImGui::End();

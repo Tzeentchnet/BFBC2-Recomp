@@ -3,12 +3,14 @@
 #include <filesystem>
 #include <string>
 
+#include "bfbc2_language.h"
 #include "bfbc2_view_options.h"
 
 namespace bfbc2 {
 
 struct LauncherSettings {
   std::filesystem::path game_data_root;
+  int language = kEnglish.id;
   std::string gpu_backend = "auto";
   std::string resolution = "720p";
   int resolution_scale = 2;

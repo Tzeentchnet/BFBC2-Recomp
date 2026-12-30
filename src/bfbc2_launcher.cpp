@@ -26,6 +26,7 @@ constexpr wchar_t kWindowTitle[] =
 enum ControlId {
   kGamePathEdit = 100,
   kBrowseButton,
+  kLanguageCombo,
   kTabControl,
   kBackendCombo,
   kResolutionCombo,
@@ -120,6 +121,10 @@ constexpr std::array<Choice, 4> kNativeRenderModeChoices = {{
 constexpr wchar_t kGamePathTooltip[] =
     L"Folder containing the extracted Xbox 360 game files. The launcher "
     L"requires Default.xex in this folder.";
+constexpr wchar_t kLanguageTooltip[] =
+    L"The language of the game's texts and speech. Japanese has English "
+    L"speech. The in-game Escape menu can change it too. The game uses a new "
+    L"language from its next start.";
 constexpr wchar_t kGraphicsApiTooltip[] =
     L"Selects the host graphics backend used to emulate the Xbox 360 GPU. "
     L"Auto prefers Direct3D 12. Changing this requires restarting the game.";
@@ -478,6 +483,29 @@ private:
                : saved;
   }
 
+  // Lists the game's languages in the order of kGameLanguages and marks those
+  // that the game folder has no files for.
+  void FillLanguageCombo(int selected) {
+    const std::filesystem::path game_folder(WindowText(game_path_edit_));
+    const auto file_exists = [&](const std::string &path) {
+      std::error_code error;
+      return std::filesystem::is_regular_file(game_folder / path, error);
+    };
+    // Every language would be marked in a folder without the game.
+    const bool has_game = file_exists("Default.xex");
+    SendMessageW(language_combo_, CB_RESETCONTENT, 0, 0);
+    for (const bfbc2::GameLanguage &language : bfbc2::kGameLanguages) {
+      std::wstring label = Utf8ToWide(language.name);
+      if (has_game && !bfbc2::HasLanguageFiles(language, file_exists)) {
+        label += L" (not in this game folder)";
+      }
+      SendMessageW(language_combo_, CB_ADDSTRING, 0,
+                   reinterpret_cast<LPARAM>(label.c_str()));
+    }
+    SendMessageW(language_combo_, CB_SETCURSEL,
+                 static_cast<WPARAM>(std::max(selected, 0)), 0);
+  }
+
   void ShowPage(int selected_page) {
     selected_page =
         std::clamp(selected_page, 0,
@@ -533,10 +561,10 @@ private:
       TabCtrl_InsertItem(tab_control_, static_cast<int>(i), &item);
     }
 
-    AddPageControl(LauncherPage::kGeneral, L"BUTTON", L"Game files",
-                   BS_GROUPBOX, 0, 34, 124, 752, 98);
+    AddPageControl(LauncherPage::kGeneral, L"BUTTON", L"Game",
+                   BS_GROUPBOX, 0, 34, 124, 752, 142);
     HWND game_path_label =
-        AddPageLabel(LauncherPage::kGeneral, L"Extracted game folder", 52, 158,
+        AddPageLabel(LauncherPage::kGeneral, L"Game folder", 52, 158,
                      160, 24);
     game_path_edit_ = AddPageControl(
         LauncherPage::kGeneral, L"EDIT", settings_.game_data_root.c_str(),
@@ -547,21 +575,29 @@ private:
         BS_PUSHBUTTON | WS_TABSTOP, 0, 666, 153, 102, 30, kBrowseButton);
     AddSettingTooltip(game_path_label, game_path_edit_, kGamePathTooltip);
     AddTooltip(browse_button, kGamePathTooltip);
+    HWND language_label = AddPageLabel(LauncherPage::kGeneral, L"Language", 52,
+                                       206, 160, 24);
+    language_combo_ =
+        AddPageCombo(LauncherPage::kGeneral, kLanguageCombo, 212, 202, 280);
+    FillLanguageCombo(static_cast<int>(
+        bfbc2::FindGameLanguage(settings_.language) -
+        bfbc2::kGameLanguages.data()));
+    AddSettingTooltip(language_label, language_combo_, kLanguageTooltip);
 
     AddPageControl(LauncherPage::kGeneral, L"BUTTON", L"Normal play",
-                   BS_GROUPBOX, 0, 34, 238, 752, 212);
+                   BS_GROUPBOX, 0, 34, 282, 752, 212);
     AddPageLabel(
         LauncherPage::kGeneral,
         L"Launch Game normally follows the original Splash and frontend flow. "
         L"The launcher uses an in-memory menu-enabled copy of "
         L"XenonGameSettings.cfg and never edits the source file.",
-        52, 270, 700, 72);
+        52, 314, 700, 72);
     AddPageLabel(
         LauncherPage::kGeneral,
-        L"Persistent choices from General, Graphics, and Input & Audio are "
+        L"Persistent choices from General, Graphics, and Input && Audio are "
         L"saved in bfbc2_recomp.toml. Developer choices apply only to the "
         L"next launch.",
-        52, 350, 700, 72);
+        52, 394, 700, 72);
 
     AddPageControl(LauncherPage::kGraphics, L"BUTTON",
                    L"Graphics and display", BS_GROUPBOX, 0, 34, 124, 752, 398);
@@ -810,6 +846,8 @@ private:
     settings.game_data_root =
         std::filesystem::path(WindowText(game_path_edit_));
 
+    const int language =
+        static_cast<int>(SendMessageW(language_combo_, CB_GETCURSEL, 0, 0));
     const int backend =
         static_cast<int>(SendMessageW(backend_combo_, CB_GETCURSEL, 0, 0));
     const int resolution =
@@ -826,7 +864,9 @@ private:
         SendMessageW(input_backend_combo_, CB_GETCURSEL, 0, 0));
     const int audio =
         static_cast<int>(SendMessageW(audio_buffer_combo_, CB_GETCURSEL, 0, 0));
-    if (backend < 0 || backend >= static_cast<int>(kBackendChoices.size()) ||
+    if (language < 0 ||
+        language >= static_cast<int>(bfbc2::kGameLanguages.size()) ||
+        backend < 0 || backend >= static_cast<int>(kBackendChoices.size()) ||
         resolution < 0 ||
         resolution >= static_cast<int>(kResolutionChoices.size()) ||
         render_scale < 0 ||
@@ -842,6 +882,7 @@ private:
       return false;
     }
 
+    settings.language = bfbc2::kGameLanguages[language].id;
     settings.gpu_backend = kBackendChoices[backend].value;
     settings.resolution = kResolutionChoices[resolution].value;
     settings.resolution_scale = render_scale + 1;
@@ -1030,6 +1071,12 @@ private:
         BrowseForGameData();
         return 0;
       }
+      if (id == kLanguageCombo && notification == CBN_DROPDOWN) {
+        // The game folder can be another one by now.
+        FillLanguageCombo(static_cast<int>(
+            SendMessageW(language_combo_, CB_GETCURSEL, 0, 0)));
+        return 0;
+      }
       if (id == kMnkCheck && notification == BN_CLICKED) {
         const bool enabled =
             SendMessageW(mnk_check_, BM_GETCHECK, 0, 0) == BST_CHECKED;
@@ -1079,6 +1126,7 @@ private:
 
   HWND tab_control_ = nullptr;
   HWND game_path_edit_ = nullptr;
+  HWND language_combo_ = nullptr;
   HWND backend_combo_ = nullptr;
   HWND resolution_combo_ = nullptr;
   HWND render_scale_combo_ = nullptr;

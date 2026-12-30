@@ -14,8 +14,8 @@ executable:
 
 The launcher is divided into four tabs:
 
-- **General:** the extracted game folder. The selected folder must contain
-  `Default.xex`.
+- **General:** the extracted game folder, which must contain `Default.xex`, and
+  the [language](#language) of the game.
 - **Graphics:** Automatic, Direct3D 12, or Vulkan backend selection; base
   resolution; internal render scale; anisotropic filtering override;
   post-process AA; [field of view and shadow distance](./GraphicsSettings.md#xbox-game-settings-lod-and-shadows);
@@ -42,7 +42,8 @@ one-second-flush `bfbc2_recomp.log` beside the executable. The persistent log
 preserves the final runtime diagnostics if startup fails. The game reads a
 private, in-memory copy of `XenonGameSettings.cfg` with
 `Client.LoadMenu` enabled and the `Client.Level` and `Server.Level` test
-overrides removed. All other settings are preserved, and the original file is
+overrides removed. For a [language](#language) other than English, it also
+allows that language. All other settings are preserved, and the original file is
 not modified. Fast resolve readback is required for SP_01's scene composition;
 without it, the 3D scene is nearly black while text and HUD overlays remain
 visible. A missing settings file is treated as an empty file; unreadable or
@@ -87,6 +88,47 @@ snapshots where required. `--gameplay_test_settings_root`,
 mutually exclusive; combining them fails explicitly instead of silently
 choosing one settings source.
 
+## Language
+
+The disc has eight languages: English, French, German, Italian, Japanese,
+Polish, Russian, and Spanish. Each has its own texts, and each but Japanese its
+own speech; Japanese uses the English speech. The launcher, the in-game menu,
+and RecompLauncher write the choice to `user_language`, with the console's
+numbers:
+
+| Language | `user_language` | Texts | Speech |
+| --- | --- | --- | --- |
+| English | 1 | `fonts_us` | `streaming_vo_en` |
+| French | 4 | `fonts_fr` | `streaming_vo_fr` |
+| German | 3 | `fonts_de` | `streaming_vo_de` |
+| Italian | 6 | `fonts_it` | `streaming_vo_it` |
+| Japanese | 2 | `fonts_jp` | `streaming_vo_en` |
+| Polish | 11 | `fonts_pl` | `streaming_vo_pl` |
+| Russian | 12 | `fonts_ru` | `streaming_vo_ru` |
+| Spanish | 5 | `fonts_es` | `streaming_vo_es` |
+
+The console's language alone is not enough. The game compares it with its own
+setting `Game.EnabledLanguages`, which is `English, French` on the disc that was
+checked, and uses English for any other language without a message. The runtime
+therefore adds a line such as `Game.EnabledLanguages English, German` to the
+in-memory copy of `XenonGameSettings.cfg`. This also happens without the
+launcher, but not with `--gameplay_test_settings_root`, whose settings file is
+used exactly as it is.
+
+- `Game.xex` asks for the console's language once (`sub_8331BB10`) and reads the
+  texts while its menu system starts (`sub_82F07C58`). A new choice therefore
+  needs a restart; the menu saves it for the next start and says so.
+- If the packages of a language are missing, the launcher marks it as "not in
+  this game folder", the in-game menu leaves it out, and the game starts in
+  English with a warning in the log. A `user_language` that the game does not
+  know, such as Korean, also gives English.
+- The launcher and the in-game menu themselves are in English only.
+
+Checked on 2026-12-29 with Direct3D 12: the texts and the open speech package of
+all eight languages in SP_02, the title screen in German, Japanese, and Russian,
+and the main menu in German and Polish. The spoken lines themselves were not
+listened to.
+
 ## In-game menu
 
 Press **Escape** to open or close the in-game settings menu. The menu contains
@@ -97,9 +139,10 @@ only curated settings whose ReXGlue cvars are marked for hot reload:
 - **Controls:** mouse-and-keyboard mode, mouse capture and sensitivity,
   controller vibration, and the standard keyboard/mouse bindings.
 - **Audio:** mute.
+- **Language:** the [language](#language) of the game, from its next start.
 
-Changes apply immediately and are saved automatically to
-`bfbc2_recomp.toml`. If persistence fails, the runtime value is reverted and
+Changes are saved automatically to `bfbc2_recomp.toml` and, except for the
+language, apply immediately. If persistence fails, the runtime value is reverted and
 the menu reports the error.
 
 Opening the menu releases relative mouse capture. ReXGlue suppresses guest
@@ -182,7 +225,8 @@ is specific to the game's Direct3D runtime.
 
 ReXGlue assigns each cvar one of three lifecycle states:
 
-- **Hot reload:** may be changed by the in-game menu.
+- **Hot reload:** may be changed by the in-game menu. `user_language` is one of
+  these: changing it is safe because the running game does not read it again.
 - **Requires restart:** may be saved by the launcher but is not changed in a
   running process.
 - **Initialization only:** fixed before the affected subsystem is created.

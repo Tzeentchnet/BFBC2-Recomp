@@ -46,6 +46,21 @@
   "groups": [{ "id": "Advanced", "advanced": true }],
   "settings": [
     {
+      "id": "language", "label": "Language", "group": "Game",
+      "help": "The game's texts and speech. Japanese has English speech. If your copy of the game lacks a language, it uses English.",
+      "choices": [
+        { "label": "English", "set": { "user_language": "1" } },
+        { "label": "French", "set": { "user_language": "4" } },
+        { "label": "German", "set": { "user_language": "3" } },
+        { "label": "Italian", "set": { "user_language": "6" } },
+        { "label": "Japanese", "set": { "user_language": "2" } },
+        { "label": "Polish", "set": { "user_language": "11" } },
+        { "label": "Russian", "set": { "user_language": "12" } },
+        { "label": "Spanish", "set": { "user_language": "5" } }
+      ],
+      "defaults": { "user_language": "1" }
+    },
+    {
       "id": "window", "label": "Window", "group": "Display",
       "help": "Fullscreen fills your screen. Windowed opens the game in a window.",
       "choices": [
