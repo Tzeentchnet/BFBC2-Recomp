@@ -258,6 +258,13 @@ add_executable(bfbc2_scene_frame_test EXCLUDE_FROM_ALL
 target_include_directories(bfbc2_scene_frame_test PRIVATE src
     third_party/rexglue-sdk/include)
 
+add_executable(bfbc2_scene_draw_matcher_test EXCLUDE_FROM_ALL
+    tests/bfbc2_scene_draw_matcher_test.cpp
+    src/bfbc2_scene_frame.cpp
+)
+target_include_directories(bfbc2_scene_draw_matcher_test PRIVATE src
+    third_party/rexglue-sdk/include)
+
 add_executable(bfbc2_pass_census_test EXCLUDE_FROM_ALL
     tests/bfbc2_pass_census_test.cpp
     src/bfbc2_pass_census.cpp

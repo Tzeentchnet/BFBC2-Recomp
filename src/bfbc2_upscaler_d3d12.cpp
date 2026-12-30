@@ -108,37 +108,44 @@ class FfxLibrary {
   bool loaded_ = false;
 };
 
-// Finds where everything was in the previous frame, for a world that stands
-// still while the camera moves.
+// Finds where everything was in the previous frame. The motion of the objects is
+// known for almost all that is drawn; the rest is taken as a part of a world
+// that stands still while the camera moves.
 constexpr char kMotionShader[] = R"(
 cbuffer Constants : register(b0) {
-  float3 right; float jitter_x;
-  float3 up; float jitter_y;
-  float3 forward; float depth_offset;
-  float3 eye_delta; float depth_scale;
-  float3 previous_x; float width;
-  float3 previous_y; float height;
-  float3 previous_forward; uint has_previous;
+  // The rows of SceneCameraChange.
+  float4 previous_x;
+  float4 previous_y;
+  float4 previous_w;
+  float2 size;
+  float2 jitter;
+  float depth_offset;
+  float depth_scale;
+  float no_object_motion;
+  uint has_previous;
+  uint has_object_motion;
 };
 Texture2D<float> depth_texture : register(t0);
+Texture2D<float2> object_motion_texture : register(t1);
 RWTexture2D<float2> motion_texture : register(u0);
 
 [numthreads(8, 8, 1)]
 void main(uint2 pixel : SV_DispatchThreadID) {
-  float2 size = float2(width, height);
   if (any(float2(pixel) >= size)) {
     return;
   }
   float2 motion = 0.0;
-  if (has_previous) {
+  float2 object_motion = has_object_motion ? object_motion_texture[pixel] : no_object_motion;
+  if (has_previous && object_motion.x < no_object_motion) {
+    motion = object_motion;
+  } else if (has_previous) {
     float w = depth_scale / max(depth_texture[pixel] - depth_offset, 1.0e-9);
-    float2 position = (float2(pixel) + 0.5 - float2(jitter_x, jitter_y)) / size;
-    float2 ndc = position * float2(2.0, -2.0) + float2(-1.0, 1.0);
-    float3 world = w * (ndc.x * right + ndc.y * up + forward) + eye_delta;
-    float previous_w = dot(previous_forward, world);
-    if (previous_w > 1.0e-4) {
-      float2 previous_ndc = float2(dot(previous_x, world), dot(previous_y, world)) / previous_w;
-      motion = clamp((previous_ndc - ndc) * float2(0.5, -0.5) * size, -size, size);
+    float2 ndc = (float2(pixel) + 0.5 - jitter) / size * float2(2.0, -2.0) + float2(-1.0, 1.0);
+    float4 position = float4(ndc * w, w, 1.0);
+    float3 previous =
+        float3(dot(previous_x, position), dot(previous_y, position), dot(previous_w, position));
+    if (previous.z > 1.0e-4) {
+      motion = clamp((previous.xy / previous.z - ndc) * float2(0.5, -0.5) * size, -size, size);
     }
   }
   motion_texture[pixel] = motion;
@@ -146,20 +153,14 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 )";
 
 struct MotionConstants {
-  float right[3];
-  float jitter_x;
-  float up[3];
-  float jitter_y;
-  float forward[3];
+  rex::graphics::SceneCameraChange camera_change;
+  std::array<float, 2> size;
+  std::array<float, 2> jitter;
   float depth_offset;
-  float eye_delta[3];
   float depth_scale;
-  float previous_x[3];
-  float width;
-  float previous_y[3];
-  float height;
-  float previous_forward[3];
+  float no_object_motion;
   uint32_t has_previous;
+  uint32_t has_object_motion;
 };
 constexpr UINT kMotionConstantCount = sizeof(MotionConstants) / sizeof(uint32_t);
 
@@ -190,19 +191,22 @@ class MotionPass {
 
   // Leaves the motion texture in kReadState.
   void Record(ID3D12Device* device, ID3D12GraphicsCommandList* list, ID3D12Resource* depth,
-              const MotionConstants& constants) {
-    // The depth texture may be another one in each frame.
+              ID3D12Resource* object_motion, const MotionConstants& constants) {
+    // The textures may be other ones in each frame.
     const UINT slot = next_slot_++ % kSlotCount;
     D3D12_CPU_DESCRIPTOR_HANDLE cpu = heap_->GetCPUDescriptorHandleForHeapStart();
-    cpu.ptr += SIZE_T(slot) * 2 * descriptor_size_;
+    cpu.ptr += SIZE_T(slot) * kDescriptorCount * descriptor_size_;
     D3D12_GPU_DESCRIPTOR_HANDLE gpu = heap_->GetGPUDescriptorHandleForHeapStart();
-    gpu.ptr += UINT64(slot) * 2 * descriptor_size_;
+    gpu.ptr += UINT64(slot) * kDescriptorCount * descriptor_size_;
     D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
     srv.Format = DXGI_FORMAT_R32_FLOAT;
     srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
     srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     srv.Texture2D.MipLevels = 1;
     device->CreateShaderResourceView(depth, &srv, cpu);
+    cpu.ptr += descriptor_size_;
+    srv.Format = DXGI_FORMAT_R16G16_FLOAT;
+    device->CreateShaderResourceView(object_motion, &srv, cpu);
     cpu.ptr += descriptor_size_;
     device->CreateUnorderedAccessView(motion_.Get(), nullptr, nullptr, cpu);
 
@@ -213,7 +217,7 @@ class MotionPass {
     list->SetPipelineState(pipeline_.Get());
     list->SetComputeRoot32BitConstants(0, kMotionConstantCount, &constants, 0);
     list->SetComputeRootDescriptorTable(1, gpu);
-    list->Dispatch((UINT(constants.width) + 7) / 8, (UINT(constants.height) + 7) / 8, 1);
+    list->Dispatch((UINT(constants.size[0]) + 7) / 8, (UINT(constants.size[1]) + 7) / 8, 1);
     Transition(list, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kReadState);
   }
 
@@ -222,6 +226,7 @@ class MotionPass {
  private:
   // More than the frames that the GPU can be behind.
   static constexpr UINT kSlotCount = 8;
+  static constexpr UINT kDescriptorCount = 3;
 
   bool CreatePipeline(ID3D12Device* device) {
     ComPtr<ID3DBlob> shader, errors;
@@ -234,10 +239,10 @@ class MotionPass {
     }
     D3D12_DESCRIPTOR_RANGE ranges[2] = {};
     ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    ranges[0].NumDescriptors = 1;
+    ranges[0].NumDescriptors = 2;
     ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
     ranges[1].NumDescriptors = 1;
-    ranges[1].OffsetInDescriptorsFromTableStart = 1;
+    ranges[1].OffsetInDescriptorsFromTableStart = 2;
     D3D12_ROOT_PARAMETER parameters[2] = {};
     parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     parameters[0].Constants.Num32BitValues = kMotionConstantCount;
@@ -260,7 +265,7 @@ class MotionPass {
     pipeline_desc.CS = {shader->GetBufferPointer(), shader->GetBufferSize()};
     D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {};
     heap_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-    heap_desc.NumDescriptors = kSlotCount * 2;
+    heap_desc.NumDescriptors = kSlotCount * kDescriptorCount;
     heap_desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     descriptor_size_ =
         device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -319,7 +324,6 @@ class FsrUpscaler final : public rex::graphics::SceneUpscaler {
     last_swap_ = now;
 
     const std::string mode = REXCVAR_GET(bfbc2_upscaler);
-    enabled_ = mode != "off" && !failed_;
     if (mode != mode_) {
       mode_ = mode;
       failed_ = false;
@@ -327,10 +331,22 @@ class FsrUpscaler final : public rex::graphics::SceneUpscaler {
         SetUpscalerStatus("");
       }
     }
+    enabled_ = mode != "off" && !failed_;
   }
 
+  bool IsEnabled() const override { return enabled_; }
   std::array<float, 2> GetJitterNdc() const override { return jitter_ndc_; }
   float GetMipBias() const override { return mip_bias_; }
+  bool NeedsObjectMotion() const override { return enabled_ && context_; }
+
+  // Nothing if there's no history to use.
+  std::optional<rex::graphics::SceneCameraChange> GetCameraChange() const override {
+    const std::optional<SceneCameraView>& camera = frame_.camera();
+    if (!history_ || !camera || !previous_camera_ || IsCameraCut(*previous_camera_, *camera)) {
+      return std::nullopt;
+    }
+    return bfbc2::GetCameraChange(*previous_camera_, *camera);
+  }
 
   bool GetSceneTextures(uint32_t& color_fetch_index,
                         std::array<uint32_t, 6>& depth_fetch) override {
@@ -371,30 +387,23 @@ class FsrUpscaler final : public rex::graphics::SceneUpscaler {
 
   void RecordD3D12(const rex::graphics::SceneUpscaleInputsD3D12& inputs) override {
     const std::optional<SceneCameraView>& camera = frame_.camera();
-    const bool reset = !history_ || !camera || !previous_camera_ ||
-                       IsCameraCut(*previous_camera_, *camera) || new_context_;
+    const std::optional<rex::graphics::SceneCameraChange> camera_change = GetCameraChange();
+    const bool reset = !camera_change || new_context_;
     new_context_ = false;
 
     MotionConstants constants = {};
-    constants.jitter_x = jitter_[0];
-    constants.jitter_y = jitter_[1];
-    constants.width = float(inputs.render_width);
-    constants.height = float(inputs.render_height);
+    constants.size = {float(inputs.render_width), float(inputs.render_height)};
+    constants.jitter = jitter_;
+    constants.has_object_motion = inputs.object_motion != nullptr;
+    constants.no_object_motion = inputs.kNoObjectMotion;
     if (!reset) {
       constants.has_previous = 1;
       constants.depth_offset = camera->depth_offset;
       constants.depth_scale = camera->depth_scale;
-      for (size_t i = 0; i < 3; ++i) {
-        constants.right[i] = camera->right[i] / camera->scale_x;
-        constants.up[i] = camera->up[i] / camera->scale_y;
-        constants.forward[i] = camera->forward[i];
-        constants.eye_delta[i] = camera->eye[i] - previous_camera_->eye[i];
-        constants.previous_x[i] = previous_camera_->right[i] * previous_camera_->scale_x;
-        constants.previous_y[i] = previous_camera_->up[i] * previous_camera_->scale_y;
-        constants.previous_forward[i] = previous_camera_->forward[i];
-      }
+      constants.camera_change = *camera_change;
     }
-    motion_pass_.Record(inputs.device, inputs.command_list, inputs.depth, constants);
+    motion_pass_.Record(inputs.device, inputs.command_list, inputs.depth, inputs.object_motion,
+                        constants);
 
     ffxDispatchDescUpscale dispatch = {};
     dispatch.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;

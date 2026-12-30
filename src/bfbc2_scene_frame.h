@@ -39,6 +39,10 @@ struct SceneCameraView {
 std::optional<SceneCameraView> DecodeSceneCamera(
     std::span<const uint32_t> constants, std::span<const uint32_t, 6> viewport);
 
+// Where the points that stand still in the current view were in the previous one.
+rex::graphics::SceneCameraChange GetCameraChange(const SceneCameraView& previous,
+                                                 const SceneCameraView& current);
+
 // Whether the view between two frames has changed so much that nothing of the
 // previous frame should be reused.
 bool IsCameraCut(const SceneCameraView& previous, const SceneCameraView& current);

@@ -143,6 +143,23 @@ std::optional<SceneCameraView> DecodeSceneCamera(std::span<const uint32_t> const
   return DecodeRows(constants.subspan(16, 16), constants.subspan(36, 4), z_scale, z_offset);
 }
 
+rex::graphics::SceneCameraChange GetCameraChange(const SceneCameraView& previous,
+                                                 const SceneCameraView& current) {
+  // The current x, y and w are along these axes from the current eye.
+  Vector right, up, eye_delta;
+  for (size_t i = 0; i < 3; ++i) {
+    right[i] = current.right[i] / current.scale_x;
+    up[i] = current.up[i] / current.scale_y;
+    eye_delta[i] = current.eye[i] - previous.eye[i];
+  }
+  const auto row = [&](const Vector& axis, float scale) {
+    return std::array<float, 4>{scale * Dot(axis, right), scale * Dot(axis, up),
+                                scale * Dot(axis, current.forward), scale * Dot(axis, eye_delta)};
+  };
+  return {row(previous.right, previous.scale_x), row(previous.up, previous.scale_y),
+          row(previous.forward, 1.0f)};
+}
+
 bool IsCameraCut(const SceneCameraView& previous, const SceneCameraView& current) {
   Vector moved;
   for (size_t i = 0; i < 3; ++i) {
