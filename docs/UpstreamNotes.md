@@ -482,14 +482,12 @@ not actionable upstream reports.
 
 ## Windows high-DPI presentation
 
-The current BFBC2 executable does not declare DPI awareness in its embedded
-manifest. The pinned SDK's Win32 entry point has a TODO to establish awareness
-via a manifest before creating windows. A process-only compatibility layer
-improved the measured presentation surface in a short BFBC2 test; see
-[Windows high-DPI presentation](./Implementation/KnownIssues.md#windows-high-dpi-presentation).
+The pinned SDK's Win32 entry point has a TODO to establish DPI awareness via a
+manifest before creating windows. BFBC2 has its own manifest for that since
+2026-12-30; see
+[Windows high-DPI presentation](./Implementation/KnownIssues.md#windows-high-dpi-presentation-fixed).
 Before proposing an SDK or project-template change, check current upstream
-manifests and test window sizing, input, and multiple monitors. Ownership of
-the permanent fix is not yet established.
+manifests and test multiple monitors.
 
 ## Proposed PRs
 

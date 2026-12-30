@@ -2,15 +2,16 @@
 
 Last updated: 2026-12-30
 
-Open work on the two optional renderers. Both are off by default, so nothing here
-affects normal play:
+Open work on upscaling and on the two optional renderers. All of them are off by
+default, so nothing here affects normal play:
 
+- [Upscaling](#upscaling) with AMD FSR in the normal renderer
 - [ReGPU](#regpu), an experimental Direct3D 12 replacement for the emulated
   graphics path
 - [Native renderer](#native-renderer), which draws the game's scene itself instead
   of emulating the Xbox GPU
 
-Defects in the normal renderer are in
+Other defects in the normal renderer are in
 [Known issues](docs/Implementation/KnownIssues.md). Do not attribute them to
 either track.
 
@@ -20,6 +21,21 @@ logs and measurements are in the last published versions:
 [ReGPU plan](https://github.com/Tzeentchnet/BFBC2-Recomp/blob/dad9eae/docs/Implementation/ReGPUPlan.md),
 [ReGPU checklist](https://github.com/Tzeentchnet/BFBC2-Recomp/blob/dad9eae/ReTODO.md),
 [native renderer list](https://github.com/Tzeentchnet/BFBC2-Recomp/blob/dad9eae/TODO_NATIVERENDERING.md).
+
+## Upscaling
+
+FSR 1, 3.1 and 4 work in the normal renderer; see
+[Upscaling with AMD FSR](docs/Implementation/Upscaling.md).
+
+- [ ] **Test FSR 4** on a Radeon RX 9000, an RX 6000 or 7000, and a processor that
+      gets the lightweight model. Each needs a mission, with the version from the
+      `Upscaler:` line of the log. The development PC can only run FSR 3.1.
+- [ ] **FSR 3.1 and 4 on Vulkan.** AMD's SDK 2.4 supports it. It needs the jitter,
+      the output target and the object motion in the Vulkan command processor.
+- [ ] Move the two SDK patches to the [official SDK](docs/Implementation/OfficialSdk.md)
+      before that build replaces this one.
+- [ ] Play all missions with it, and look for frames that are not upscaled, for
+      objects that leave trails, and for wrong motion after a camera cut.
 
 ## ReGPU
 

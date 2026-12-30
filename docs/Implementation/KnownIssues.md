@@ -379,19 +379,24 @@ this case; it has not been reproduced under the graphics workload. A safe
 rollback must distinguish new reservations from pre-existing committed
 allocations.
 
-## Windows high-DPI presentation
+## Windows high-DPI presentation (fixed)
 
-The current executable's window is DPI-unaware. On a 3440x1440 display at
-150% scaling, Windows reported 96 DPI for the game window versus 144 DPI for
-the system. A maximized test used a 2293x889 presentation surface, which
-Windows then scaled for display.
+Until 2026-12-30 the game's window was DPI-unaware. On a 3440x1440 display at 150%
+scaling it got 2293x960 pixels in fullscreen, and Windows enlarged the picture.
 
-The opt-in launcher switch `-HighDpiAware` requests a process-only Windows
-compatibility layer. One mission-2 run reported a per-monitor-aware 144-DPI
-window and a 3440x1334 maximized presentation surface. This is an experimental
-workaround, not a fix for missing textures or a change to internal draw
-resolution; input, multi-monitor, and longer gameplay behavior remain
-unvalidated. See [Graphics settings](./GraphicsSettings.md).
+[bfbc2_dpi.manifest](../../src/bfbc2_dpi.manifest) makes the window
+per-monitor-aware. Fullscreen now has 3440x1440 pixels, and the default window
+1920x1080 instead of 1280x720 at the same size on the screen. The Escape menu,
+clicks in it, and the switch between the settings were tested at 150%. The mouse
+speed does not change, because the game reads the mouse as raw input. Moving the
+window between monitors with different scaling has not been tested.
+
+## Pink textures without bindless resources
+
+With `--no-d3d12_bindless` the helicopter in SP_04 is red, pink and green. Seen on
+2026-12-30 in v0.2.2 too, on an RTX 5070. The normal setting does not have this
+defect, but a graphics card without Direct3D 12 resource binding tier 2 uses the
+same code.
 
 ## Test-window shutdown
 

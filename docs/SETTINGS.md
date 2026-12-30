@@ -21,6 +21,8 @@ to close it. It works in the game's menus and in a mission.
 | Vertical sync | Off | Makes the game wait for a 60 Hz screen signal, as on the console. It does not follow your monitor, so it does not stop tearing. |
 | Show FPS counter | Off | Shows the [frame rate](#fps-counter) in the top right corner. **F2** switches it too. |
 | Texture filtering | Game default | Keeps ground and walls sharp when you see them at a shallow angle. 16x is the sharpest and costs a little graphics power. "Off" turns it off even where the game uses it. |
+| Upscaling | Off | Fits the picture to your screen with AMD FSR instead of stretching it. See [Upscaling](#upscaling). |
+| Upscaling sharpness | 20% | How much FSR sharpens the picture. You only see it while upscaling is on. |
 | Field of view | 73 degrees | How much you see from side to side on a 16:9 screen, up to 110 degrees. Scopes keep their zoom and your weapon keeps its size. Cutscenes get wider too. |
 | Shadow distance | 100 m | How far away you still see shadows, from 50 to 200 m. More distance makes near shadows a little softer and needs more graphics power. |
 | Host frame limiter | Off | Limits how many frames per second are shown. Works with Direct3D 12 only. |
@@ -31,6 +33,28 @@ it faster. Vertical sync and the frame limiter therefore make no difference that
 you would notice: the title screen, the main menu, a loading screen, and a
 mission all ran at 30 FPS with either of them on or off (measured on 2026-12-29
 with Direct3D 12).
+
+### Upscaling
+
+The game renders at 1280x720 unless you raise the render scale in the launcher.
+Upscaling makes the most of that on a larger screen and costs less graphics power
+than a higher render scale.
+
+| Choice | What it does |
+| --- | --- |
+| Off | Stretches the picture to the window. |
+| FSR 1 | Sharpens the edges of the finished picture. Jagged edges stay. Works on every graphics card, with Direct3D 12 and Vulkan. |
+| FSR 3.1 | Also smooths jagged and flickering edges, and draws the HUD at full sharpness. Works on every graphics card that runs the game, but only with Direct3D 12. |
+| FSR 4 or 3.1 (automatic) | Uses FSR 4 if your graphics card supports it, and FSR 3.1 if not. FSR 4 needs a Radeon RX 6000 or newer, or a recent Ryzen AI or Ryzen Z2 processor. |
+
+- **Try "FSR 4 or 3.1 (automatic)" first.**
+- The line **Now:** below shows what is used. If it says FSR 1 although you chose
+  another one, it also says why.
+- Menus, films and loading screens always use FSR 1.
+- You can combine it with a higher render scale. Without a larger screen, FSR 3.1
+  and 4 then only smooth the edges.
+- FSR 4 has not been tested yet, because it needs a graphics card that the
+  developers do not have. Reports are welcome.
 
 ### FPS counter
 
@@ -136,6 +160,8 @@ After a change, the menu shows the name of the setting in this file:
 | Vertical sync | `vsync` | `true`, `false` |
 | Show FPS counter | `show_fps_counter` | `true`, `false` |
 | Texture filtering | `anisotropic_override` | `-1` game default, `0` off, `1` to `5` for 1x, 2x, 4x, 8x, 16x |
+| Upscaling | `bfbc2_upscaler` | `"off"`, `"fsr1"`, `"fsr3"`, `"fsr"` (automatic) |
+| Upscaling sharpness | `bfbc2_upscaler_sharpness` | `0` to `100` |
 | Field of view | `bfbc2_field_of_view` | `60` to `110` |
 | Shadow distance | `bfbc2_shadow_distance` | `50` to `200` |
 | Host frame limiter | `d3d12_present_frame_limiter` | `true`, `false` |

@@ -662,8 +662,8 @@ generation are separate features.
   have zero fetch strides, on which the SDK's analyzer stops;
   [xenos_disasm.cpp](../scripts/research/xenos_disasm.cpp) works around that.
   Game-derived shaders and traces must remain local.
-- The configured Windows Debug build has Vulkan enabled but
-  `REXGLUE_ENABLE_FIDELITYFX=OFF`. The SDK contains spatial FSR presentation
+- At the time of this survey, the configured Windows Debug build had Vulkan
+  enabled but `REXGLUE_ENABLE_FIDELITYFX=OFF`. The SDK contains spatial FSR presentation
   code, but this build's `present_effect` exposes only bilinear. When
   FidelityFX is enabled with both backends on Windows, its `auto` backend
   selects D3D12; a Vulkan runtime evaluation must select

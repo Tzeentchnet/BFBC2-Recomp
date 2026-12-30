@@ -14,6 +14,7 @@ Related documents:
 - [Open work on ReGPU and the native renderer](../TODO.md)
 - [Known issues and investigations](./Implementation/KnownIssues.md)
 - [Graphics settings and resolution scaling](./Implementation/GraphicsSettings.md)
+- [Upscaling with AMD FSR](./Implementation/Upscaling.md)
 - [Local PC texture overrides](./Implementation/TextureOverrides.md)
 - [Networking](./Networking.md)
 - [Upstream SDK graphics notes](./UpstreamNotes.md)

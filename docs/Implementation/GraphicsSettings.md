@@ -72,19 +72,11 @@ scale (guest/host window 1280x720)`. Its renderer log must also say `scene at
 performance profile and interpretation are documented in
 [testing](./Testing.md#60-second-resolution-performance-profile).
 
-On Windows with display scaling above 100%, the optional `-HighDpiAware`
-switch requests a high-DPI compatibility layer for the game process:
-
-```powershell
-.\scripts\Start-GameplayTest.ps1 -Level SP_02 -GpuBackend d3d12 `
-  -ResolutionScale 3 -HighDpiAware -DisableTextureOverrides -TimeoutSeconds 1800
-```
-
-This is an experimental presentation workaround, not a draw-scale setting.
-Use it consistently in both runs when comparing 1x and 3x. The launcher
-retains other process compatibility layers and restores its environment
-immediately after starting the game; it does not change Windows settings.
-Window, input, and multi-monitor behavior need further testing.
+On Windows with display scaling above 100%, the game's window gets every pixel of
+the screen since 2026-12-30. Only builds from before that need the switch
+`-HighDpiAware` of `Start-GameplayTest.ps1`, which requests a compatibility layer
+of Windows for the same purpose. See
+[Known issues](./KnownIssues.md#windows-high-dpi-presentation-fixed).
 
 ### Local 3x observation
 
@@ -320,9 +312,10 @@ known rendering defects.
 | Field of view | `--bfbc2_field_of_view=90` | See [Xbox game settings](#xbox-game-settings-lod-and-shadows). |
 | Shadow distance | `--bfbc2_shadow_distance=150` | See [Xbox game settings](#xbox-game-settings-lod-and-shadows). |
 | Texture filtering | `--anisotropic_override=5` | Overrides eligible textures at 16x. Values are `-1` no override, `0` off, `1` 1x, `2` 2x, `3` 4x, `4` 8x, `5` 16x; the value is not the sample count. |
-| Post-process antialiasing | `--swap_post_effect=fxaa` | Accepts `none`, `fxaa`, or `fxaa_extreme`; this filters the output and may soften it. |
+| Upscaling | `--bfbc2_upscaler=fsr` | Accepts `off`, `fsr1`, `fsr3`, or `fsr`. See [Upscaling with AMD FSR](./Upscaling.md). |
+| Post-process antialiasing | `--swap_post_effect=fxaa` | Accepts `none`, `fxaa`, or `fxaa_extreme`; this filters the output and may soften it. It has no effect on a scene that FSR 3.1 or 4 has upscaled. |
 | Guest 2x MSAA handling | `--native_2x_msaa` | Enables native handling when the guest requests 2x MSAA; it does not force the game to request it. Use `--no-native_2x_msaa` for a comparison. |
-| Presentation filter | `--present_effect=bilinear` | Controls presentation, not scene resolution. The currently tested build has FidelityFX disabled, so CAS and FSR are not available in that build. |
+| Presentation filter | `--present_effect=bilinear` | Controls presentation, not scene resolution. It only applies with `bfbc2_upscaler=off`. |
 | Synchronization and FPS | `--vsync`, `--show_fps_counter` | Vsync sets the game's own vertical-blank signal: 60 Hz when on, about 1,000 Hz when off. It does not synchronize the picture with the screen on Direct3D 12 or Vulkan, so it does not stop tearing. The counter reports guest FPS. |
 | Backend | `--gpu_backend=d3d12` | Selects `d3d12`, `vulkan`, or `auto`. Texture overrides currently work only on D3D12. |
 | Local texture pack | `--no-texture_overrides` | Disables optional PC texture replacements independently of draw scale. See [texture overrides](./TextureOverrides.md). |

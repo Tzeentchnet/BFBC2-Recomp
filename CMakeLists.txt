@@ -70,6 +70,7 @@ set(BFBC2_RECOMP_SOURCES
 if(WIN32)
     list(APPEND BFBC2_RECOMP_SOURCES
         src/bfbc2_host_diagnostics.cpp
+        src/bfbc2_dpi.manifest
         src/bfbc2_utf8.manifest
     )
 endif()

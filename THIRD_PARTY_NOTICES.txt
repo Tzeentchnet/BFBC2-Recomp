@@ -91,16 +91,69 @@ CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
 ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
-AMD FidelityFX SDK FSR 1 shader headers (optional, BFBC2_ENABLE_REGPU builds only)
-----------------------------------------------------------------------------------
+AMD FSR SDK runtime (FSR 3.1 and FSR 4)
+---------------------------------------
 
-ReGPU compiles its FSR 1 compute shaders from the FidelityFX SDK headers under
-Kits/FidelityFX/api/internal/gpu and
-Kits/FidelityFX/upscalers/fsr3/include/gpu/fsr1, from
+amd_fidelityfx_loader_dx12.dll and amd_fidelityfx_upscaler_dx12.dll are AMD's
+signed, unchanged binaries from Kits/FidelityFX/signedbin of
 GPUOpen-LibrariesAndSDKs/FidelityFX-SDK v2.4.0 at commit
-7539ae8b6568ad29ed78a753404351daf3b5cca7. Only those headers are fetched.
-Kits/FidelityFX/docs/license.md lists them under the following license. The
-SDK's signed runtime binaries are under a different license and are not used.
+7539ae8b6568ad29ed78a753404351daf3b5cca7, under the following license of
+Kits/FidelityFX/docs/license.md. The headers of the API are under the license in
+the next section.
+
+Copyright (C) Advanced Micro Devices, Inc. All rights reserved.
+
+REDISTRIBUTION: Permission is hereby granted, free of charge, to any person
+obtaining a copy of this software and associated documentation files (the
+"Software"), to install, reproduce, copy and distribute copies of the
+Software, in binary form only, and to permit persons to whom the Software is
+provided to do the same, provided that the following conditions are met:
+
+No reverse engineering, decompilation, or disassembly of this Software is
+permitted.
+
+Redistributions must reproduce the above copyright notice, this permission
+notice, and the following disclaimers and notices in the Software
+documentation and/or other materials provided with the Software.
+
+DISCLAIMER: THE USE OF THE SOFTWARE IS AT YOUR SOLE RISK. THE SOFTWARE IS
+PROVIDED "AS IS" AND WITHOUT WARRANTY OF ANY KIND AND COPYRIGHT HOLDER AND ITS
+LICENSORS EXPRESSLY DISCLAIM ALL WARRANTIES, EXPRESS AND IMPLIED, INCLUDING,
+BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NON-INFRINGEMENT. COPYRIGHT HOLDER AND ITS LICENSORS DO
+NOT WARRANT THAT THE SOFTWARE WILL MEET YOUR REQUIREMENTS, OR THAT THE
+OPERATION OF THE SOFTWARE WILL BE UNINTERRUPTED OR ERROR-FREE. THE ENTIRE RISK
+ASSOCIATED WITH THE USE OF THE SOFTWARE IS ASSUMED BY YOU. FURTHERMORE,
+COPYRIGHT HOLDER AND ITS LICENSORS DO NOT WARRANT OR MAKE ANY REPRESENTATIONS
+REGARDING THE USE OR THE RESULTS OF THE USE OF THE SOFTWARE IN TERMS OF ITS
+CORRECTNESS, ACCURACY, RELIABILITY, CURRENTNESS, OR OTHERWISE.
+
+DISCLAIMER: UNDER NO CIRCUMSTANCES INCLUDING NEGLIGENCE, SHALL COPYRIGHT
+HOLDER AND ITS LICENSORS OR ITS DIRECTORS, OFFICERS, EMPLOYEES OR AGENTS
+("AUTHORIZED REPRESENTATIVES") BE LIABLE FOR ANY INCIDENTAL, INDIRECT, SPECIAL
+OR CONSEQUENTIAL DAMAGES (INCLUDING DAMAGES FOR LOSS OF BUSINESS PROFITS,
+BUSINESS INTERRUPTION, LOSS OF BUSINESS INFORMATION, AND THE LIKE) ARISING OUT
+OF THE USE, MISUSE OR INABILITY TO USE THE SOFTWARE, BREACH OR DEFAULT,
+INCLUDING THOSE ARISING FROM INFRINGEMENT OR ALLEGED INFRINGEMENT OF ANY
+PATENT, TRADEMARK, COPYRIGHT OR OTHER INTELLECTUAL PROPERTY RIGHT EVEN IF
+COPYRIGHT HOLDER AND ITS AUTHORIZED REPRESENTATIVES HAS BEEN ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGES. IN NO EVENT SHALL COPYRIGHT HOLDER OR ITS
+AUTHORIZED REPRESENTATIVES TOTAL LIABILITY FOR ALL DAMAGES, LOSSES, AND CAUSES
+OF ACTION (WHETHER IN CONTRACT, TORT (INCLUDING NEGLIGENCE) OR OTHERWISE)
+EXCEED THE AMOUNT OF US$10.
+
+AMD FSR 1, CAS and the headers of the FSR SDK
+---------------------------------------------
+
+The ReXGlue presenter has compiled shaders of AMD's FidelityFX Super Resolution
+1.0 (FSR 1) and Contrast Adaptive Sharpening (CAS). The game is compiled with the
+API headers of the FSR SDK 2.4.0.
+
+In BFBC2_ENABLE_REGPU builds, ReGPU compiles its FSR 1 compute shaders from the
+SDK's headers under Kits/FidelityFX/api/internal/gpu and
+Kits/FidelityFX/upscalers/fsr3/include/gpu/fsr1, at the same commit as above.
+
+All of these are under the following license.
 
 Copyright (C) Advanced Micro Devices, Inc. All rights reserved.
 

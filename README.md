@@ -40,8 +40,9 @@ render scale or update your graphics driver.
 
 ### Settings
 
-Press **Escape** in the game to change settings while you play: language, field
-of view, shadow distance, texture filtering, mouse and keyboard, and sound.
+Press **Escape** in the game to change settings while you play: language,
+upscaling with AMD FSR, field of view, shadow distance, texture filtering, mouse
+and keyboard, and sound.
 [In-game settings](docs/SETTINGS.md) explains each one with pictures. Resolution,
 render scale, and the graphics API are in the launcher and need a restart.
 
@@ -197,6 +198,7 @@ Further reasons:
 - [Build on the official SDK](docs/Implementation/OfficialSdk.md) (in progress)
 - [Gameplay and regression testing](docs/Implementation/Testing.md)
 - [Graphics settings and resolution scaling](docs/Implementation/GraphicsSettings.md)
+- [Upscaling with AMD FSR](docs/Implementation/Upscaling.md)
 - [In-game settings](docs/SETTINGS.md), explained with pictures
 - [Launcher and in-game settings](docs/Implementation/LauncherAndRuntimeSettings.md)
 - [Local PC texture overrides](docs/Implementation/TextureOverrides.md)

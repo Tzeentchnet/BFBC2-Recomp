@@ -245,8 +245,10 @@ void RuntimeSettingsDialog::OnDraw(ImGuiIO& io) {
     return;
   }
 
-  const float scale = std::max(1.0f, ImGui::GetFontSize() / 16.0f);
-  const ImVec2 window_size(760.0f * scale, 620.0f * scale);
+  // The text grows with the display scaling of Windows.
+  const float scale = std::max(1.0f, ImGui::GetStyle().FontScaleDpi);
+  const ImVec2 window_size(std::min(760.0f * scale, io.DisplaySize.x),
+                           std::min(620.0f * scale, io.DisplaySize.y));
   ImGui::SetNextWindowSize(window_size, ImGuiCond_FirstUseEver);
   ImGui::SetNextWindowPos(
       ImVec2((io.DisplaySize.x - window_size.x) * 0.5f,

@@ -17,7 +17,8 @@ The launcher is divided into four tabs:
 - **General:** the extracted game folder, which must contain `Default.xex`, and
   the [language](#language) of the game.
 - **Graphics:** Automatic, Direct3D 12, or Vulkan backend selection; base
-  resolution; internal render scale; anisotropic filtering override;
+  resolution; internal render scale; [upscaling](./Upscaling.md); anisotropic
+  filtering override;
   post-process AA; [field of view and shadow distance](./GraphicsSettings.md#xbox-game-settings-lod-and-shadows);
   fullscreen and monitor selection; vertical synchronization;
   native guest 2x MSAA handling; local texture overrides; and the FPS counter.
