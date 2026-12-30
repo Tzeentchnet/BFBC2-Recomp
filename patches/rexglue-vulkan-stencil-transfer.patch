@@ -1,0 +1,23 @@
+Copy the stencil correctly between depth render targets on Vulkan devices
+without VK_EXT_shader_stencil_export, among them NVIDIA's.
+There the stencil is written one bit at a time with a draw that discards the
+pixels where the bit is 0. For a depth source, the shader read the stencil but
+left the value to test unset, so it discarded nothing and set every bit. The
+stencil became 255 everywhere and everything drawn with a stencil test failed.
+
+diff --git a/src/graphics/vulkan/render_target_cache.cpp b/src/graphics/vulkan/render_target_cache.cpp
+index c7be36d..6164ce0 100644
+--- a/src/graphics/vulkan/render_target_cache.cpp
++++ b/src/graphics/vulkan/render_target_cache.cpp
+@@ -4118,6 +4118,11 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
+         }
+       }
+     }
++    if (mode.output == TransferOutput::kStencilBit && source_stencil[0] != spv::NoResult) {
++      // Depth to stencil bit: there is no depth texture, so nothing was packed
++      // above. Without a value to test, the draws would set every bit.
++      packed = source_stencil[0];
++    }
+     switch (mode.output) {
+       case TransferOutput::kColor: {
+         // Unless a special path was taken, unpack the raw 32bpp value into the

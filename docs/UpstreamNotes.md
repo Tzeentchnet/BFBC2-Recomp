@@ -170,8 +170,9 @@ crashed.
 | SP_03, opening | Characters and helicopter missing | Matches D3D12 |
 | SP_04, opening and minigun view | Characters, helicopter and minigun missing | Matches D3D12 |
 
-D3D12 was correct with both SDKs. The official Vulkan renderer therefore does
-not show the [known Vulkan defect](./Implementation/KnownIssues.md) of the fork.
+D3D12 was correct with both SDKs. The fork's Vulkan defect was
+[fixed on 2026-12-30](./Implementation/KnownIssues.md#missing-models-on-vulkan-fixed),
+after this trial.
 The SP_02 view was also correct at 2x and 4x resolution, although the official
 SDK logs that Vulkan resolution scaling is experimental.
 

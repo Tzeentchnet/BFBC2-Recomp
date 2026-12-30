@@ -96,16 +96,8 @@ an intact weapon, or an intact collectible and a missing weapon, have been
 observed separately. The causes and any connection to the AI issue are not
 established.
 
-The user reports an additional ReXGlue Vulkan-specific baseline defect:
-first-person weapons and rigged or skinned models can be absent. This overlaps
-the general missing-weapon symptom but adds a backend-specific rigged-model
-failure. It is recorded for the R0 oracle inventory and deferred; the ReGPU CPU
-work does not attempt a Vulkan fix, and ReGPU itself remains D3D12-only.
-
-Reproduced 2026-12-29 in SP_01 to SP_04 on an RTX 5070: on Vulkan, characters,
-helicopters and first-person weapons were missing, while D3D12 drew them.
-Official ReXGlue v0.16.1 draws them on Vulkan; see the
-[side-by-side trial](../UpstreamNotes.md#side-by-side-trial).
+Weapons and characters that are always missing on Vulkan were a separate defect:
+see [Missing models on Vulkan](#missing-models-on-vulkan-fixed).
 
 The current SDK patch fixes several independently verified shared-memory,
 physical-alias watch, texture invalidation, vertex-buffer residency, resolve
@@ -118,18 +110,50 @@ limited sampling does not establish a visual fix.
 In a separate mission-2 comparison, disabling bindless D3D12 resources showed
 magenta and green first-person weapon artifacts even with texture overrides
 disabled. The corresponding default-bindless baseline did not show those
-colors in the sampled frames. The cause is not established.
+colors in the sampled frames. See
+[Pink textures without bindless resources](#pink-textures-without-bindless-resources-fixed).
 
 See [Rendering](../Rendering.md#mission-2-rendering-investigation) for the
 investigation and test limitations, and [Upstream notes](../UpstreamNotes.md)
 for possible SDK submissions.
+
+## Missing models on Vulkan (fixed)
+
+Until 2026-12-30, characters, helicopters, first-person weapons and the backgrounds
+of the HUD were missing on Vulkan with graphics cards whose driver lacks
+`VK_EXT_shader_stencil_export`, NVIDIA's among them. AMD's driver has it and
+was not affected.
+
+Without the extension, ReXGlue copies the stencil between render targets one bit at
+a time. The shader for it read the stencil but tested a value that was never set, so
+every bit was written and the stencil was 255 everywhere. All draws that test the
+stencil then failed.
+[rexglue-vulkan-stencil-transfer.patch](../../patches/rexglue-vulkan-stencil-transfer.patch)
+tests the value. On an RTX 5070, the openings of SP_01 to SP_04 are now complete, and
+SP_02 and SP_04 look the same as on D3D12.
+
+## Blue and black patches in snow and smoke (fixed)
+
+Until 2026-12-30, on D3D12 and Vulkan, bright mountains and clouds in SP_02 turned
+blue or black for up to a second when a gust of snow passed in front of them. It
+came at random. In 45 seconds at the start of SP_02 it was usually there at 2x and
+3x render scale, and rarely and weaker at 1x.
+
+The game draws smoke, snow and mist to a 16-bit fixed-point target with half the
+resolution, with the blend `source + (1 - alpha) * target`. ReXGlue divides the
+values in such targets by 32 to fit their range, and the blend used the divided
+alpha as well. The target hardly faded, and the alpha of effects that overlap added
+up to more than 1. The scene behind them, multiplied by `1 - alpha`, became negative.
+[rexglue-fixed16-blending.patch](../../patches/rexglue-fixed16-blending.patch) gives
+the blend the true alpha as a second output of the pixel shader. All smoke, snow and
+mist now cover what is behind them as the game intends.
 
 ## ReGPU SP_02 terrain geometry and exposure (local fixes, broader validation pending)
 
 The user observed that SP_02 heightmap terrain is not rendered under ReGPU
 even though its collision remains active. Other world geometry, the
 first-person weapon, and the HUD remain visible. This is a ReGPU correctness
-blocker, not the ReXGlue Vulkan defect above.
+blocker, not one of the ReXGlue defects above.
 
 The result reproduced in a three-way visual A/B on the same final
 RelWithDebInfo executable:
@@ -391,12 +415,20 @@ clicks in it, and the switch between the settings were tested at 150%. The mouse
 speed does not change, because the game reads the mouse as raw input. Moving the
 window between monitors with different scaling has not been tested.
 
-## Pink textures without bindless resources
+## Pink textures without bindless resources (fixed)
 
-With `--no-d3d12_bindless` the helicopter in SP_04 is red, pink and green. Seen on
-2026-12-30 in v0.2.2 too, on an RTX 5070. The normal setting does not have this
-defect, but a graphics card without Direct3D 12 resource binding tier 2 uses the
+Until 2026-12-30, reflecting surfaces such as the helicopter in SP_04 were red, pink
+and green on NVIDIA graphics cards with `--no-d3d12_bindless`. The normal setting did
+not have this defect, but a card without Direct3D 12 resource binding tier 2 uses the
 same code.
+
+NVIDIA's driver returns values from unrelated registers in some pixels when a shader
+samples a cube map with gradients (`sample_d`) and the texture is not bindless. The
+game builds its reflection cube map that way.
+[rexglue-nvidia-bindful-cube-maps.patch](../../patches/rexglue-nvidia-bindful-cube-maps.patch)
+calculates the mip level from the gradients and samples with that. The reflection map
+is now identical to the one with bindless resources at 1x and 3x. Cube maps have no
+anisotropic filtering in this case.
 
 ## Test-window shutdown
 

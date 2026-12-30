@@ -333,8 +333,7 @@ Verified:
 - Frostbite creates `ServerLoad`, read-ahead I/O, and read-ahead decompression
   workers, proving that real campaign loading begins.
 - SP_01 to SP_04 reach rendered, controllable gameplay through the emulated
-  D3D12 renderer. Only their openings have been tested. On Vulkan, some
-  [models are missing](./Implementation/KnownIssues.md#intermittent-mission-2-rendering-defects).
+  D3D12 and Vulkan renderers. Only their openings have been tested.
 
 Not yet complete:
 

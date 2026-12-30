@@ -51,6 +51,9 @@ $SdkPatches = [ordered]@{
     "rexglue-xam-content-root-name.patch" = "ReXGlue saved-content root name copy"
     "rexglue-scene-upscaler.patch" = "ReXGlue scene upscaler"
     "rexglue-presenter-fsr1.patch" = "ReXGlue presenter FSR 1 without the FidelityFX SDK"
+    "rexglue-vulkan-stencil-transfer.patch" = "ReXGlue Vulkan stencil transfer without stencil export"
+    "rexglue-nvidia-bindful-cube-maps.patch" = "ReXGlue NVIDIA cube maps without bindless resources"
+    "rexglue-fixed16-blending.patch" = "ReXGlue blending of 16-bit fixed-point render targets"
 }
 
 function Invoke-Git {

@@ -1,0 +1,81 @@
+Sample cube maps correctly on NVIDIA in Direct3D 12 without bindless
+resources. The driver returns values from unrelated registers in some pixels
+of each quad when it samples such a cube map with gradients (sample_d), with
+no message from the debug layer. AMD's driver and bindless resources aren't
+affected. Calculate the level of detail from the gradients there, and sample
+with it (sample_l). Anisotropic filtering of cube maps is lost in that case.
+
+diff --git a/src/graphics/pipeline/shader/dxbc_translator_fetch.cpp b/src/graphics/pipeline/shader/dxbc_translator_fetch.cpp
+index 551ed85..dc952f0 100644
+--- a/src/graphics/pipeline/shader/dxbc_translator_fetch.cpp
++++ b/src/graphics/pipeline/shader/dxbc_translator_fetch.cpp
+@@ -1395,6 +1395,10 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+       // Will be allocated for computed LOD only, and if not using basemap mip
+       // filter.
+       uint32_t grad_v_temp = UINT32_MAX;
++      // NVIDIA drivers return values from unrelated registers in some pixels of
++      // each quad for sample_d from a cube map bound without bindless
++      // resources. Calculate the LOD from the gradients and use sample_l there.
++      bool cube_lod_from_gradients = false;
+       if (instr.attributes.mip_filter != xenos::TextureFilter::kBaseMap) {
+         grad_h_lod_temp = PushSystemTemp();
+         lod_src = dxbc::Src::R(grad_h_lod_temp, dxbc::Src::kWWWW);
+@@ -1521,6 +1525,40 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+             a_.OpMov(dxbc::Dest::R(grad_v_temp, 0b0010), dxbc::Src::LF(0.0f));
+             grad_component_count = 2;
+           }
++          if (instr.dimension == xenos::FetchOpDimension::kCube && !bindless_resources_used_ &&
++              vendor_id_ == ui::GraphicsProvider::GpuVendorID::kNvidia) {
++            cube_lod_from_gradients = true;
++            // The major axis of the coordinates is -1 or 1, so a face is 2 units
++            // wide. The LOD bias is already in the gradients.
++            // LOD = log2(max(length(H), length(V)) * width / 2).
++            dxbc::Dest scratch_dest(dxbc::Dest::R(grad_v_temp, 0b1000));
++            dxbc::Src scratch_src(dxbc::Src::R(grad_v_temp, dxbc::Src::kWWWW));
++            a_.OpDP3(lod_dest, dxbc::Src::R(grad_h_lod_temp), dxbc::Src::R(grad_h_lod_temp));
++            a_.OpDP3(scratch_dest, dxbc::Src::R(grad_v_temp), dxbc::Src::R(grad_v_temp));
++            a_.OpMax(lod_dest, lod_src, scratch_src);
++            a_.OpSqRt(lod_dest, lod_src);
++            a_.OpUBFE(scratch_dest, dxbc::Src::LU(13), dxbc::Src::LU(0),
++                      RequestTextureFetchConstantWord(tfetch_index, 2));
++            a_.OpIAdd(scratch_dest, scratch_src, dxbc::Src::LU(1));
++            a_.OpUToF(scratch_dest, scratch_src);
++            a_.OpMul(lod_dest, lod_src, scratch_src);
++            uint32_t draw_resolution_scale_max =
++                std::max(draw_resolution_scale_x_, draw_resolution_scale_y_);
++            if (draw_resolution_scale_max > 1) {
++              a_.OpAnd(scratch_dest,
++                       LoadSystemConstant(SystemConstants::Index::kTexturesResolutionScaled,
++                                          offsetof(SystemConstants, textures_resolution_scaled),
++                                          dxbc::Src::kXXXX),
++                       dxbc::Src::LU(uint32_t(1) << tfetch_index));
++              a_.OpMovC(scratch_dest, scratch_src,
++                        dxbc::Src::LF(0.5f * float(draw_resolution_scale_max)),
++                        dxbc::Src::LF(0.5f));
++              a_.OpMul(lod_dest, lod_src, scratch_src);
++            } else {
++              a_.OpMul(lod_dest, lod_src, dxbc::Src::LF(0.5f));
++            }
++            a_.OpLog(lod_dest, lod_src);
++          }
+         }
+       }
+ 
+@@ -1828,7 +1866,7 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+                                      texture_bindless_descriptor_index >> 2)
+                            .Select(texture_bindless_descriptor_index & 3));
+             }
+-            if (grad_v_temp != UINT32_MAX) {
++            if (grad_v_temp != UINT32_MAX && !cube_lod_from_gradients) {
+               assert_not_zero(grad_component_count);
+               a_.OpSampleD(dxbc::Dest::R(layer_value_temp, used_result_nonzero_components),
+                            dxbc::Src::R(coord_and_sampler_temp), 3, srv_unsigned, sampler,
+@@ -1858,7 +1896,7 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+                                      texture_bindless_descriptor_index >> 2)
+                            .Select(texture_bindless_descriptor_index & 3));
+             }
+-            if (grad_v_temp != UINT32_MAX) {
++            if (grad_v_temp != UINT32_MAX && !cube_lod_from_gradients) {
+               assert_not_zero(grad_component_count);
+               a_.OpSampleD(dxbc::Dest::R(signed_temp, used_result_nonzero_components),
+                            dxbc::Src::R(coord_and_sampler_temp), 3, srv_signed, sampler,

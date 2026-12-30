@@ -1,0 +1,353 @@
+Blend 16-bit fixed-point render targets with the undivided source. Host
+render targets hold k_16_16 and k_16_16_16_16 colors divided by 32, which also
+divided the alpha that the blend factors use. With ONE_MINUS_SRC_ALPHA the
+destination hardly faded, and the alpha of overlapping particles added up to
+more than 1. In BFBC2, which draws smoke, snow and mist to such a target at
+half resolution, the scene behind them then became negative: bright mountains
+turned blue and black. Output the color times 32 from the pixel shader as the
+second source for the factors, on Direct3D 12 and Vulkan. The official SDK
+v0.16.1 solves it in the same way (rt0_dual_source).
+
+diff --git a/include/rex/graphics/pipeline/shader/dxbc_translator.h b/include/rex/graphics/pipeline/shader/dxbc_translator.h
+index 3b0fd61..d3fce72 100644
+--- a/include/rex/graphics/pipeline/shader/dxbc_translator.h
++++ b/include/rex/graphics/pipeline/shader/dxbc_translator.h
+@@ -176,6 +176,9 @@ class DxbcShaderTranslator : public ShaderTranslator {
+       uint32_t dynamic_addressable_register_count : 8;
+       // Non-ROV - depth / stencil output mode.
+       DepthStencilMode depth_stencil_mode : 2;
++      // Non-ROV - whether to output the color of render target 0 before the
++      // division by 32 to o1, see draw_util::IsUndividedBlendSourceNeeded.
++      uint32_t undivided_blend_source : 1;
+     } pixel;
+ 
+     explicit Modification(uint64_t modification_value = 0) : value(modification_value) {
+@@ -634,6 +637,12 @@ class DxbcShaderTranslator : public ShaderTranslator {
+                               dxbc::Src::kXXXX);
+   }
+ 
++  // For host render targets: the outputs of the pixel shader for colors.
++  uint32_t GetColorOutputMask() const {
++    return current_shader().writes_color_targets() |
++           (GetDxbcShaderModification().pixel.undivided_blend_source ? 0b10 : 0);
++  }
++
+   Modification GetDxbcShaderModification() const {
+     return Modification(current_translation().modification());
+   }
+diff --git a/include/rex/graphics/pipeline/shader/spirv_translator.h b/include/rex/graphics/pipeline/shader/spirv_translator.h
+index 6740b91..5055a1e 100644
+--- a/include/rex/graphics/pipeline/shader/spirv_translator.h
++++ b/include/rex/graphics/pipeline/shader/spirv_translator.h
+@@ -88,6 +88,10 @@ class SpirvShaderTranslator : public ShaderTranslator {
+       uint32_t param_gen_point : 1;
+       // For host render targets - depth / stencil output mode.
+       DepthStencilMode depth_stencil_mode : 3;
++      // For host render targets - whether to output the color of render target 0
++      // before the division by 32 as the second source for blending, see
++      // draw_util::IsUndividedBlendSourceNeeded.
++      uint32_t undivided_blend_source : 1;
+     } pixel;
+     uint64_t value = 0;
+ 
+@@ -946,6 +950,8 @@ class SpirvShaderTranslator : public ShaderTranslator {
+   // With fragment shader interlock, variables in the main function.
+   // Otherwise, framebuffer color attachment outputs.
+   std::array<spv::Id, xenos::kMaxColorRenderTargets> output_or_var_fragment_data_;
++  // For host render targets and only when needed - float4.
++  spv::Id output_fragment_undivided_blend_source_;
+   // For host render targets and only when needed - float.
+   spv::Id output_fragment_depth_;
+   // For host render targets and only when needed - int[1].
+diff --git a/include/rex/graphics/util/draw.h b/include/rex/graphics/util/draw.h
+index 2a97af8..8d141af 100644
+--- a/include/rex/graphics/util/draw.h
++++ b/include/rex/graphics/util/draw.h
+@@ -339,6 +339,14 @@ void GetScissor(const RegisterFile& regs, Scissor& scissor_out, bool clamp_to_su
+ uint32_t GetNormalizedColorMask(const RegisterFile& regs,
+                                 uint32_t pixel_shader_writes_color_targets);
+ 
++// Host render targets hold 16-bit fixed-point colors divided by 32, to fit the
++// -32...32 range in -1...1. Blend factors taken from the source must not be
++// divided: with ONE_MINUS_SRC_ALPHA, the destination would hardly fade. Returns
++// whether the pixel shader needs to output the undivided source too, for the
++// factors (dual-source blending, which works only with a single render target).
++bool IsUndividedBlendSourceNeeded(const RegisterFile& regs,
++                                  uint32_t pixel_shader_writes_color_targets);
++
+ // Never an identity conversion - can always write conditional move instructions
+ // to shaders that will be no-ops for conversion from guest to host samples.
+ // While we don't know the exact guest sample pattern, due to the way
+diff --git a/include/rex/ui/vulkan/device.h b/include/rex/ui/vulkan/device.h
+index bf1ca34..5743a30 100644
+--- a/include/rex/ui/vulkan/device.h
++++ b/include/rex/ui/vulkan/device.h
+@@ -101,6 +101,7 @@ class VulkanDevice {
+     bool robustBufferAccess = false;
+     bool fullDrawIndexUint32 = false;
+     bool independentBlend = false;
++    bool dualSrcBlend = false;
+     bool geometryShader = false;
+     bool tessellationShader = false;
+     bool sampleRateShading = false;
+diff --git a/src/graphics/d3d12/pipeline_cache.cpp b/src/graphics/d3d12/pipeline_cache.cpp
+index 5ff4538..e6378ea 100644
+--- a/src/graphics/d3d12/pipeline_cache.cpp
++++ b/src/graphics/d3d12/pipeline_cache.cpp
+@@ -931,6 +931,9 @@ DxbcShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
+         modification.pixel.depth_stencil_mode = DepthStencilMode::kNoModifiers;
+       }
+     }
++    modification.pixel.undivided_blend_source =
++        !render_target_cache_.IsFixed16TruncatedToMinus1To1() &&
++        draw_util::IsUndividedBlendSourceNeeded(regs, shader.writes_color_targets());
+   }
+ 
+   return modification;
+@@ -3020,6 +3023,32 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
+         D3D12_BLEND_OP_ADD, D3D12_BLEND_OP_SUBTRACT,     D3D12_BLEND_OP_MIN,
+         D3D12_BLEND_OP_MAX, D3D12_BLEND_OP_REV_SUBTRACT, D3D12_BLEND_OP_ADD,
+         D3D12_BLEND_OP_ADD, D3D12_BLEND_OP_ADD};
++    // Factors from the undivided source, unless targets of earlier draws are
++    // still bound, which dual-source blending doesn't allow.
++    bool undivided_blend_source =
++        description.pixel_shader_hash &&
++        DxbcShaderTranslator::Modification(description.pixel_shader_modification)
++            .pixel.undivided_blend_source;
++    for (uint32_t i = 1; i < xenos::kMaxColorRenderTargets; ++i) {
++      undivided_blend_source &= !description.render_targets[i].used;
++    }
++    auto get_blend = [&](PipelineBlendFactor factor) {
++      if (undivided_blend_source) {
++        switch (factor) {
++          case PipelineBlendFactor::kSrcColor:
++            return D3D12_BLEND_SRC1_COLOR;
++          case PipelineBlendFactor::kInvSrcColor:
++            return D3D12_BLEND_INV_SRC1_COLOR;
++          case PipelineBlendFactor::kSrcAlpha:
++            return D3D12_BLEND_SRC1_ALPHA;
++          case PipelineBlendFactor::kInvSrcAlpha:
++            return D3D12_BLEND_INV_SRC1_ALPHA;
++          default:
++            break;
++        }
++      }
++      return kBlendFactorMap[uint32_t(factor)];
++    };
+     for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+       const PipelineRenderTarget& rt = description.render_targets[i];
+       if (!rt.used) {
+@@ -3041,11 +3070,11 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
+           rt.dest_blend_alpha != PipelineBlendFactor::kZero ||
+           rt.blend_op_alpha != xenos::BlendOp::kAdd) {
+         blend_desc.BlendEnable = TRUE;
+-        blend_desc.SrcBlend = kBlendFactorMap[uint32_t(rt.src_blend)];
+-        blend_desc.DestBlend = kBlendFactorMap[uint32_t(rt.dest_blend)];
++        blend_desc.SrcBlend = get_blend(rt.src_blend);
++        blend_desc.DestBlend = get_blend(rt.dest_blend);
+         blend_desc.BlendOp = kBlendOpMap[uint32_t(rt.blend_op)];
+-        blend_desc.SrcBlendAlpha = kBlendFactorMap[uint32_t(rt.src_blend_alpha)];
+-        blend_desc.DestBlendAlpha = kBlendFactorMap[uint32_t(rt.dest_blend_alpha)];
++        blend_desc.SrcBlendAlpha = get_blend(rt.src_blend_alpha);
++        blend_desc.DestBlendAlpha = get_blend(rt.dest_blend_alpha);
+         blend_desc.BlendOpAlpha = kBlendOpMap[uint32_t(rt.blend_op_alpha)];
+       }
+       blend_desc.RenderTargetWriteMask = rt.write_mask;
+diff --git a/src/graphics/pipeline/shader/dxbc_translator.cpp b/src/graphics/pipeline/shader/dxbc_translator.cpp
+index 2c31a0e..ef4d23c 100644
+--- a/src/graphics/pipeline/shader/dxbc_translator.cpp
++++ b/src/graphics/pipeline/shader/dxbc_translator.cpp
+@@ -2965,7 +2965,7 @@ void DxbcShaderTranslator::WriteOutputSignature() {
+     }
+   } else if (is_pixel_shader()) {
+     if (!edram_rov_used_) {
+-      uint32_t color_targets_written = current_shader().writes_color_targets();
++      uint32_t color_targets_written = GetColorOutputMask();
+ 
+       // Color render targets (SV_Target#).
+       size_t target_position = SIZE_MAX;
+@@ -3365,7 +3365,7 @@ void DxbcShaderTranslator::WriteShaderCode() {
+         ao_.OpDclInput(dxbc::Dest::VCoverage());
+       }
+       // Color output.
+-      uint32_t color_targets_written = current_shader().writes_color_targets();
++      uint32_t color_targets_written = GetColorOutputMask();
+       for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+         if (color_targets_written & (uint32_t(1) << i)) {
+           ao_.OpDclOutput(dxbc::Dest::O(i));
+diff --git a/src/graphics/pipeline/shader/dxbc_translator_om.cpp b/src/graphics/pipeline/shader/dxbc_translator_om.cpp
+index a7d508a..a3546c3 100644
+--- a/src/graphics/pipeline/shader/dxbc_translator_om.cpp
++++ b/src/graphics/pipeline/shader/dxbc_translator_om.cpp
+@@ -1566,6 +1566,9 @@ void DxbcShaderTranslator::CompletePixelShader_WriteToRTVs() {
+     // Copy the color from a readable temp register to an output register.
+     a_.OpMov(dxbc::Dest::O(i), dxbc::Src::R(system_temp_color));
+   }
++  if (GetDxbcShaderModification().pixel.undivided_blend_source) {
++    a_.OpMul(dxbc::Dest::O(1), dxbc::Src::R(system_temps_color_[0]), dxbc::Src::LF(32.0f));
++  }
+   // Release gamma_temp.
+   PopSystemTemp();
+ }
+diff --git a/src/graphics/pipeline/shader/spirv_translator.cpp b/src/graphics/pipeline/shader/spirv_translator.cpp
+index dae1752..d5937f6 100644
+--- a/src/graphics/pipeline/shader/spirv_translator.cpp
++++ b/src/graphics/pipeline/shader/spirv_translator.cpp
+@@ -2986,6 +2986,16 @@ void SpirvShaderTranslator::StartFragmentShaderBeforeMain() {
+         main_interface_.push_back(output_fragment_data_rt);
+       }
+     }
++    output_fragment_undivided_blend_source_ = spv::NoResult;
++    if (GetSpirvShaderModification().pixel.undivided_blend_source) {
++      output_fragment_undivided_blend_source_ =
++          builder_->createVariable(spv::NoPrecision, spv::StorageClassOutput, type_float4_,
++                                   "xe_out_fragment_undivided_blend_source");
++      builder_->addDecoration(output_fragment_undivided_blend_source_, spv::DecorationLocation, 0);
++      builder_->addDecoration(output_fragment_undivided_blend_source_, spv::DecorationIndex, 1);
++      builder_->addDecoration(output_fragment_undivided_blend_source_, spv::DecorationInvariant);
++      main_interface_.push_back(output_fragment_undivided_blend_source_);
++    }
+     output_fragment_depth_ = spv::NoResult;
+     output_fragment_sample_mask_ = spv::NoResult;
+     if (current_shader().writes_depth() || float24_depth_conversion) {
+diff --git a/src/graphics/pipeline/shader/spirv_translator_rb.cpp b/src/graphics/pipeline/shader/spirv_translator_rb.cpp
+index 765c141..6ad79d0 100644
+--- a/src/graphics/pipeline/shader/spirv_translator_rb.cpp
++++ b/src/graphics/pipeline/shader/spirv_translator_rb.cpp
+@@ -1361,6 +1361,12 @@ void SpirvShaderTranslator::CompleteFragmentShaderInMain() {
+         }
+ 
+         builder_->createStore(color, color_variable);
++        if (color_target_index == 0 && output_fragment_undivided_blend_source_ != spv::NoResult) {
++          builder_->createStore(builder_->createNoContractionBinOp(
++                                    spv::OpVectorTimesScalar, type_float4_, color,
++                                    builder_->makeFloatConstant(32.0f)),
++                                output_fragment_undivided_blend_source_);
++        }
+       }
+     }
+   }
+diff --git a/src/graphics/util/draw.cpp b/src/graphics/util/draw.cpp
+index 258f92a..b917df1 100644
+--- a/src/graphics/util/draw.cpp
++++ b/src/graphics/util/draw.cpp
+@@ -682,6 +682,37 @@ uint32_t GetNormalizedColorMask(const RegisterFile& regs,
+   return normalized_color_mask;
+ }
+ 
++bool IsUndividedBlendSourceNeeded(const RegisterFile& regs,
++                                  uint32_t pixel_shader_writes_color_targets) {
++  if (pixel_shader_writes_color_targets != 0b1 ||
++      !GetNormalizedColorMask(regs, pixel_shader_writes_color_targets)) {
++    return false;
++  }
++  xenos::ColorRenderTargetFormat format =
++      regs.Get<reg::RB_COLOR_INFO>(reg::RB_COLOR_INFO::rt_register_indices[0]).color_format;
++  if (format != xenos::ColorRenderTargetFormat::k_16_16 &&
++      format != xenos::ColorRenderTargetFormat::k_16_16_16_16) {
++    return false;
++  }
++  auto blend_control = regs.Get<reg::RB_BLENDCONTROL>(reg::RB_BLENDCONTROL::rt_register_indices[0]);
++  // Direct3D 12 doesn't allow a second source with the minimum and maximum.
++  for (xenos::BlendOp op : {blend_control.color_comb_fcn, blend_control.alpha_comb_fcn}) {
++    if (op == xenos::BlendOp::kMin || op == xenos::BlendOp::kMax) {
++      return false;
++    }
++  }
++  for (xenos::BlendFactor factor : {blend_control.color_srcblend, blend_control.color_destblend,
++                                    blend_control.alpha_srcblend, blend_control.alpha_destblend}) {
++    if (factor == xenos::BlendFactor::kSrcColor ||
++        factor == xenos::BlendFactor::kOneMinusSrcColor ||
++        factor == xenos::BlendFactor::kSrcAlpha ||
++        factor == xenos::BlendFactor::kOneMinusSrcAlpha) {
++      return true;
++    }
++  }
++  return false;
++}
++
+ void AddMemExportRanges(const RegisterFile& regs, const Shader& shader,
+                         std::vector<MemExportRange>& ranges_out) {
+   if (!shader.memexport_eM_written()) {
+diff --git a/src/graphics/vulkan/pipeline_cache.cpp b/src/graphics/vulkan/pipeline_cache.cpp
+index a6fe15d..1daf201 100644
+--- a/src/graphics/vulkan/pipeline_cache.cpp
++++ b/src/graphics/vulkan/pipeline_cache.cpp
+@@ -1009,6 +1009,14 @@ SpirvShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
+         modification.pixel.depth_stencil_mode = DepthStencilMode::kNoModifiers;
+       }
+     }
++    xenos::ColorRenderTargetFormat color_format =
++        regs.Get<reg::RB_COLOR_INFO>(reg::RB_COLOR_INFO::rt_register_indices[0]).color_format;
++    modification.pixel.undivided_blend_source =
++        command_processor_.GetVulkanDevice()->properties().dualSrcBlend &&
++        !(color_format == xenos::ColorRenderTargetFormat::k_16_16
++              ? render_target_cache_.IsFixedRG16TruncatedToMinus1To1()
++              : render_target_cache_.IsFixedRGBA16TruncatedToMinus1To1()) &&
++        draw_util::IsUndividedBlendSourceNeeded(regs, shader.writes_color_targets());
+   }
+ 
+   return modification;
+@@ -3375,6 +3383,31 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
+                                               VK_BLEND_OP_ADD,
+                                               VK_BLEND_OP_ADD,
+                                               VK_BLEND_OP_ADD};
++      // Factors from the undivided source, unless targets of earlier draws are
++      // still bound, which dual-source blending doesn't allow. The placeholder
++      // shader doesn't have the second output.
++      bool undivided_blend_source =
++          color_rts_used == 0b1 && fragment_shader_override == VK_NULL_HANDLE &&
++          description.pixel_shader_hash &&
++          SpirvShaderTranslator::Modification(description.pixel_shader_modification)
++              .pixel.undivided_blend_source;
++      auto get_blend_factor = [&](PipelineBlendFactor factor) {
++        if (undivided_blend_source) {
++          switch (factor) {
++            case PipelineBlendFactor::kSrcColor:
++              return VK_BLEND_FACTOR_SRC1_COLOR;
++            case PipelineBlendFactor::kOneMinusSrcColor:
++              return VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR;
++            case PipelineBlendFactor::kSrcAlpha:
++              return VK_BLEND_FACTOR_SRC1_ALPHA;
++            case PipelineBlendFactor::kOneMinusSrcAlpha:
++              return VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA;
++            default:
++              break;
++          }
++        }
++        return kBlendFactorMap[uint32_t(factor)];
++      };
+       assert_true(vulkan_device->properties().independentBlend);
+       uint32_t color_rts_remaining = color_rts_used;
+       uint32_t color_rt_index;
+@@ -3391,14 +3424,14 @@ bool VulkanPipelineCache::EnsurePipelineCreated(const PipelineCreationArguments&
+             color_rt.alpha_blend_op != xenos::BlendOp::kAdd) {
+           color_blend_attachment.blendEnable = VK_TRUE;
+           color_blend_attachment.srcColorBlendFactor =
+-              kBlendFactorMap[uint32_t(color_rt.src_color_blend_factor)];
++              get_blend_factor(color_rt.src_color_blend_factor);
+           color_blend_attachment.dstColorBlendFactor =
+-              kBlendFactorMap[uint32_t(color_rt.dst_color_blend_factor)];
++              get_blend_factor(color_rt.dst_color_blend_factor);
+           color_blend_attachment.colorBlendOp = kBlendOpMap[uint32_t(color_rt.color_blend_op)];
+           color_blend_attachment.srcAlphaBlendFactor =
+-              kBlendFactorMap[uint32_t(color_rt.src_alpha_blend_factor)];
++              get_blend_factor(color_rt.src_alpha_blend_factor);
+           color_blend_attachment.dstAlphaBlendFactor =
+-              kBlendFactorMap[uint32_t(color_rt.dst_alpha_blend_factor)];
++              get_blend_factor(color_rt.dst_alpha_blend_factor);
+           color_blend_attachment.alphaBlendOp = kBlendOpMap[uint32_t(color_rt.alpha_blend_op)];
+         }
+         color_blend_attachment.colorWriteMask = VkColorComponentFlags(color_rt.color_write_mask);
+diff --git a/src/ui/vulkan/vulkan_device.cpp b/src/ui/vulkan/vulkan_device.cpp
+index 72ff3b4..5fa0c14 100644
+--- a/src/ui/vulkan/vulkan_device.cpp
++++ b/src/ui/vulkan/vulkan_device.cpp
+@@ -649,6 +649,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+     }
+     XE_UI_VULKAN_FEATURE(fullDrawIndexUint32)
+     XE_UI_VULKAN_FEATURE(independentBlend)
++    XE_UI_VULKAN_FEATURE(dualSrcBlend)
+     XE_UI_VULKAN_FEATURE(geometryShader)
+     XE_UI_VULKAN_FEATURE(tessellationShader)
+     XE_UI_VULKAN_FEATURE(sampleRateShading)
