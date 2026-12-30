@@ -98,7 +98,12 @@ Guest paths such as `game:\dist\xenon\...` are resolved through that mount
 rather than translated directly by project code.
 
 Before the guest starts, BFBC2's package layer parses the pinned `package.mft`
-revision and validates every target file. Missing logical sources with one
+revision and validates every target file. After a normal start that is all: Splash
+reads the same file, and the game resolves the names and combines the packages
+itself. The rest of this section applies to starts with `--skip_splash`, where the
+game does not know the manifest.
+
+Missing logical sources with one
 target become exact VFS aliases. Multi-target sources are Frostbite archive
 overlays: the common target is the base, while the level-specific target
 replaces entries and removes inherited entries through tombstones.

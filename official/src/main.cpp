@@ -70,8 +70,9 @@ class Bfbc2App final : public rex::app::TitleApp {
 
   rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) override {
     const std::string level = settings_.level.Get();
-    REX_TRY_VOID(bfbc2::AddGameFiles(title, level));
-    if (settings_.skip_splash.Get() || !level.empty()) {
+    const bool skip_splash = settings_.skip_splash.Get() || !level.empty();
+    REX_TRY_VOID(bfbc2::AddGameFiles(title, level, !skip_splash));
+    if (skip_splash) {
       REX_TRY_VOID(SkipSplash(title));
     }
     return rex::Ok();

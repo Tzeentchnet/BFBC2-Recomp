@@ -293,7 +293,8 @@ void Bfbc2RecompApp::OnPostLoadXexImage() {
     rex::cvar::SetFlagByName("package_overlay_level", overlay);
   }
 
-  if (!bfbc2::RegisterPackageManifestAliases(*runtime(), &package_view_)) {
+  if (!bfbc2::RegisterPackageManifestAliases(*runtime(), !REXCVAR_GET(skip_splash),
+                                             &package_view_)) {
     REX_FATAL("Cannot register BFBC2 package-manifest aliases");
     return;
   }

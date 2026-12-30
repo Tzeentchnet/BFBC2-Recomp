@@ -58,7 +58,7 @@ bool MountMergedPackages(rex::filesystem::VirtualFileSystem& file_system,
 
 }  // namespace
 
-bool RegisterPackageManifestAliases(rex::Runtime& runtime,
+bool RegisterPackageManifestAliases(rex::Runtime& runtime, bool splash_runs,
                                     EffectivePackageView *effective_view) {
   PackagePlan plan;
   std::string error;
@@ -67,6 +67,15 @@ bool RegisterPackageManifestAliases(rex::Runtime& runtime,
     REXLOG_ERROR("Cannot use BFBC2 package manifest '{}': {}",
                  (runtime.game_data_root() / "package.mft").string(), error);
     return false;
+  }
+
+  if (splash_runs) {
+    REXLOG_INFO("The game combines its {} BFBC2 packages itself, as on the console",
+                plan.source_count);
+    if (effective_view) {
+      *effective_view = std::move(plan.view);
+    }
+    return true;
   }
 
   auto* file_system = runtime.file_system();

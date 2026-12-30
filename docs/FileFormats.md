@@ -924,8 +924,12 @@ that all remove an active `sp_common` entry. Opening the delta by itself
 therefore omits required resources such as
 `Weather/Default/States/NoLighting.dbx`.
 
-The runtime merges the composites of every level at startup, because any level
-can follow another one. It builds merged metadata while retaining each target's
+On the console `Splash.xex` reads the manifest, and the game then opens all targets
+of a source and combines them itself. The runtime leaves this to the game after a
+normal start: a merged archive has no tombstones, so the game would add everything
+from the common target again. When Splash is skipped, the game does not know the
+manifest. The runtime then merges the composites of every level at startup, because
+any level can follow another one. It builds merged metadata while retaining each target's
 original gzip payload as a concatenated gzip member, so no resource payload
 needs to be decoded or re-encoded. The merged archives exist only in memory, as
 metadata plus a list of payload ranges in the game's own files; the supported
