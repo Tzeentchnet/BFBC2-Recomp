@@ -658,9 +658,10 @@ generation are separate features.
 - BFBC2 already parses a locally extracted SP_02 shader database containing
   2,767 shader containers; see [shader database testing](./Implementation/Testing.md).
   This is a useful corpus for a translator spike, not evidence that all
-  observed game shaders translate or render correctly. The existing
-  [handoff](../handoff.md) records zero-stride vertex-fetch issues in the
-  SDK analyzer. Game-derived shaders and traces must remain local.
+  observed game shaders translate or render correctly. The vertex shaders in it
+  have zero fetch strides, on which the SDK's analyzer stops;
+  [xenos_disasm.cpp](../scripts/research/xenos_disasm.cpp) works around that.
+  Game-derived shaders and traces must remain local.
 - The configured Windows Debug build has Vulkan enabled but
   `REXGLUE_ENABLE_FIDELITYFX=OFF`. The SDK contains spatial FSR presentation
   code, but this build's `present_effect` exposes only bilinear. When
@@ -729,8 +730,10 @@ BFBC2's SDK already writes device 1 from the selector, returns
 `ERROR_IO_PENDING` through `xeXamDispatchHeadless`, and reports 3 GB free on
 the dummy hard disk. The RR6 error-code mismatch may matter once BFBC2 reaches
 storage. Unlike MW2, BFBC2 selects a device lazily inside each storage
-operation, so preselecting one does not by itself make a save start; see the
-[handoff](../handoff.md).
+operation, so preselecting one does not by itself make a save start; see
+[Saves and storage](./Implementation/ResearchNotes.md#saves-and-storage). Saving
+works since 2026-11-03 through the
+[normal campaign flow](./Implementation/Testing.md#persistent-normal-campaign-flow).
 
 ## Next survey
 

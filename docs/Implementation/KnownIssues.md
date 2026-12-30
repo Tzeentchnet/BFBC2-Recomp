@@ -1,6 +1,6 @@
 # Known issues and investigations
 
-Last updated: 2026-12-29
+Last updated: 2026-12-30
 
 This page records current issues and fixes that still need broader validation.
 See [Testing](./Testing.md) for reproduction and regression-test options.
@@ -31,6 +31,21 @@ packages in memory with the ones on disk byte by byte.
 Still to check: a transition in play from the end of one mission into the next.
 Issue #1 reports the same exception code in the prologue with v0.1.0, but its
 cause has not been confirmed.
+
+## Four functions missing from the player build
+
+Found 2026-12-30, not fixed. Code generation with the current SDK missed four
+small functions that the game calls only through tables: `0x82C0C368`,
+`0x82C41CF0`, `0x82FC3850` and `0x83365C90`. If the game calls one of them, it
+stops with `Missing function 0x...` in the log. None of the run logs kept on the
+development PC shows that, and which part of the game uses the four is not known.
+The build on the official SDK contains them.
+
+To fix it, add the addresses to
+[game_functions.toml](../../config/game_functions.toml), generate the code again
+and rebuild. See
+[Functions that code generation missed](./ResearchNotes.md#functions-that-code-generation-missed)
+for how they were found.
 
 ## Friendly squad movement
 
@@ -105,7 +120,7 @@ magenta and green first-person weapon artifacts even with texture overrides
 disabled. The corresponding default-bindless baseline did not show those
 colors in the sampled frames. The cause is not established.
 
-See [Rendering](../Rendering.md) and [handoff.md](../../handoff.md) for the
+See [Rendering](../Rendering.md#mission-2-rendering-investigation) for the
 investigation and test limitations, and [Upstream notes](../UpstreamNotes.md)
 for possible SDK submissions.
 

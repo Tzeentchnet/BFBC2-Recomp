@@ -510,7 +510,9 @@ slot (layouts in [FileFormats](../FileFormats.md#materials-and-shaders)).
 [`shader_database_survey.py`](../../scripts/research/shader_database_survey.py)
 prints them per entry, and
 [`xenos_disasm.cpp`](../../scripts/research/xenos_disasm.cpp) disassembles
-the microcode with the SDK's `Shader::AnalyzeUcode`.
+the microcode with the SDK's `Shader::AnalyzeUcode`. For a vertex shader, pass
+`vertex` as the second argument. The tool then fills in the fetch strides, which
+are zero in the database and make the SDK stop with an assertion.
 
 **Slot mapping.** A program's texture slot is its pixel shader's sampler
 register, which the microcode fetches as the texture fetch constant of the
@@ -641,15 +643,31 @@ and the launchers gained `-StickScript` to walk and aim after the SP_02
 intro skip. The mission-2 start pocket is closed: the player stops about 17
 units from the start at (233.76, 174.70, -162.97). Aimed from there at the
 wall cluster near (214, 159, -318), the guest's walls are hidden behind the
-forest, so the layered decode is still unverified against a guest frame.
-Details and calibration are in the handoff.
+forest, so the layered decode was still unverified against a guest frame. A
+[survey session](./Testing.md#survey-session) in SP_04 later showed the walls.
+
+Stick values for `-StickScript`, measured in a debug build at that spot. Positive
+`rx` turns right and negative `ry` looks down:
+
+| Step | Effect |
+| --- | --- |
+| `rx=24000@200` | Turns about 4.6 degrees |
+| `rx=24000@300` | Turns about 6.2 degrees |
+| `rx=32767@1000` | Turns about 180 degrees; the game speeds the turn up |
+| `ry=-24000@200` | Looks down about 3.3 degrees |
+| `ry=-24000@300` | Looks down about 5.5 degrees |
+
+Use several short steps with a pause between them, such as
+`rx=24000@300;@1500;rx=24000@300`, not one long one.
 
 SP_04 places 195 BuildingBlocks with the same SnowStones shaders. Its
 meshes list several compiled shader sets, so the resolver now honors each
 placement's `MeshShaderSet` from `StaticModelGroupMemberData.SpawnDatas`,
 matched through the group havok asset's `Enums` array. SP_04 then resolves
 5 decoded subsets, like SP_02. The SP_04 opening (`CS_26 - Intro`) is
-skipped automatically; its helicopter ride has not yet shown the walls.
+skipped automatically. Its helicopter ride is a poor viewpoint: it faces away
+from the walls until about 94 seconds after the skip, the right stick barely
+moves the turret, and a gunner who does nothing can be killed before that.
 
 ### World-to-clip camera layouts
 

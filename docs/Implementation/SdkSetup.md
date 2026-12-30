@@ -73,8 +73,53 @@ Two cases still stop it:
 - An `index.lock` left by a git process that was stopped. Git names the file.
   Delete it only when no git process is running, then run the script again.
 
-Regenerate a patch only against the tree that the patches before it produce;
-see [SDK reproducibility](./NativeRenderingPlan.md#sdk-reproducibility).
+### Change an SDK patch
+
+An initialized SDK always shows local changes in `git status`, because the
+patches are applied but not committed. Do not reset it and do not commit the
+submodule.
+
+A patch must be generated against the tree that the patches before it produce.
+A temporary index does that without touching the files. Edit the files in
+`third_party\rexglue-sdk` first, then run this from the repository root:
+
+```powershell
+$sdk = "third_party/rexglue-sdk"
+$name = "rexglue-xam-content-root-name.patch"   # the patch to change
+$files = "src/kernel/xam/xam_content.cpp"       # every file that it changes
+$series = Select-String .\scripts\Initialize-Sdk.ps1 `
+  -Pattern '^\s+"(rexglue-[\w-]+\.patch)" =' |
+  ForEach-Object { $_.Matches[0].Groups[1].Value }
+
+$env:GIT_INDEX_FILE = "$env:TEMP\bfbc2-sdk.index"
+git -C $sdk read-tree HEAD
+foreach ($patch in $series) {
+  if ($patch -eq $name) { break }
+  git -C $sdk apply --cached --ignore-space-change "$PWD/patches/$patch"
+}
+git -C $sdk diff --output="$PWD/patches/$name" -- $files
+
+# Check: the whole series must reproduce the working files.
+git -C $sdk read-tree HEAD
+foreach ($patch in $series) {
+  git -C $sdk apply --cached --ignore-space-change "$PWD/patches/$patch"
+}
+git -C $sdk diff --stat
+Remove-Item Env:GIT_INDEX_FILE
+```
+
+- The last command may list only `thirdparty/imgui` and `thirdparty/sdl3`, which
+  have patches of their own.
+- Some patches start with a few lines that explain them. The new file does not
+  have them, so copy them back.
+- This works as written for a patch whose files no later patch changes.
+  Otherwise the new patch also picks up the later changes. Remove those by hand,
+  and run the check again.
+- Add a new patch at the end of the list in
+  [Initialize-Sdk.ps1](../../scripts/Initialize-Sdk.ps1).
+
+[SDK reproducibility](./NativeRenderingPlan.md#sdk-reproducibility) describes
+what went wrong before this was done consistently.
 
 ## Extract the disc
 
@@ -105,6 +150,20 @@ cmake --build --preset win-amd64-debug
 
 Generated C++ remains local because it is derived from the user-supplied game
 binary. See the [README](../../README.md#running) for launch instructions.
+
+### Every build compiles the whole SDK again
+
+If each build repeats about 220 steps and Ninja prints
+`warning: premature end of file; recovering`, its dependency log is damaged,
+usually because a build was killed. Ninja then loses every new entry again at
+the next start. To repair it:
+
+1. Make a copy of `.ninja_deps` and `.ninja_log` in the build folder, for example
+   `out\build\win-amd64-debug`.
+2. Run `ninja -t recompact` in that folder.
+3. Build once more. That build is still long; the next one is short again.
+
+`ninja -n` always reports `Re-running CMake`. That is not the cause.
 
 ## Package a release
 

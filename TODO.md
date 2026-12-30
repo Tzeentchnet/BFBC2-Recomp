@@ -1,6 +1,6 @@
 # TODO
 
-Last updated: 2026-12-29
+Last updated: 2026-12-30
 
 Open work on the two optional renderers. Both are off by default, so nothing here
 affects normal play:
@@ -221,8 +221,9 @@ Waits for an ARM64 Windows PC and a Linux PC. It blocks nothing.
 ## Native renderer
 
 The design, results and numbered findings are in the
-[native rendering plan](docs/Implementation/NativeRenderingPlan.md). The working
-notes are in [handoff.md](handoff.md) under "Native renderer track".
+[native rendering plan](docs/Implementation/NativeRenderingPlan.md). How to run and
+inspect it is in
+[Testing](docs/Implementation/Testing.md#native-static-renderer-smoke-test).
 
 ### Where it stands
 

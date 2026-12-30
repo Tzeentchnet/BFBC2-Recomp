@@ -167,6 +167,7 @@ This mode is for renderer bring-up, not normal play or performance claims.
 - [Local PC texture overrides](docs/Implementation/TextureOverrides.md)
 - [Open work on the optional renderers](TODO.md)
 - [Known issues](docs/Implementation/KnownIssues.md)
+- [Reverse-engineering notes](docs/Implementation/ResearchNotes.md)
 - [Architecture](docs/Architecture.md) | [Rendering](docs/Rendering.md) |
   [File formats](docs/FileFormats.md) | [Networking](docs/Networking.md)
 - [Upstream SDK notes](docs/UpstreamNotes.md) |

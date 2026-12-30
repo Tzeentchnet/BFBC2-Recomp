@@ -675,6 +675,36 @@ correct run reports the main pass on the 1280-pitch `000C0000`/`000102D0`
 target, with projection scale `(1.3547, 2.4083)`. The log must contain no
 `stale snapshot` warning.
 
+### Survey session
+
+To look at a certain place, play there yourself and capture it. This is faster
+than scripting the sticks:
+
+```powershell
+.\scripts\Start-SurveySession.ps1 -Level SP_04 `
+  -Target "-165,507,480" -TargetLabel "BuildingBlocks walls"
+```
+
+The panel at the top left shows your position, the distance to the target, and
+how far to turn and look.
+
+- **F7** switches the native layer between half transparent, off, and opaque.
+- **F8** captures the view. Hold still for about eight seconds. It writes
+  `constants-capture-N.bin` and the pictures `capture-N-overlay.png`,
+  `capture-N-guest.png` and `capture-N-native.png` to `out\runs\survey-<run>`.
+- Close the game window to finish.
+
+SP_02 and SP_04 are supported. In the pictures, the native layer has no terrain
+and does not test the depth of the emulated picture, so walls that should be
+hidden show through.
+
+For unattended runs, `-StickScript` on the test launchers plays timed stick,
+trigger and button steps after the opening skip. For example,
+`"ly=32767@8000;@2000;rx=24000@300"` walks for eight seconds, waits two, and turns
+right. The format is described in
+[bfbc2_stick_script.h](../../src/bfbc2_stick_script.h), and measured values are in
+the [guest view attempt](./NativeRenderingPlan.md#guest-view-attempt).
+
 ### Draw coverage
 
 Draw coverage runs whenever native rendering is enabled. With
