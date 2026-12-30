@@ -133,22 +133,56 @@ recommended quality presets. The parser can also create tables for unknown
 categories, so a successful launch after adding a line is not proof that the
 game uses it.
 
+### Which setting names exist
+
+`Game.xex` keeps a table of its classes and their members, including the
+settings classes. A setting line can only do something if its name is in that
+table. The category is the class name without `Settings`; `Render` stands for
+`GameRenderSettings`. The names below were read from the executable on
+2026-12-29. That a name exists does not prove that the released game still acts
+on it, so treat every value as untested unless the table above lists it.
+
+| Purpose | Settings (type) |
+| --- | --- |
+| View | `Render.ForceFov`, `Render.ViewDistance`, `Render.NearPlane` (float) |
+| Mesh detail | `Render.EdgeModelLodScale`, `Render.EdgeModelScreenAreaScale`, `WorldRender.MinScreenArea`, `EmitterSystem.MinScreenArea` (float); `Render.EdgeModelForceLod` (integer) |
+| Terrain detail | `VisualTerrain.GeometryLodScale` (float), `VisualTerrain.ForceGeometryLodLevel` (integer) |
+| Grass | `VisualTerrain.UndergrowthDensityScale`, `VisualTerrain.UndergrowthCellSize` (float); `VisualTerrain.UndergrowthForceCellSideCount` (integer) |
+| Trees | `Overgrowth.GlobalLodScale` (float), `Overgrowth.HiLodEnable` (Boolean), `Overgrowth.HiQualityLod`, `Overgrowth.ShadowMaxLod` (integer) |
+| Shadows | `WorldRender.ShadowmapWidth`, `WorldRender.ShadowmapHeight`, `WorldRender.ShadowmapSliceCount` (integer); `WorldRender.ShadowmapViewDistance`, `WorldRender.ShadowMinScreenArea` (float) |
+| Antialiasing | `Render.MultisampleCount`, `WorldRender.MultisampleCount` (integer) |
+| Passes | `WorldRender.FogEnable`, `WorldRender.TonemapEnable`, `Render.BlurEnable`, `Render.EmittersEnable`, `EmitterSystem.QuadHalfResEnable` (Boolean) |
+| Interface and input | `Client.IsHudDisabled`, `Client.DisableHudMovies`, `Client.UseMouseAndKeyboardSystem` (Boolean); `Client.PcMouseSensitivity` (float) |
+
+Shadow map size and antialiasing change render targets. The console's 10 MiB
+render memory and the recompilation's handling of it may not cope with other
+values.
+
+Some lines in the stock `Game.cfg` have no effect in this executable, because
+the names do not occur in it at all: `Client.IsBlurEnabled`,
+`Render.SimpleShaderEnable`, `Render.DrawEdgeModelsEnable`,
+`VisualTerrain.UndergrowthCellSideCount`, `VisualTerrain.CullJobEnable`,
+`VisualTerrain.BuildJobEnable`, and `VisualTerrain.DynamicMaskTileCount`. The
+nearest existing names are `Render.BlurEnable`, `Render.EdgeModelsEnable`, and
+`VisualTerrain.UndergrowthForceCellSideCount`.
+
 The stock Xbox configuration also lists the following controls. Their effects
 when changed have not been verified:
 
 | Stock setting | Xbox configuration value |
 | --- | --- |
 | `Overgrowth.HiLodEnable` | `false` |
-| `VisualTerrain.UndergrowthEnable`, `VisualTerrain.UndergrowthCellSideCount` | `true`, `7` |
+| `VisualTerrain.UndergrowthEnable` | `true` |
 | `VisualTerrain.UndergrowthCastShadowsEnable` | `1` |
 | `WorldRender.MinScreenArea`, `WorldRender.MaxPointLightCount` | `0.015`, `1` |
 | `Render.ShadowsEnable`, `Render.NiceShadowsEnable` | `true`, `1` |
 | `Render.SkipMipmapCount` | `0` |
 | `Render.DecalsEnable`, `Render.BlurEnable`, `Render.ForegroundBlurEnable` | `1`, `1`, `1` |
 
-Names such as `WorldViewDistance` and `LodDistanceScale` occur in weather asset
-metadata, but have not been established as ordinary settings-file controls.
-Do not assume options from the PC executable or unrelated games work here.
+`WorldViewDistance` and `LodDistanceScale` are not settings. They are members of
+`WeatherSystemState`, which the game fills from each level's weather data, so a
+settings line cannot change them. Do not assume options from the PC executable
+or unrelated games work here.
 
 ### Try the observed values in an isolated file
 

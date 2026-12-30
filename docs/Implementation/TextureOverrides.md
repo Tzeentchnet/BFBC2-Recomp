@@ -116,6 +116,11 @@ requested and uses the original textures.
   such weapon discoloration to the replacement path; the existing rendering
   issue remains under investigation.
 
+- Checked on 2026-12-29 with BC2_Blender 0.10.0 (`9f56766`): the exporter loads
+  the plugin, and the Xbox identities of the seven example textures equal those
+  of the existing pack. The PC half was not run again, because no PC
+  installation was available.
+
 ## Performance observations
 
 - In one enabled/disabled pair, successive 600-present averages were

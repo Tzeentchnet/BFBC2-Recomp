@@ -64,8 +64,11 @@ overlap with monitored formation data across approximately 363,000
 notifications, with one skipped event; it did not cover all memory ranges.
 Changing local pathfinding, disabling server jobs, and experimenting with bad
 goal rejection, trace-line fallback, and search radii did not restore movement.
-The `Order.` category for some of those settings was not verified, so those
-commands may have been ignored.
+The goal rejection, trace-line, and search radius lines had nothing to change:
+`RejectBadGoals`, `UseTraceLineFallback`, `FindNearestSearchRadius`, and
+`FindNearestDistMax` are not settings in `Game.xex`. They belong to
+`NavigationConstantData`, which the game loads from `AI/Settings.dbx`. Any
+`Order.` lines left in `XenonGameSettings.cfg` from those tests can be removed.
 
 ## Intermittent mission 2 rendering defects
 

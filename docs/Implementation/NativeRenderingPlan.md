@@ -37,9 +37,9 @@ the source of most of the risks below.
 | 3 | Emulated SP_02 baseline | Mostly done | The draw observer reports render-target, viewport, shader, and index-buffer identity. An opt-in per-pass census and a one-frame constant dump identify the main-scene, shadow, half-resolution, and post passes and the camera layout. Resolve and texture-fetch identity are not captured. |
 | 4 | Diagnostic launch mode | Done | `Start-NativeRenderingTest.ps1`, with launcher tests for explicit opt-in and invalid modes. |
 | 5 | Lifecycle shell | Done (D3D12) | Registration, unregistration with callback drain, and output transitions. The diagnostic pattern replaces, rather than overlays, the output. |
-| 6 | Frame capture and publication | Deviated | Snapshots are published at a command-processor swap that is ordered with draws. The camera comes from the main-scene pass's per-object constants `c0-c12`. Static instances still come from level DBX data rather than Frostbite hooks. See findings 3-5. |
+| 6 | Frame capture and publication | Deviated | Snapshots are published at a command-processor swap that is ordered with draws. The camera comes from the main-scene pass's per-object constants `c0-c12` (vegetation shaders, see the [correction](#layout-names-corrected-2026-12-29)). Static instances still come from level DBX data rather than Frostbite hooks. See findings 3-5. |
 | 7 | Runtime format core | Done | FbRB, DBX, and gzip layers in flat `src/bfbc2_*` files rather than `src/formats/`. |
-| 8 | Static asset subset | Partial | Rigid MeshData and BC1/BC2/BC3 textures. BC5 and some mesh declarations are reported as unsupported. |
+| 8 | Static asset subset | Partial | Rigid MeshData and BC1/BC2/BC3 textures. Normal maps in formats 19 and 20, which the code calls BC5 although they are BC3, and some mesh declarations are reported as unsupported. |
 | 9 | Fence-gated content store | Mostly done | Bounded workers, versioned derived cache, and decoded/archive eviction. GPU resources are never evicted. See finding 6. |
 | 10 | D3D12 static slice | Partial | `static` draws only the placements the guest drew in its main pass, and yields any frame with an unresolved required placement or a substitute or layered material (`substitute-material`). Two decoded BuildingBlocks layered materials are rendered; the other layered props are not, so no strict SP_02 frame is native. |
 | 11 | Fallback, diagnostics, A/B | Started | An `overlay` mode blends the native scene over the emulated output. Per-frame draw coverage and clip agreement are logged. `static` counts yields per reason and the longest native streak. The opt-in `bfbc2_native_render_allow_substitute_materials` relaxation renders substitute frames anyway and counts them as `substituted`. Unresolved materials are logged with their candidate textures. There is still no live toggle or paired capture. |
@@ -167,7 +167,9 @@ Smaller items:
 - `LoadStaticScene` reads the full level payload synchronously at startup, and
   the content store reads it again.
 - Back-face culling is disabled and textures use `_UNORM` formats. Winding and
-  color space have not been checked against emulated output.
+  color space have not been checked against emulated output. The files answer
+  both: front faces are [counter-clockwise](../FileFormats.md#coordinates), and a
+  [texture flag](../FileFormats.md#textures) marks sRGB color.
 
 ### Investigation options
 
@@ -235,6 +237,24 @@ Steady-state frames contain about 2,510 draws in about 50 groups:
 Smaller groups at pitches of 80-640 form a mip-chain-like sequence of
 single-quad draws. The roles in the table are inferred from targets and
 viewports, not traced to Frostbite code.
+
+#### Layout names, corrected 2026-12-29
+
+The shader databases name the constants, which corrects some terms used in this
+document. The measurements stand.
+
+- The "per-object layout" (`c8-c11` view, `c12` eye) belongs only to vegetation
+  shaders. Weapon shaders do not use it, so the weapon cluster and the weapon's
+  field of view described below are not proven by it.
+- The "second main-target group" uses the layout of ordinary static objects:
+  `c0-c3` object-to-clip, `c4-c6` world, and the eye in `c8`.
+- `c188-c195` belong to particle shaders, which is why other draws leave them at
+  zero.
+- Layout A below is `viewProjMatrix` and `cameraPos` of weapons, characters,
+  vehicles, terrain, and particles. Layout B belongs to instanced objects, and its
+  `c8` holds the index count and start.
+
+See [engine constants](../FileFormats.md#engine-constants) for the full list.
 
 Camera findings:
 
@@ -475,10 +495,10 @@ Two windowed SP_02 D3D12 runs on 2026-11-02 (140 seconds each):
   the Boulder as the green fallback checker.
 
 No strict SP_02 frame can be native until layered materials are rendered.
-The shader database's parameter blocks list only a slot index and path per
-texture, with no sampler or parameter names, so the layer and channel
-mapping must come from the Xenon pixel shader or the guest's per-draw
-texture-fetch constants. The next section decodes it from the pixel shader.
+The texture records in the shader database's parameter blocks list only a slot
+index and path, so the layer and channel mapping must come from the Xenon pixel
+shader or the guest's per-draw texture-fetch constants. The pixel shader's
+constant table names many samplers by role, such as `sampler_OcclusionTexture`. The next section decodes it from the pixel shader.
 
 ### Layered material decode
 
@@ -644,9 +664,9 @@ view found two more layouts, both carrying world-to-clip rows and the eye:
 | A | c0-c3 | c4.xyz | `BA255752A90AEE0E`, `774B76EF88B3F90A`, `8D409C5AC74EBA62` |
 | B | c4-c7 (c0-c3 a translation, c8 = 78) | c9.xyz | `AFC60441E8A3DB1F`, `40F9BEF0C3D3E737` |
 
-The same eye is also in c257-c259. Object-to-clip rows of translated
-objects split into a rigid view too, but their eye is relative to the
-object and appears in no register. So
+The same eye is also in c257, which is `cameraPos` in pixel shaders.
+Object-to-clip rows of translated objects split into a rigid view too, but
+their eye is relative to the object. So
 `DecodeXenosViewProjectionCameraConstants` splits the rows (x/y scales from
 rows 0-1, view z from -row 3, row 2 limited to view z plus a constant,
 right-handed) and requires the split eye to equal the eye constant within

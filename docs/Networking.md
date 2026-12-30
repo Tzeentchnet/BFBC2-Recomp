@@ -1,6 +1,6 @@
 # Networking
 
-Last verified: 2026-10-31
+Last verified: 2026-12-29
 
 This document describes the network surface imported by `Game.xex`, the
 current ReXGlue compatibility behavior, and a safe path toward offline, LAN,
@@ -130,9 +130,54 @@ combination of:
 - Presence and invites.
 - Potential telemetry or service-status requests.
 
-Those endpoints and message formats have not been mapped in this project.
-Nothing should silently contact legacy or third-party endpoints during
-bring-up.
+The message formats have not been mapped in this project. Nothing should
+silently contact legacy or third-party endpoints during bring-up.
+
+### What the Xbox files show
+
+These facts come from strings and imports in `Game.xex` and from
+`dist/xenon/config.zz`, read on 2026-12-29. They show what the game contains,
+not that a code path runs or works.
+
+- The back end is EA's Plasma. The executable names the two Plasma services,
+  FESL (`fesl.ea.com`) and Theater (`theaterIp`, `theaterPort`), and the
+  Plasma lists of friends, recent players, muted players, and blocked players.
+- It also names a store and a configuration path on `easo.ea.com`, a telemetry
+  token, and the setting `Client.DisableTelemetry`.
+- Game connections use a challenge handshake ("Send Challenge", "Challenge
+  Failed!"). Reasons for a refusal include "wrong protocol version", "wrong
+  title version", "server is full", and "banned".
+- Plasma's LAN broadcast code is present ("GMLAN: Cannot bind to broadcast
+  port"). Whether the Xbox game ever starts it is unknown.
+- Both client and server settings are present, including `Client.ServerIp` and
+  `Client.IsInternetSimulationEnabled`.
+
+`GameSettings.cfg` inside `config.zz`, which is a ZIP archive, sets:
+
+| Setting | Value |
+| --- | --- |
+| `Network.Version` | `RETAIL511266` |
+| `Network.ProtocolVersion` | `54` |
+| `Network.TitleId` | `6` |
+| `Network.ClientPort` | `1001` |
+| `Network.ServerPort` | `1003` |
+| `Network.MaxClientCount` | `24` |
+
+### What is known about the PC version
+
+The [`bfbc2-tool-suite` network specification](https://github.com/mathewsbinny/bfbc2-tool-suite/blob/1dbf2fc7e0a6fc7a345bdb6a106fda2a00bff8aa/spec/engine/network.md)
+describes the PC client. Use it as a list of things to look for, not as a
+description of the Xbox game:
+
+- The game's own transport is UDP. TCP and TLS belong to the back end
+  (`NET-TRN-2`).
+- The client signs in to FESL first and gets the Theater address from it
+  (`NET-ONL-1`).
+- A local match runs the server in the same process and opens no sockets
+  (`NET-SES-2`, `NET-SES-4`).
+- A client can join a server by address through `Client.ServerIp`
+  (`NET-SRV-3`). If the Xbox game does the same, this is the shortest way to a
+  LAN test.
 
 ## Why Windows may show a firewall prompt
 

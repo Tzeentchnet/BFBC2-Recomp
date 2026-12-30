@@ -271,7 +271,11 @@ Checked 2026-12-29. None has something to take over now:
 - **bfbc2-tool-suite:** now written in Rust, 1,749 commits past the version we
   took file format knowledge from. It has a specification of the formats, an
   XMA2 decoder and a shader translator checked against BFBC2's Xbox shaders. It
-  is a reference for texture and shader work, not a dependency.
+  is a reference for texture and shader work, not a dependency. Commit
+  `1dbf2fc` was used to audit [File formats](./FileFormats.md#sources).
+- **BC2_Blender:** our own importer, version 0.10.0. It reads PC, Xbox 360 and
+  Battlefield 1943 files, and its format notes were used in the same audit. It
+  is GPL-3.0-or-later, so none of its code may be copied into this repository.
 - **shiftglue-sdk and pinyon-shift:** active Vulkan work, specific to Forza. The
   way they prepare pipelines before play (`bff64c34`) is a useful example for the
   shader preparation that the official build still lacks.

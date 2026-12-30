@@ -1,6 +1,6 @@
 # Rendering
 
-Last verified: 2026-11-02
+Last verified: 2026-12-29
 
 This document describes the emulated reference renderer and the first
 BFBC2-specific native diagnostic slice using ReXGlue's
@@ -65,13 +65,17 @@ check, and yields the rest to emulation. All three modes currently:
   the camera from the main-scene pass: the largest pass with a decoded
   camera, color writes, and depth testing, preferring the frontbuffer-width
   target. A frame without such a pass has no camera.
-- Decodes the camera from BFBC2's per-object vertex constants: `c0-c3`
+- Decodes the camera from the constants of BFBC2's vegetation shaders: `c0-c3`
   object-to-world, `c4-c7` object-to-clip, `c8-c11` world-to-view, and
-  `c12` eye position. The view and x/y projection scales come from the
-  guest. Depth uses a native infinite-far projection, because the guest
-  varies its depth mapping between the weapon pass, the scene pass, and
-  individual objects. The `c188-c195` block decodes only in the first
-  gameplay frames and is a fallback.
+  `c12` eye position. Other shaders use other registers; see
+  [engine constants](./FileFormats.md#engine-constants). If no tree or bush is
+  drawn, the two world-to-clip layouts described in the
+  [native rendering plan](./Implementation/NativeRenderingPlan.md#world-to-clip-camera-layouts)
+  supply the camera. The view and x/y projection scales come from the guest.
+  Depth uses a native infinite-far projection, because the guest varies its
+  depth mapping between passes and individual objects. The `c188-c195` block
+  belongs to particle shaders. It decodes only in the first gameplay frames and
+  is a fallback.
 - Reconstructs 285 SP_02 rigid instances from three static groups using
   16 unique meshes.
 - Measures draw coverage. Guest draws are matched to placed meshes by a hash
@@ -468,7 +472,8 @@ shader translator:
 
 1. Resolve mesh shader-set and texture references through DBX.
 2. Classify common opaque, alpha-tested, transparent, terrain, water, and
-   vegetation materials.
+   vegetation materials. The shader database stores the
+   [render state](./FileFormats.md#programs-and-render-states) of every program.
 3. Map known texture semantics to a small native shader family.
 4. Preserve unknown parameters for diagnostics.
 5. Fall back when a material class is unsupported.
@@ -478,12 +483,10 @@ microcode is not required for the first native scene.
 
 ## Coordinate and geometry validation
 
-Public PC tools contain multiple coordinate and winding workarounds. The native
-renderer and Blender importer should share one tested transform policy:
+The world is right-handed with Y up, and front faces are counter-clockwise; see
+[coordinates](./FileFormats.md#coordinates). For the native renderer:
 
-- Define Frostbite world handedness and up axis.
-- Define Blender and nrhi conversion matrices explicitly.
-- Validate against known map landmarks.
+- Define the nrhi conversion matrix explicitly.
 - Check front-face winding after conversion.
 - Compare bounding boxes with guest draw data.
 - Preserve source transforms for diagnostics.

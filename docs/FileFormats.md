@@ -1,11 +1,14 @@
 # File formats
 
-Last verified: 2026-11-02
+Last verified: 2026-12-29
 
-This document records the current Frostbite 1.5 file-format findings for the
-Xbox 360 release of Battlefield: Bad Company 2 and relates them to public PC
-tooling. Its main purpose is to guide a future standalone format library and
-Blender importer.
+This document describes the file formats of the Xbox 360 release of
+Battlefield: Bad Company 2, as far as this project needs them: for the runtime,
+the native renderer, and the offline tools. For importing assets into Blender,
+use [BC2_Blender](https://github.com/Tzeentchnet/BC2_Blender).
+
+Unless stated otherwise, a statement was checked on every resource of its type
+on the disc, and numbers are big-endian.
 
 Related documents:
 
@@ -15,27 +18,26 @@ Related documents:
 
 ## Evidence labels
 
-Statements in this document use the following confidence levels:
+- **Verified locally**: checked on the supported Xbox 360 extraction.
+- **Reported**: described by one of the [sources](#sources), usually for the PC
+  version, and not checked on Xbox files.
+- **Unknown**: insufficient evidence. Preserve the bytes and do not guess.
 
-- **Verified locally**: observed directly in the supported Xbox 360 extraction.
-- **Verified in public tooling**: implemented or documented by the referenced
-  PC tools.
-- **Candidate**: strongly suggested by matching layouts, but still needs
-  broader corpus tests.
-- **Unknown**: insufficient evidence; preserve bytes and avoid assumptions.
+## Sources
 
-## Compatibility objective
+| Source | Covers | License |
+| --- | --- | --- |
+| [bfbc2-tool-suite](https://github.com/mathewsbinny/bfbc2-tool-suite/tree/1dbf2fc7e0a6fc7a345bdb6a106fda2a00bff8aa/spec) at `1dbf2fc` | A specification with numbered rules such as `DBX-HDR-1`, for almost every file type. Each rule names the platforms it covers and how well it is proven. Its engine chapters describe the PC executable | MIT |
+| [BC2_Blender](https://github.com/Tzeentchnet/BC2_Blender/tree/9f56766c4c015013c20fc73f8a5638e1d915e25e/docs) 0.10.0 at `9f56766` | Meshes, textures, terrain, weather, shaders, and animation of the PC version and Battlefield 1943, and part of the Xbox 360 version | GPL-3.0-or-later |
+| [Powback's map editor](https://github.com/Powback/Bad-Company-2-Map-Editor/tree/9dd166eecd937392c43a1f9ef88e959438129ab7) at `9dd166e` | Early PC work on FbRB, DBX, and MeshData | None stated |
+| [FBOneTools](https://github.com/AnirohDev/FBOneTools) | FbRB and DBX editing, and some console conversion | GPL-3.0 |
 
-The importer should share as much structure as possible with the PC version:
+Rule names in this document refer to the tool suite. Facts may be taken from all
+of these, but code only from the MIT-licensed tool suite, with its
+[notice](../THIRD_PARTY_NOTICES.txt).
 
-1. Use one `FbRB` archive reader and DBX object model.
-2. Normalize platform differences through explicit endian and payload codecs.
-3. Expose one platform-neutral scene and asset representation to Blender.
-4. Keep Xbox-specific texture tiling, shader payloads, and other GPU details
-   behind decoder interfaces.
-
-This lets public PC projects remain useful without incorrectly assuming that a
-PC GPU payload can be consumed unchanged on Xbox 360 data.
+Both main sources were compared with the Xbox files on 2026-12-29. Where they
+disagreed with each other, the text below follows the files.
 
 ## Extracted Xbox 360 corpus
 
@@ -44,171 +46,184 @@ The supported disc extraction contains 693 files:
 | Outer file type | Count | Purpose |
 | --- | ---: | --- |
 | `.fbrb` | 630 | Frostbite resource bundle archive |
-| `.res` | 28 | Loose resource payloads, mostly movies plus one heightmap |
-| `.hpd` | 25 | AI path data |
+| `.res` | 28 | 27 movies and one height map; see [loose files](#loose-files) |
+| `.hpd` | 25 | AI navigation data |
 | `.xex` | 3 | Default, Splash, and Game executables |
 | `.manifest` | 1 | Xbox system update manifest |
 | `.mft` | 1 | Game package/bundle mapping |
-| `.zz` | 1 | Compressed/configuration container |
-| Extensionless | 4 | Package/update metadata |
+| `.zz` | 1 | ZIP archive with the game's configuration |
+| Extensionless | 4 | Bundle list, and signed Xbox packages |
 
-The 630 Xbox archives contain 384,241 metadata entries:
+The 630 archives contain 384,241 entries. 251,251 are active and 132,990 are
+tombstones. 619 payload sections are gzip-compressed and 11 are stored.
 
-- 251,251 entries have a nonzero not-deleted flag.
-- 132,990 entries are tombstones/deleted records.
-- All 630 metadata headers report version `2`.
-- 619 payload sections are gzip-compressed.
-- 11 payload sections are stored uncompressed.
-- Every archive parsed with the format described below.
-
-Two stored on-demand archives contain a retail metadata inconsistency:
-`ondemand_awards-00.fbrb` and `ondemand_sounds-00.fbrb` under-report their
-payload size by exactly 64 bytes. In both files the final active entry ends at
-the physical end of the stored payload. The reader accepts only this narrow
-combination; it does not generally trust entry ranges beyond the declared
-size.
-
-Embedded original extensions, including tombstones:
+Active entries by original extension:
 
 | Extension | Entries |
 | --- | ---: |
-| `.res` | 251,136 |
-| `.dbx` | 133,079 |
+| `.res` | 181,538 |
+| `.dbx` | 69,687 |
 | `.bin` | 25 |
 | `.dbmanifest` | 1 |
 
+A path has the same content in every archive that holds it, apart from the
+[`RES` header](#res-header), and always the same type. A path is therefore a
+safe cache key across archives. Streamed sounds were not compared.
+
 ## FbRB archives
 
-Status: **Verified locally** and **verified in public PC tooling**.
-
-Xbox archives use the same outer `FbRB` version 2 envelope documented by
-Powback's PC extractor.
+Status: **Verified locally**, all 630 archives.
 
 ### Archive header
-
-All integer fields in the archive metadata are big-endian.
 
 | Offset | Size | Field |
 | ---: | ---: | --- |
 | `0x00` | 4 | ASCII magic `FbRB` |
-| `0x04` | 4 | Compressed metadata size |
+| `0x04` | 4 | Stored size of the metadata |
 | `0x08` | variable | Gzip-compressed metadata, optionally zero-padded |
 | after metadata | variable | Payload, optionally gzip-compressed |
+
+Two archives, `ondemand_awards-00.fbrb` and `ondemand_sounds-00.fbrb`, pad the
+metadata so that the payload starts at a multiple of 4,096 bytes.
 
 ### Decompressed metadata
 
 | Field | Size | Meaning |
 | --- | ---: | --- |
-| Version | 4 | `2` in every inspected Xbox archive |
+| Version | 4 | Always `2` |
 | String-table size | 4 | Byte length of the string table |
-| String table | variable | NUL-terminated paths and resource type names |
+| String table | variable | NUL-terminated ASCII paths and resource type names |
 | File count | 4 | Number of 24-byte entries |
-| File entries | `count * 24` | Six big-endian `u32` values per entry |
+| File entries | `count * 24` | Six `u32` values per entry |
 | Payload-compressed flag | 1 | `1` for gzip, `0` for stored |
-| Uncompressed payload size | 4 | Expected payload size after decompression |
+| Payload size | 4 | Offset of the last active entry plus its unwrapped size |
 
 Each 24-byte file entry contains:
 
 1. Path offset relative to the string table.
-2. Not-deleted flag (`0x00000000` or normally `0x00010000`).
+2. Active flag: `0x00010000`, or `0` for a tombstone.
 3. Offset into the uncompressed payload.
-4. Payload size.
-5. Alternate payload size.
+4. Size in the payload.
+5. Unwrapped size: the size without the [`RES` header](#res-header).
 6. Resource-type offset relative to the string table.
 
-The alternate size normally matches the payload size. Tools must preserve it
-because public tooling reports at least one exception.
+A tombstone has the type `*deleted*` and both sizes 0.
+
+Sizes 4 and 5 differ only in the 1,130 entries that start with a `RES` header,
+and then by 64. Earlier versions of this document called the payload size of two
+archives a retail error of 64 bytes. It is not an error: their last entry has a
+`RES` header, and the payload size counts the unwrapped size.
+
+Active ranges ascend and never overlap. They are contiguous except in three
+stored archives, which fill the gaps with `0xBF`: `ondemand_awards`,
+`ondemand_sounds`, and `build_overlay`. Entries have no checksum of their own.
+
+### `RES` header
+
+Some resources start with a 64-byte header that names their type: 888 award
+textures in `ondemand_awards`, 205 sounds in `ondemand_sounds`, 37 font textures
+in `build_overlay`, and the loose movies. Skip it before decoding.
+
+| Offset | Size | Meaning |
+| ---: | ---: | --- |
+| 0 | 3 | ASCII `RES` |
+| 3 | 1 | `2` |
+| 4 | 52 | Resource type, zero-padded |
+| 56 | 4 | Size without this header, **little-endian**; 0 in loose movies |
+| 60 | 4 | The same size again, **little-endian** |
 
 ### Extraction names
 
-Original archive entries generally use `.res`, `.dbx`, `.bin`, or
-`.dbmanifest`. The `.res` extension alone does not identify the resource
-schema. The metadata's resource-type string does.
-
-A lossless extractor should therefore map:
+The `.res` extension does not identify the schema. The type name in the metadata
+does. A lossless extractor should therefore map:
 
 ```text
 Objects/.../Model_Mesh_lod0_data.res + type MeshData
     -> Objects/.../Model_Mesh_lod0_data.meshdata
 ```
 
-Deleted entries and `<non-resource>` entries also need explicit representation
-so repacking does not lose metadata.
+The type `<non-resource>` is common. It marks every DBX file, 34,994 streamed
+sounds, the text tables, and the database manifest.
 
 ### Reader requirements
 
-- Index archives without decompressing every payload.
-- Decompress payloads lazily.
-- Validate every path/type offset against the string table.
-- Validate `payload_offset + payload_size`.
-- Preserve duplicate paths and tombstones.
-- Do not trust the alternate size as an allocation bound.
-- Support archives larger than 2 GiB in APIs even though the inspected largest
-  archive is about 656 MB.
+- Index archives without decompressing every payload, and decompress lazily.
+- Validate every path and type offset against the string table.
+- Validate `payload_offset + payload_size`. Allow for the last entry's `RES`
+  header, which the payload size leaves out.
+- Preserve tombstones. No archive lists a path twice, but handle it anyway.
+- Do not trust the unwrapped size as an allocation bound.
+- Support archives larger than 2 GiB in APIs, even though the largest is about
+  656 MB.
 
-Metadata decompression accepts zero bytes after the complete gzip member
-because retail metadata regions may be padded. Payload decompression is
-otherwise strict about CRC, stream termination, and expected output size.
-Logical package overlays may concatenate complete gzip members from multiple
-physical sources; the payload reader therefore supports concatenated members.
-For stored payloads, bytes beyond the declared logical size must be zero
-padding unless the exact 64-byte retail correction described above applies.
+Metadata decompression accepts zero bytes after the complete gzip member.
+Payload decompression is otherwise strict about CRC, stream termination, and
+expected output size. The project's own
+[package overlays](#package-manifest-and-loose-files) concatenate complete gzip
+members from several files, so the payload reader supports that too.
 
 ## DBX object graphs
 
-Status: **Verified in public PC tooling**; the Xbox corpus contains 133,079 DBX
-entries in the same archive namespace.
+Status: **Verified locally**. The grammar below reads all 40,162 different DBX
+files to their last byte.
 
-DBX stores Frostbite partitions, instances, fields, arrays, references, and
-complex values. It is the primary scene/object graph above raw resource
-payloads.
+DBX stores Frostbite partitions: instances, fields, arrays, and references. It is
+the scene and object graph above the resource payloads.
 
 ### Container
 
-Powback's converter recognizes:
+| Offset | Size | Field |
+| ---: | ---: | --- |
+| 0 | 8 | ASCII `{binary}` |
+| 8 | 4 | Body offset: 24 plus the size of the string area |
+| 12 | 4 | Always 0 |
+| 16 | 4 | Size of the string area: offset table plus strings |
+| 20 | 4 | String count |
+| 24 | `count * 4` | String offsets, relative to the end of this table |
+| after table | variable | NUL-terminated UTF-8 strings |
+| body offset | variable | One `partition` element, up to the end of the file |
 
-| Field | Encoding |
-| --- | --- |
-| Magic | 8 bytes, ASCII `{binary}` |
-| Header | Four big-endian `u32` values |
-| String offsets | `string_count` big-endian `u32` values |
-| Strings | NUL-terminated |
-| Payload | Token stream using LEB128 string indices |
+String 0 is empty. A string may be stored twice, so compare text, not indices.
 
-The four header values are interpreted as total/payload offset information, a
-zero field, a relative string/payload offset, and the number of strings.
+### Elements
 
-### Token stream
+```text
+element   = tag:varint head:u8 attribute* value
+head      = kind (high 4 bits), attribute count (low 4 bits)
+attribute = name:varint value:varint
+varint    = unsigned LEB128
+```
 
-The public converter treats the high nibble of the token descriptor as a value
-kind and the low nibble as an attribute count:
+Tags, attribute names, and attribute values are string indices. A tag of 0 in
+place of an element closes the open container.
 
-| Kind | Public-tool interpretation |
-| --- | --- |
-| `0xA` | Container with nested elements |
-| `0x2` | String/reference/empty value |
-| `0x7` | Numeric array |
-| `0x6` | Boolean or small byte value |
-| Prefix `0` | End current container |
+| Kind | Value | Used for |
+| --- | --- | --- |
+| `0xA` | One byte, always 0, then child elements up to a tag of 0 | Partitions, instances, structures, arrays with items |
+| `0x2` | String index | Text, enum names, references, empty arrays |
+| `0x7` | Count (varint), width (varint), then the values | Numbers of 2, 4, or 8 bytes |
+| `0x6` | A byte that is always 1, then the value byte | Booleans, and a few small numbers |
 
-Element names, attribute names, and string values are references into the
-string table. Numeric arrays store a count, element width, and big-endian
-values. Observed widths include 2, 4, and 8 bytes.
+| Tag | Attributes | Notes |
+| --- | --- | --- |
+| `partition` | `guid`, `primaryInstance`, `exportMode` | `exportMode` is always `All` |
+| `instance` | `guid`, `type`; the primary instance also `id` | `type` is `Namespace.Class` |
+| `field` | `name`, sometimes `ref` | |
+| `complex` | `name`, except inside arrays | A structure, or a vector or matrix as numbers |
+| `array` | `name` | Items, numbers, or an empty string for an empty array |
+| `item` | `ref`, except for strings | |
 
-### Importer object model
+- **References** are `ref` attributes. The value is `null`, the GUID of an
+  instance in the same file, or `<lower-case path without .dbx>/<guid>`. Compare
+  GUIDs without case, because `guid` attributes are upper case.
+- **Four-byte numbers** can be integers or floats, and the file does not say
+  which. The class table in `Game.xex` has the member types; see
+  [Architecture](./Architecture.md#engine-and-middleware).
+- **Transforms** are 16 floats: right, up, forward, and position rows. The fourth
+  word of each row is padding and can hold `0xCDCDCDCD`. Do not read it as a
+  number.
 
-The first Blender-oriented object model should preserve:
-
-- Partition GUID.
-- Primary instance and export mode.
-- Instance type, GUID, and ID.
-- Fields with either scalar text or a GUID/path reference.
-- Nested complex values.
-- Arrays of items or complexes.
-- Raw token/value bytes for unrecognized cases.
-
-Do not flatten GUID references during parsing. Scene assembly needs to resolve
-chains such as:
+Keep unresolved references while parsing. Scene assembly follows chains such as:
 
 ```text
 Entity.ReferenceObjectData
@@ -222,132 +237,95 @@ Entity.ReferenceObjectData
 
 ## Resource inventory
 
-Selected Xbox resource-type counts, including only the exact type named by the
-archive metadata:
+Active entries, and how many different contents they have. A type name is not a
+schema: decoders should key off both type and platform.
 
-| Resource type | Entries | Blender/runtime relevance |
-| --- | ---: | --- |
-| `MeshData` | 5,720 | Vertex/index payloads |
-| `RigidMeshSet` | 2,013 | Mesh asset metadata |
-| `SkinnedMeshSet` | 601 | Skinned mesh metadata |
-| `CompositeMeshSet` | 526 | Multi-part/destructible models |
-| `TreeMeshSet` | 123 | Vegetation models |
-| `XenonTexture` | 4,671 | Xbox texture payloads |
-| `TerrainHeightfield` | 321 | Terrain elevation tiles |
-| `Terrain` | 33 | Terrain metadata |
-| `VisualTerrain` | 33 | Terrain render data |
-| `TerrainMaterialMap` | 33 | Terrain material assignment |
-| `WaterMesh` | 33 | Water geometry |
-| `VisualWater` | 33 | Water render data |
-| `HavokPhysicsData` | 1,971 | Collision/physics data |
-| `OccluderMesh` | 539 | Visibility geometry |
-| `SootMesh` | 80 | Destruction/scorch geometry |
-| `IrradianceVolume` | 53 | Baked lighting |
-| `WeatherSystem` | 29 | Weather configuration |
-| `XenonPixelShader` | 87 | Xbox shader microcode |
-| `XenonVertexShader` | 12 | Xbox shader microcode |
-| `Wave` | 117,730 | Audio data |
-| `BinkMemory` | 48 | Video data |
-
-The type list is not a schema. Every decoder should key off both resource type
-and platform profile.
+| Resource type | Entries | Different | Content |
+| --- | ---: | ---: | --- |
+| `MeshData` | 5,720 | 3,060 | Vertices and indices of one level of detail |
+| `RigidMeshSet` | 2,013 | 1,295 | Mesh asset metadata |
+| `SkinnedMeshSet` | 601 | 246 | The same, for skinned meshes |
+| `CompositeMeshSet` | 526 | 275 | The same, for multi-part, destructible models |
+| `TreeMeshSet` | 123 | 57 | The same, for vegetation |
+| `XenonTexture` | 4,671 | 2,971 | Textures |
+| `Dx9ShaderDatabase` | 35 | 35 | Materials and compiled Xbox shaders; one for each of 33 levels, and two for the interface |
+| `XenonPixelShader`, `XenonVertexShader` | 99 | 98 | Single compiled shaders |
+| `TerrainHeightfield` | 321 | 203 | Terrain heights |
+| `VisualTerrain` | 33 | 23 | Terrain layers and render data |
+| `TerrainMaterialMap` | 33 | 23 | Terrain material assignment |
+| `Terrain` | 33 | 1 | Always empty; the data is in DBX |
+| `WaterMesh`, `VisualWater` | 33 each | 22, 23 | Water geometry and render data |
+| `HavokPhysicsData` | 1,971 | 1,200 | Collision; see [physics](#physics) |
+| `RagdollResource` | 2 | 1 | Bare Havok file |
+| `OccluderMesh` | 539 | 254 | Simple geometry for visibility tests |
+| `SootMesh` | 80 | 40 | Scorch marks of destroyed objects |
+| `IrradianceVolume` | 53 | 24 | Box, voxel counts, then one byte per voxel |
+| `WeatherSystem` | 29 | 1 | Always the number 72; the data is in DBX |
+| `GrannyModel` | 111 | 66 | Skeletons; see [animation](#animation) |
+| `GrannyAnimation` | 8,245 | 4,150 | Animation clips |
+| `DeltaAnimation` | 1,089 | 256 | Clips that are added to a base pose |
+| `AimAnimation` | 288 | 180 | Aim poses |
+| `AnimTreeInfo` | 2,014 | 1,654 | Compiled animation trees |
+| `Wave` | 117,730 | 20,102 | Sound, or a reference to streamed sound; see [sound](#sound) |
+| `ImpulseResponse` | 9 | 5 | Reverb |
+| `BinkMemory` | 48 | 48 | Bink 1 videos without sound: loading screens and menu transitions |
+| `SwfMovie` | 62 | 25 | Interface animations: EA APT files in a `BIGF` archive |
+| `<non-resource>` `.dbx` | 69,687 | 40,162 | [DBX](#dbx-object-graphs) |
+| `<non-resource>` `.res` | 34,994 | not counted | Streamed sound |
+| `<non-resource>` `.bin` | 25 | 25 | Text of 8 languages, **little-endian** |
+| `<non-resource>` `.dbmanifest` | 1 | 1 | DICE's editor settings, not needed |
 
 ## MeshData
 
-Status: **Shared layout and big-endian encoding verified across the supported
-rigid-static corpus; other mesh families remain incomplete**.
+Status: **Verified locally**. The layout below reads all 3,060 different
+resources to their last byte.
 
-Powback's PC Blender importer reads the following logical structure:
+A `MeshData` resource holds one level of detail, `<mesh>_lod<N>_data.res`.
 
-### Mesh header
+| Field | Type | Meaning |
+| --- | --- | --- |
+| Mesh type | `u32` | 0 rigid, 1 skinned, 2 composite, 4 tree |
+| Wide indices | `u8` | 1 if indices are 32-bit |
+| Zero | `u8` | 0 |
+| Part count | `u8` | |
+| Parts | variable | See below |
+| Four draw lists | each `u32` count, then `u8` part indices | See below |
+| Vertex bytes | `u32` | |
+| Index bytes | `u32` | |
+| Wide indices | `u32` | The same value as above |
+| Vertices, indices | | The resource ends here, without padding |
 
-| Field | Type |
-| --- | --- |
-| Mesh type | `u32` |
-| Unknown | `u16` |
-| Subset count | `u8` |
-
-### Per-subset header
+Each part has a header:
 
 | Field | Type |
 | --- | --- |
 | Name | NUL-terminated string |
 | Primitive count | `u32` |
 | Vertex count | `u32` |
-| Index offset | `u32` |
-| Vertex offset | `u32` |
+| First index | `u32`, counted in indices |
+| Vertex offset | `u32`, in bytes |
 | Vertex stride | `u8` |
-| Primitive type | `u8` |
+| Primitive type | `u8`: 3 triangle list, 5 triangle strip |
 | Bones per vertex | `u8` |
-| Bone count | `u8` |
-| Secondary/unknown count | `u16` |
-| Bone IDs | `bone_count * u16` |
+| Bone count | `u8`, then the same count as `u16` |
+| Bones | `bone_count * u16` |
 
-The public importer then expects:
+- **Draw lists.** List 3 holds the depth-only parts. It contains all 2,956
+  `_ZOnly` parts, which appear in no other list. The part names suggest that
+  list 0 holds opaque parts, list 1 transparent parts, and list 2 decals.
+- **Indices.** 101 resources have 32-bit indices, mostly undergrowth and
+  `Edge_Models`. Only tree meshes use strips (244 parts).
+- **Vertex address** is always the vertex offset plus index times stride. In 121
+  parts the indices exceed the part's vertex count, because the offset is 0 and
+  the part uses a later range of the buffer.
+- **Bones.** In skinned meshes these are skeleton bones, and a vertex holds a
+  position in this list. In composite meshes and trees they are part indices of
+  the mesh set, and a vertex holds the part index itself.
 
-- One extra byte per subset, with a known unresolved optionality issue.
-- A 28-byte unknown block.
-- Vertex data.
-- A 16-bit index-data region.
+Earlier versions of this document described the draw lists as extra bytes per
+subset and a 28-byte unknown block.
 
-The PC importer assumes little-endian integers and reads positions as either
-half floats or 32-bit floats. It assumes triangle-list indices and lets the
-user or caller select UV and bone-weight offsets.
-
-### Xbox validation sample
-
-`AmmoBox_Mesh_lod0_data` begins with:
-
-```text
-00 00 00 01 00 00 02
-```
-
-Big-endian interpretation gives:
-
-```text
-mesh_type = 1
-unknown = 0
-subset_count = 2
-```
-
-The first subset decodes plausibly only as big-endian:
-
-```text
-primitive_count = 3130
-vertex_count = 3380
-index_offset = 0
-vertex_offset = 0
-vertex_stride = 32
-primitive_type = 3
-bones_per_vertex = 1
-bone_count = 1
-secondary_count = 1
-```
-
-This is strong evidence that the PC and Xbox logical structures match while
-multi-byte Xbox fields are byte-swapped. It is not yet proof that every vertex
-declaration, packed attribute, or mesh type is identical.
-
-### Current rigid-static decoder
-
-The runtime parser derives the shared vertex and index regions from all subset
-ranges and validates the entire resource before decoding. It recognizes:
-
-- Zero, one, or two extra bytes per subset when exactly one resource-size
-  layout is valid.
-- The 28-byte block before vertex data.
-- Triangle-list (`3`) and triangle-strip (`5`) index-region sizing at the
-  container level.
-- Up to 15 bytes of zero tail padding.
-
-The native static decoder is deliberately narrower: mesh type and unknown
-field must both be zero, subsets must be unskinned triangle lists, positions
-are the first three big-endian half floats, texture coordinates are the last
-two big-endian half floats when the stride is at least 12 bytes, and indices
-are big-endian `u16`. Unsupported layouts are classified rather than guessed.
-
-Observed subset labels encode both LOD/node information and a surface name,
-for example:
+Part names encode the level of detail, the node, and a surface name, for example:
 
 ```text
 lod0|BarrierSandbag_1_Sandbags_Top
@@ -355,141 +333,416 @@ export|lod0|Log_t01v01_Br_Dy_LogBark
 ```
 
 Material matching uses the longest `_<SurfaceShaders.Name>` suffix.
-`_ZOnly` suffixes identify depth-only duplicates and are not treated as
-missing materials.
 
-### Blender decoder strategy
+### Vertex layouts
 
-- Parse the shared header using a platform endian policy.
-- Derive vertex and index region bounds before reading attributes.
-- Treat vertex declarations as data-driven records, not hard-coded UV
-  offsets.
-- Decode half and float positions only after validating bounds and scale.
-- Preserve subset names and material slots.
-- Convert coordinate systems in a dedicated scene layer.
-- Retain original indices and packed attributes in custom data for debugging.
-- Add skinned meshes only after bone-index and weight encodings are verified.
+The mesh does not contain its vertex layout, and the stride alone does not
+determine it. The level's [shader database](#materials-and-shaders) declares it:
+its part table maps `<path without _data.res>/<part name>/standard`, or
+`/StreamInstancingHalf` for instanced models, to a layout record. Compare the
+names without case. All 10,234 parts have a record, and its stride agrees with
+the mesh.
 
-Powback's historical importer uses transforms such as `(x, -z, y)` in one
-path, while its Unity loader contains different conversion workarounds.
-Coordinate conversion must therefore be calibrated against known in-game
-objects rather than copied blindly.
+A layout record is `0x59` bytes long:
+
+| Offset | Type | Meaning |
+| --- | --- | --- |
+| `0x00` | GUID | Layout |
+| `0x10` | 16 x 4 `u8` | Elements: format, usage, offset, stream; unused ones are 0 |
+| `0x50` | `u8` | Element count |
+| `0x51` | 4 x `u8` | Kind of each stream: 0 vertices, 1 instances, 2 instance index, `0xFF` unused |
+| `0x55` | 4 x `u8` | Stride of each stream |
+
+| Format | Type |
+| ---: | --- |
+| 1 to 4 | 1 to 4 `float32` |
+| 5 to 8 | 1 to 4 `float16` |
+| 12, 13 | 4 `u8`, plain and normalized |
+| 15, 21 | 2 and 4 signed 16-bit numbers (terrain) |
+| 32 | `u32` instance index |
+| 39 | Signed 10:10:10:2 (water) |
+| 43 | Signed 11:11:10: x in bits 0-10, y in 11-21, z in 22-31 |
+
+| Usage | Meaning |
+| ---: | --- |
+| 0 | UV sets and other values |
+| 1 | Position |
+| 2, 3 | Bone or part index, bone weight |
+| 4, 5, 6 | Normal, tangent, binormal |
+| 7 | Binormal sign, stored as the fourth half after the position |
+| 8, 9, 10 | Rows of the instance matrix |
+
+Common element orders, where P is a position of three halves plus the sign:
+
+| Mesh | Order | Strides |
+| --- | --- | --- |
+| Rigid | P, sometimes 4 halves, normal, tangent, 1 to 7 UV sets | 20 to 44, mostly 32 |
+| Skinned | P, bone indices, weights, sometimes 4 halves, normal, tangent, UV sets | 28 to 60 |
+| Composite | P, normal, tangent, UV sets with the part index at a varying offset | 24 to 48 |
+| Tree | P, sometimes 4 halves, normal, tangent, UV sets, wind and part data | 56 to 72 |
+| Depth only | Position, then bones and weights or the part index if needed | 8 to 32 |
+
+- Some parts store the position as three `float32` and the binormal instead of its
+  sign. In rigid meshes these are 57 parts with strides 12, 36, 40, and 44, which
+  half-float layouts use too.
+- The binormal is `cross(tangent, normal) * sign`.
+- With 1 or 4 bones per vertex, the weights are bytes that add up to 255.
+
+### Current rigid-static decoder
+
+The runtime's decoder is narrower than the format. It serves only the optional
+native renderer, and accepts rigid, unskinned triangle lists. It assumes 16-bit
+indices, half-float positions, and texture coordinates in the last four bytes.
+
+Applied to all 1,832 rigid resources, those assumptions fail in these cases:
+
+- Resources with 32-bit indices are rejected.
+- 13 resources have `float32` positions, which are read as halves.
+- 19 of the accepted resources have four halves before the normal, so the second
+  UV set is read from the tangent.
+- `Radio_Mesh_lod0` and `Radio_Mesh_lod1` are rejected, because their indices
+  exceed the part's vertex count.
+
+### Mesh sets
+
+Status: **Verified locally**, all 1,873 different resources.
+
+The four mesh set types share one layout: `u32` 42, `u8` 0, the name of the detail
+settings, and the `u32` level count. Each level then has:
+
+| Field | Type | In |
+| --- | --- | --- |
+| Zero | `u8` | All |
+| Part count `n`, shader set count `s` | `u8`, `u8` | All |
+| `s` sets: a name, then `n` shader names in the order of the `MeshData` parts | strings | All |
+| Bounds | 6 x `f32` | All |
+| Vertex bytes plus index bytes plus 12 | `u32` | All |
+| Zero | `u32` | All |
+| Unknown flag | `u8` | All but skinned |
+| Count, then per part: `u32` name hash, name, 6 x `f32` bounds, 12 x `f32` matrix | | Composite, tree |
+| Per `MeshData` part: 3 x `u64` mask of the parts it uses | | Composite, tree |
+| Billboard shader name, `u32` | | Tree |
+| `u32` count, the skeleton bones, the hashes of their names | | Skinned |
+
+The hashes are the ones described under [physics](#physics). For a part, hash the
+text after the last `|` of its name.
+
+The parts of a composite mesh are stored around their own origin. Apply the part
+matrix, three axis rows and then the translation, to place them. The direction of
+rotation is assumed to be that of a placement matrix.
+
+### Coordinates
+
+Status: **Verified locally**.
+
+- The world is right-handed with Y up.
+- Front faces are counter-clockwise: `cross(p1 - p0, p2 - p0)` points along the
+  stored normal in 6,846 of 6,899 parts.
+- V starts at the top of the texture.
+- A placement matrix is 16 floats: the X, Y, and Z axes of the object in words
+  0-2, 4-6, and 8-10, and the translation in words 12-14. Ignore words 3, 7, 11,
+  and 15, which can hold `0xCDCDCDCD`.
+
+BC2_Blender converts to Blender with `(x, y, z) -> (x, -z, y)`.
 
 ## Textures
 
-Status: **Xbox header, tiled block addressing, packed mip tails, and BC
-decoding verified for the supported corpus**.
+Status: **Verified locally**, all 2,971 different textures.
 
-Powback's PC `.itexture` loader reads eight little-endian `u32` values:
+| Offset | Type | Meaning |
+| ---: | --- | --- |
+| 0 | `u32` | Version, 3 |
+| 4 | `u32` | 0 for 2D, 1 for a cube map |
+| 8 | `u32` | Format |
+| 12 | `u32` | Flags; bit 0 marks sRGB color (**Reported**; no normal map on the disc has it) |
+| 16, 20 | `u32` | Width, height |
+| 24 | `u32` | Depth, always 0 |
+| 28 | `u32` | Mip count |
+| 32 | `u32` | Payload size, all levels and faces |
+| 36 | 14 x `u32` | 0 |
+| 92 | | Payload |
 
-```text
-unknown_1
-unknown_2
-format
-unknown_4
-width
-height
-unknown_5
-mip_count
-```
+The PC version uses the same fields in little-endian order and stores one size
+for each level from offset 32 (**Reported**).
 
-It then reads `mip_count` 32-bit mip sizes, skips to byte offset 92, and treats
-the remaining bytes as texture data.
+| Format | Entries | Content | Used for |
+| ---: | ---: | --- | --- |
+| 0 | 1,924 | BC1 | Color, masks |
+| 1 | 35 | BC2 | Color with cutouts |
+| 2 | 1,494 | BC3 | Color with alpha |
+| 3 | 234 | BC4: the alpha half of BC3 alone | Occlusion, specular, terrain masks |
+| 5 | 70 | RGB565, red in the high bits | Packed masks |
+| 9 | 27 | 32-bit A, R, G, B | Interface |
+| 10 | 276 | 8-bit, one channel | Fonts, noise |
+| 13 | 3 | Four half floats | Sky cube map |
+| 18 | 482 | BC1 normal map, X, Y, Z in red, green, blue | Normal maps |
+| 19, 20 | 87, 39 | BC3 normal map, X in alpha and Y in green | Normal maps |
 
-The historical format mapping in that loader includes:
+Formats 19 and 20 are BC3, not BC5 as this document stated before. Read as BC3,
+the normals of format 19 stay within unit length; read as BC5, about 4% of the
+texels do not. The runtime decoder still labels them BC5. That has no visible
+effect, because the native renderer does not bind normal maps.
 
-- `0` and `18`: DXT1/BC1.
-- `1`: treated as DXT1, with a note that it should be DXT3/BC2.
-- `2`, `19`, and `20`: DXT5/BC3.
-- `9` and `10`: RGBA32.
+Storage is the same for every format, counted in blocks or texels:
 
-This mapping is useful evidence, not a complete specification.
+- Surfaces are tiled in 32 x 32 units, and each level is padded to 4,096 bytes.
+- Level 0 of all faces comes first, then level 1 of all faces, and so on.
+- From the first level whose shorter side is 16 texels or less, all remaining
+  levels share one packed storage. This also applies to a small texture with only
+  one level.
+- Block-compressed and 16-bit data has its bytes swapped within each 16-bit pair.
 
-A representative Xbox `XenonTexture` begins with eight plausible big-endian
-words:
-
-```text
-[3, 0, 10, 0, 256, 256, 0, 1]
-```
-
-The current parser validates version `3`, dimensions, mip count, declared
-payload size, texture type, depth, and source format. The decoder supports 2D
-and cube resources, 32-block tiling, 4096-byte mip storage alignment, packed
-mip tails, and the Xenon byte swap within each 16-bit pair. Supported source
-formats map to BC1 (`0`, `18`), BC2 (`1`), BC3 (`2`), and BC5 (`19`, `20`).
-
-The first native opaque renderer accepts only non-array 2D BC1/BC2/BC3
-diffuse textures. Cube maps and BC5 decode into neutral resources but are not
-bound as diffuse color. Volume textures and uncompressed formats remain
-unsupported. The PC and Xbox codecs should continue to share metadata and
-output APIs, not raw payload assumptions.
+The runtime decoder supports formats 0, 1, 2, 18, 19, and 20, 2D and cube. The
+native opaque renderer binds only 2D BC1, BC2, and BC3 textures as color. The
+other formats, and textures with a [`RES` header](#res-header), are not supported.
 
 ## Terrain
 
-Status: **Archive/object references verified; binary resource schemas are
-incomplete**.
+Status: **Verified locally**. Every resource of these types was read to its last
+byte. Our runtime does not decode them.
 
-Relevant types include:
+### Height fields
 
-- `TerrainHeightfield`.
-- `Terrain`.
-- `VisualTerrain`.
-- `TerrainMaterialMap`.
-- `WaterMesh`.
-- `VisualWater`.
+Each level with terrain has a main field, and most have outer fields around it.
 
-Powback's editor resolves `TerrainEntityData` and
-`TerrainHeightfieldData` through DBX and builds Unity terrain from the extracted
-resources. FBOneTools also advertises heightfield preview and experimental
-console-to-PC conversion for terrain and water resources.
+| Offset | Type | Meaning |
+| --- | --- | --- |
+| `0x00` | 6 x `f32` | World bounds: minimum x, y, z, then maximum x, y, z |
+| `0x18` | `u32` | Samples per side `n`: 1,024 or 2,048, and 128 for outer fields |
+| `0x1C` | `u32` | log2(n) - 3 |
+| `0x20` | `u32` | log2(n) - 2, or 0 for outer fields |
+| `0x24` | `u8` | Unknown, 0 in all files but one |
+| `0x25` | `u32` | Side of the depth map: `n`, or 0 for outer fields |
+| `0x29` | `u32` | 0 |
+| `0x2D` | `u32` | Size of the depth map, or 0 |
+| `0x31` | `n * n * u16` | Heights, rows along z, columns along x |
 
-Recommended Blender order:
+- Height is `min y + value * (max y - min y) / 65535`.
+- The sample spacing is `(max x - min x) / n`: 1 m in main fields, and 4 to 32 m in
+  outer ones. The last row and column of an outer field repeat the first ones of
+  its neighbor.
+- After the heights, main fields have a run-length encoded depth map of unknown
+  purpose. Then follows a tree of minimum and maximum heights, root first. Main
+  fields end with coarse grids of a surface below the terrain.
+- Heights are in world coordinates. Do not add the position of the terrain entity.
 
-1. Parse terrain DBX metadata and extents.
-2. Decode heightfield tiles to a neutral 16-bit height grid.
-3. Validate tile orientation and scale against DBX bounds.
-4. Build one mesh or Blender terrain tile per source tile.
-5. Decode material maps and layer assignments.
-6. Add water and vegetation after base terrain alignment is stable.
+### Materials and layers
 
-Do not infer terrain byte order from the first word alone. A representative
-Xbox heightfield has a plausible big-endian floating-point header, but the full
-schema still needs differential tests against PC output.
+`TerrainMaterialMap` assigns a ground material to each cell of the main field. It
+holds a `u32` width, a `u16` block count, the blocks, and a `u32` size with the
+NUL-terminated material names. A block is a `u32` size, the data, and 256 `u16` row
+sizes. It covers 512 x 256 cells, two per byte with the low four bits first. In a
+row, two equal bytes are followed by a count of further repeats.
+
+`VisualTerrain` holds, in this order: road meshes in high and low detail, the
+patch shaders with their layers and undergrowth, and one patch map per height
+field. The patch map assigns shaders to squares of the terrain and points to the
+mask atlas, a texture in format 3. The field-by-field layout is in BC2_Blender's
+[`terrain-and-dbx.md`](https://github.com/Tzeentchnet/BC2_Blender/blob/9f56766c4c015013c20fc73f8a5638e1d915e25e/docs/formats/terrain-and-dbx.md#visualterrain).
+It holds for the Xbox files.
+
+### Water
+
+`WaterMesh` is a `u32` body count, then for each body a vertex count, positions of
+3 floats, an index count, and 32-bit indices, all in world coordinates.
+
+`VisualWater` starts with the words 10 and 28, then the vertices and the 32-bit
+indices, each after its size in bytes. A vertex has 28 bytes: a position of 4
+halves, a normal and a tangent as signed 10:10:10:2, and 6 halves that start with
+the UV. The word 4, four pairs of shader names, the index ranges that use them (4
+words each), and a float follow.
+
+### Occluders and soot
+
+`OccluderMesh` starts with a box of 6 floats and a `u32` size. Offsets count from
+byte 28, where the vertex and index counts (`u16`) and three offsets follow.
+Vertices are 4 floats and indices `u16`. Three `u64` for each triangle can name the
+building parts whose loss removes it.
+
+`SootMesh` has 4 header words, the second being the vertex stride of 12 or 16 bytes.
+A `u32` count and boxes of 6 floats follow, then the words 1, vertex bytes, index
+bytes, and 0, the vertices, `u16` indices, and 64 words. Each vertex ends with a
+`u32` that holds its box in the high half and a slot in the low half. The slot
+selects one of the last 60 words, which hold part indices.
 
 ## Materials and shaders
 
+Status: **Verified locally** for all 35 shader databases, except where noted.
+
 DBX mesh partitions contain `Render.MeshShaderSetAsset` instances and
-`SurfaceShaders` arrays. Public tooling follows those references into shader
-databases and texture paths.
+`SurfaceShaders` arrays, which lead to a shader database and its textures.
 
-The SP_02 `shaders/Single.res` file is a big-endian Xbox variant of the
-version-120 BFBC2 DX9 shader database documented by the MIT-licensed
-BFBC2 Tool Suite. Its validated section order is:
+### Shader database
 
-1. Inclusive-size parameter blocks.
-2. Binding records (`u16` count, then `4 * count + 2` bytes).
-3. Register records (`u32` count, then `4 * count` bytes).
-4. Vertex shaders: GUID, code, three table references, element count, and an
-   Xbox declaration tail of `12 * element_count + 16` bytes.
-5. Pixel shaders with the same core record but no declaration tail.
-6. `0x30`-byte program records with four references at offset `0x20`.
-7. `0x58`-byte program keys and `0x59`-byte vertex layouts.
-8. Named entries, fragments, and parts: NUL-terminated name plus GUID.
-9. Groups: GUID, count, and big-endian `u16` program indices.
+A `Dx9ShaderDatabase` is the big-endian Xbox variant of the version-120 database
+of the PC version. After a `u32` version (120) and a zero byte come ten tables,
+each with a `u32` count first:
 
-The bounded parser validates counts, sizes, every cross-table reference,
-duplicate group GUIDs, strings, and exact end of file. The 7,675,794-byte
-SP_02 database consumes exactly and contains 1,363 entries, 5,598 programs,
-and 1,864 parameter blocks. Texture identities are collected from the two
-program parameter blocks and referenced vertex/pixel shader parameter blocks;
-candidate strings are NUL terminated and limited to `0x80` bytes.
+1. Parameter blocks, each starting with its own size.
+2. Binding tables: `u16` count, `u16` first free register, then 4-byte records.
+3. Register tables: `u32` count, then 4-byte records.
+4. Vertex shaders: GUID, code size, code, three table references, element count,
+   declaration of 12 bytes per element, and 16 bytes with the stride of each stream.
+5. Pixel shaders: the same without the declaration and strides.
+6. Programs, `0x30` bytes each.
+7. Program keys, `0x58` bytes each.
+8. [Vertex layouts](#vertex-layouts), `0x59` bytes each.
+9. Entries, fragments, and parts: three tables of a NUL-terminated name and a GUID.
+10. Groups: GUID, `u32` count, and `u16` program indices.
 
-Mesh material resolution:
+An entry is one material of one mesh, `<mesh>/<shader>`. Its GUID leads to a group,
+the group to programs. Pick the program whose key has the layout GUID of the mesh
+part and the wanted pass.
+
+`bfbc2_shader_database_test <Single.res>` checks counts, sizes, references, names,
+and the exact end of a file. The SP_02 database has 7,675,794 bytes, 1,363 entries,
+5,598 programs, and 1,864 parameter blocks.
+
+### Programs and render states
+
+| Offset | Type | Meaning |
+| --- | --- | --- |
+| `0x00` | GUID | Program |
+| `0x10` | `u32` | Render state |
+| `0x14` | `u32` | Alpha test reference, 0 to 255 |
+| `0x18` | `u32` | Unknown |
+| `0x20`, `0x24` | `u32` | Vertex shader, pixel shader |
+| `0x28`, `0x2C` | `u32` | Parameter blocks. The first is always empty |
+
+| Render state bit | Meaning |
+| --- | --- |
+| `0x1` | Transparent: no depth write unless `0x4` is set |
+| `0x2` | Decal or overlay (**Reported**) |
+| `0x4` | Write depth although transparent |
+| `0x10` | Alpha test |
+| `0x20` | Alpha to coverage (**Reported**) |
+| `0x40` | Two-sided; otherwise back faces are culled |
+| `0x80` | Depth test |
+| `0x100` | Depth write |
+| `0x400` and up | Color blend: `0x400` premultiplied alpha, `0x800` add, `0x4000` multiply |
+| `0x20000` and up | Alpha blend, with the same three modes at `0x20000`, `0x40000`, `0x200000` |
+
+- The bits were compared with 1,624 pipelines that the emulator recorded in SP_01
+  to SP_04. They describe the main pass.
+- The most common values are `0x180` (opaque), `0x1D0` (two-sided with alpha test),
+  and `0x190` (alpha test).
+- The main pass uses reversed depth, `GREATER_EQUAL`. The shadow pass uses
+  `LESS_EQUAL`.
+- Alpha test is a render state. No pixel shader of such a program discards pixels
+  itself.
+
+Program key, the fields with a known meaning:
+
+| Offset | Meaning |
+| --- | --- |
+| `0x00` | Entry GUID |
+| `0x10` | Fragment GUID, or 0 |
+| `0x20` | Vertex layout GUID |
+| `0x30` | Pass: 0 main, 5 depth only |
+| `0x33` | Mesh kind: 0 rigid, 1 placed by bones, 4 skinned, 8 skin decal, 9 composite |
+| `0x34` | 2 if instanced |
+| `0x37` | Variant |
+| `0x38`, `0x3E` | 1 with a point light |
+
+### Parameter blocks
+
+| Offset | Type | Meaning |
+| --- | --- | --- |
+| `0x00` | `u32` | Size, a multiple of 16 |
+| `0x04`, `0x08` | `u32` | `0x20`, start of the textures |
+| `0x0C` | `u32` | Start of the constants |
+| `0x10` | `u32` | Start of the engine textures |
+| `0x14` | `u32` | Start of the sampler states |
+| `0x18`, `0x19` | `u8` | End of the shader's constant registers, and first register of the material's own constants |
+| `0x1B` to `0x1E` | 4 x `u8` | Counts of textures, constants, engine textures, sampler states |
+
+| Record | Size | Fields |
+| --- | ---: | --- |
+| Texture | 140 | `u8` sampler register, `u8` 1 for a cube map, 2 zero bytes, 128-byte path, 8 zero bytes |
+| Constant | 56 | 32-byte name, name checksum, `u8` register, `u8` components, `u8` unknown flag, 0, 4 x `f32` default |
+| Engine texture | 40 | 32-byte name, name checksum, `u16` sampler register, 2 zero bytes |
+| Sampler state | 8 | `u8` register, three `u8` filters, three `u8` address modes, 0 |
+
+- Material textures are only in the program's second block. The sampler states are
+  in the pixel shader's own block.
+- The sampler register is also the index of the texture fetch constant. In SP_02,
+  12,650 of 12,739 texture records name a sampler of the program's pixel shader.
+  The others are not sampled by that variant.
+- The checksum is the Adler-32 of the lower-case name.
+- Filters are 0 point, 1 linear, 2 none, and 4 anisotropic. Address modes are 0
+  wrap, 1 mirror, and 2 clamp.
+- A default of 0 often means that the engine writes the constant.
+
+### Engine constants
+
+The registers of engine values such as the camera differ from shader to shader. A
+binding record names them: `u8` value, `u8` first register, `u8` light or cascade
+index, and `u8` array size. The array size is 1 even for a matrix, and 60 or 180
+for bones.
+
+| Value | Name |
+| ---: | --- |
+| 0 | `viewMatrix` |
+| 2 | `viewProjMatrix` |
+| 4 | `worldViewProjMatrix` |
+| 6 | `worldMatrix` |
+| 21 | `boneMatrices` (60 of 3 registers) or `boneVectors` (180) |
+| 22 | `cameraPos` |
+| 23 | `time` |
+| 25, 26, 27 | `pointLightPos`, `pointLightColor`, `pointLightRadius` |
+| 28, 29 | `outdoorLightDir`, `outdoorLightHemisphereDir` |
+| 30, 31 | `outdoorLightKeyColor`, `outdoorLightKeySpecularColorAndHemisphereVisibility` |
+| 32, 33 | `outdoorLightTopColor`, `outdoorLightBottomColor` |
+| 34 | `outdoorLightShadowTransform`, for cascades 0 to 2 |
+| 43 | `transparentStartAndEndAndClamp` |
+| 51 | `colorScale` |
+| 53 | `xenonInstancingIndexCountAndStart` |
+
+These numbers differ from the PC version's. Five vertex register layouts cover 99%
+of all programs:
+
+| Vertex registers | Used by |
+| --- | --- |
+| `viewProj` c0-c3, `cameraPos` c4, then shadow transforms and bones | Weapons, characters, vehicles, terrain, particles |
+| `worldViewProj` c0-c3, `world` c4-c6, `cameraPos` c8 | Static objects, buildings, sky |
+| `world` c0-c3, `worldViewProj` c4-c7, `view` c8-c11, `cameraPos` c12 | Vegetation, rigid parts |
+| `world` c0-c3, `view` c4-c7, `viewProj` c8-c11, `cameraPos` c12 | Vegetation, bent parts |
+| `world` c0-c3, `viewProj` c4-c7, `cameraPos` c9 | Instanced objects, undergrowth |
+
+Particle shaders also use c188-c191 for the view-projection of their parent and
+c192-c195 for the inverse view.
+
+### Shader code
+
+- **Container.** The code is an Xbox 360 shader container: magic `0x102A1100`
+  (pixel) or `0x102A1101` (vertex), then header words 1 (data offset), 2 (data
+  size, to the end of the code), 3 (debug block with a file path, or 0), 4 (offset
+  of the size of the D3DX constant table, which follows it), 5 (offset of the
+  literal table), and 6 (shader info). The info starts with the sizes of the
+  literal block and the microcode. The data section holds both in this order.
+- **Literals** are the compiler's float constants. They end at `c251` in pixel
+  shaders and at `c255` in vertex shaders.
+- **Vertex declaration.** The element count includes the terminating element
+  (stream `0xFF`). Elements are D3DVERTEXELEMENT9 records: `u16` stream, `u16`
+  offset, `u32` type, method, usage, usage index, and padding. All have the usage
+  `TEXCOORD` and count up in the order of the vertex layout.
+- **Input table.** The info block of a vertex shader lists its inputs: the count is
+  at `+0x1C`, the words start at `+0x28`. A word holds the vertex fetch slot (bits
+  0-11), the usage (12-15), the usage index (16-19), and the start (20) and end
+  (21) of a group; see [vertex fetch binding](#vertex-fetch-binding).
+
+`XenonPixelShader` and `XenonVertexShader` resources are bare containers, all in
+`async/startup-00.fbrb`. They are the engine's own passes, such as tone mapping,
+downsampling, and video.
+
+### Mesh material resolution
+
+The native renderer resolves materials as follows:
 
 - Resolves local and external mesh shader-set DBX partitions.
-- Chooses external variants by actual shader-database entry coverage instead
-  of a level-specific hard-coded name.
-- Finds the longest surface-name suffix in each encoded subset label.
+- Chooses external variants by how many of their entries the shader database has,
+  instead of a level-specific hard-coded name.
+- Finds the longest surface-name suffix in each part name.
 - Classifies each texture as a color layer, a layer mask, or another map.
   Layer masks are `Msk_` textures, the `_MASK` directory, names containing
   `mask` or `decal`, and the `_OcRGB`, `_Oc_RGB`, and `_Oc` suffixes.
@@ -506,51 +759,10 @@ Mesh material resolution:
 
 BFBC2 prop materials are layered. An `OcRGB` texture holds occlusion and
 layer weights rather than color (`BuildingBlocks_OcRGB` averages
-(155, 0, 53); the decoded BuildingBlocks shaders read only its red channel). It blends several tiled `Dt_` color layers, often with a
+(155, 0, 53); the decoded BuildingBlocks shaders read only its red channel). It
+blends several tiled `Dt_` color layers, often with a
 `_TRASH/Snow/Snow_Trash_01_C` overlay gated by `Snow_TrashMask_01`. `Dt_`
 textures are real color; `Dt_RazorWire` is the razor wire's only texture.
-Shader-database layouts below were validated on every record of the SP_02
-database (`bfbc2_shader_database_test <Single.res>` checks them):
-
-- **Parameter-block texture table.** The table offset is the `u32` at
-  `0x04` (always `0x20`) and the texture count the `u16` at `0x1A`. Each
-  record is 140 bytes: a slot byte (the next byte is sometimes 1), 3 bytes,
-  a 128-byte NUL-padded path, and 8 zero bytes. The table ends at the `u32`
-  at `0x0C`. Only a program's pixel parameter block has textures. All 1,864
-  blocks parse this way.
-- **Slot = sampler register = fetch constant.** Of 12,739 program texture
-  records, 12,650 name a sampler register of the program's pixel shader
-  constant table, and the microcode fetches that register as the texture
-  fetch constant of the same index (checked by disassembly for the
-  BuildingBlocks, Boulder, and razor-wire shaders). The other 89 are
-  textures that a reduced program variant does not sample. Sampler 0 is
-  `outdoorLightShadowmapTexture` in lit shaders.
-- **Shader code** is an Xbox 360 shader container: magic `0x102A1100`
-  (pixel) or `0x102A1101` (vertex), then header words 1 (data offset),
-  2 (data size, to end of code), 4 (offset of the constant-table size word;
-  the D3DX constant table follows it), and 6 (shader info). The info starts
-  with the literal-block size and microcode size; the data section is the
-  literal block followed by the big-endian microcode. In pixel shaders the
-  literals are the compiler's float constants, ending at `c251`. All 2,767
-  shaders parse this way.
-- **Vertex declaration tail.** The element count includes the terminating
-  element (stream `0xFF`). Elements are D3DVERTEXELEMENT9 records (`u16`
-  stream, `u16` offset, `u32` type, method, usage, usage index, pad). Every
-  SP_02 element is `TEXCOORD` with a distinct usage index. The vertex
-  shader's info block lists its inputs (count at `+0x1C`, words from
-  `+0x28`: vfetch slot in bits 0-11, usage in 12-15, usage index in 16-19;
-  bit 20 starts and bit 21 ends a group, see
-  [vertex fetch binding](#vertex-fetch-binding)).
-  BuildingBlocks vertices are 32 bytes: position (`FLOAT16_4`, index 0),
-  normal and tangent (`0x2A2190`, indices 1-2), and four `FLOAT16_2` sets at
-  offsets 16-28 (indices 3-6). The tiling UV is index 6 (offset 28, the set
-  the rigid decoder reads); the `OcRGB` occlusion UV is index 4 (offset 20).
-
-The decoded BFBC2 prop materials are in the native rendering plan's
-[layered material decode](./Implementation/NativeRenderingPlan.md#layered-material-decode).
-The renderer recognizes them by `HashXenonShaderCode` (FNV-1a over the
-microcode dwords and literal float bits), so the database indices above
-need not be stable.
 
 Across the 45 unique subset definitions currently reached in SP_02, 23 have a
 selected color texture (15 of them layered), 15 are `_ZOnly` depth
@@ -558,18 +770,11 @@ duplicates, one has no shader database entry, and six are ambiguous (all
 layered). All 23 selected textures map to present, unambiguous
 `XenonTexture` resources.
 
-For a Blender importer:
-
-- Resolve material and texture identity through DBX first.
-- Map known semantic texture slots to Principled BSDF inputs.
-- Preserve unknown shader parameters as custom properties.
-- Do not attempt to execute or translate Xenon shader microcode.
-- Use shader databases as material metadata, not as the first rendering
-  implementation target.
-
-Xbox `XenonVertexShader` and `XenonPixelShader` payloads are platform-specific.
-PC DX9/DX10/DX11 shader records can still help identify parameter names and
-material groupings, but they are not binary-compatible shaders.
+The decoded BFBC2 prop materials are in the native rendering plan's
+[layered material decode](./Implementation/NativeRenderingPlan.md#layered-material-decode).
+The renderer recognizes them by `HashXenonShaderCode` (FNV-1a over the
+microcode dwords and literal float bits), so database indices need not be
+stable.
 
 ### Vertex fetch binding
 
@@ -599,6 +804,107 @@ counterpart in the level packages:
 The shared vertex shaders in `async/startup-00.fbrb` have no declaration in the
 package. They use one packed stream of ordinary types in input order.
 
+## Weather and light
+
+Status: **Verified locally** for the references of all 33 levels.
+
+Weather data is in DBX. The level partition leads to a
+`Weather.WeatherSystemEntityData`, sometimes through a blueprint in `Weather/`. Its
+weather system lists states, and each state refers to its sky, sun, clouds,
+outdoor light, fog, post-processing, and lens flare. SP_02 starts with the state
+that `ActiveState` names, and scripts change it later.
+
+- The sun's direction comes from `Theta` and `Phi` in degrees. The stored
+  `Direction` is the same in every state, so ignore it.
+- Light color is color times intensity, for example `KeyColor * KeyColorIntensity`.
+- Fog and haze are drawn in one pass over the depth buffer. Object shaders have no
+  fog constants.
+- `IrradianceVolume` holds a box (6 floats), three voxel counts (`u32`), and one
+  byte per voxel, x first, then y, then z. The values are **Reported** to be sky
+  visibility for the lighting of moving objects.
+
+BC2_Blender's
+[`weather.md`](https://github.com/Tzeentchnet/BC2_Blender/blob/9f56766c4c015013c20fc73f8a5638e1d915e25e/docs/formats/weather.md)
+describes the fields for the PC version. Its reader finds the weather of all 33
+Xbox levels too.
+
+## Sound
+
+Status: **Verified locally** for the layout. No sound was decoded.
+
+A `Wave` starts with six words: flags and id, total samples, intro samples,
+channels, outro samples, and an unknown value. Intro, loop, and outro segments
+follow, each made of:
+
+1. `u32` size. If it is 0, the segment is absent and nothing else follows.
+2. The data.
+3. `u32` size of the stream information, then the stream information, padded to
+   4 bytes except after the last one. Its layout is unknown.
+
+If the data is 4 bytes long, it is only a sample count and the sound is streamed.
+That is the case for the loop segment of 18,096 of the 20,102 waves. The audio is
+then the entry `<path without _Wave>_waveDataSns_<n>.res`, where `n` is 0 for the
+intro, 1 for the loop, and 2 for the outro. It is in `streaming_sounds` or, for
+speech, in `streaming_vo_<language>`.
+
+The audio itself is EA-XMA, in blocks of a `u8` kind, a `u24` size that includes
+these 4 bytes, and the content:
+
+| Kind | Content |
+| --- | --- |
+| `0x48` | Header: codec, channel count, sample rate, and sample count |
+| `0x44` | `u32` sample count, then one shortened XMA2 packet per channel pair |
+| `0x45` | End, 4 to 7 bytes long |
+
+Bit fields are in rules `WAVE-*` of the tool suite's
+[audio chapter](https://github.com/mathewsbinny/bfbc2-tool-suite/blob/1dbf2fc7e0a6fc7a345bdb6a106fda2a00bff8aa/spec/formats/audio.md).
+
+## Animation
+
+Status: **Verified locally** for the wrapper, except where noted.
+
+`GrannyModel`, `GrannyAnimation`, and `DeltaAnimation` hold a RAD Granny 2 file
+behind a wrapper by DICE:
+
+| Field | Type | Present in |
+| --- | --- | --- |
+| Version, `10` | `u32` | All |
+| Bone count, then the bone indices | `u32`, `u32[]` | `DeltaAnimation` |
+| Record count, then the records (purpose unknown) | `u32`, variable | Both animation types |
+| String count, then a `u16` length and the bytes of each string | `u32`, variable | All |
+| Size of the Granny file | `u32` | All |
+| Granny file, up to the end | | All |
+
+The Granny file is big-endian with eight uncompressed sections. Its names are
+indices into the wrapper's string table. The layout equals that of Battlefield
+1943: BC2_Blender's reader, set to `xbox360`, decodes 66 of 66 skeletons, 4,144
+of 4,150 clips, and 235 of 256 delta clips. Most of the others use curve types
+that it does not support. No decoded clip was compared with the game.
+
+`AimAnimation` holds 25 poses (9 in two files) as positions and quaternions for
+each affected bone. `AnimTreeInfo` holds three blocks with absolute addresses;
+subtract the base address in its second word. Its node types are **Reported** in
+the tool suite's
+[`animtree.md`](https://github.com/mathewsbinny/bfbc2-tool-suite/blob/1dbf2fc7e0a6fc7a345bdb6a106fda2a00bff8aa/spec/formats/animtree.md).
+
+## Physics
+
+Status: **Verified locally** for the wrapper.
+
+`HavokPhysicsData` holds, in this order:
+
+1. The part count, twice, then one word per part.
+2. A `u16` count and that many vectors of 3 floats.
+3. A `u16` count and that many boxes of 6 floats.
+4. Bytes that assign parts to materials, then the material hashes.
+5. A Havok 5.5.0 packfile, not aligned to any boundary.
+
+In the 1,052 `_Havok.res` files, the part words and the material hashes are hashes
+of names in the DBX file of the same name. The hash starts at 5381 and does
+`h = h * 33 ^ byte` for each byte of the lower-case name. The 148
+`_HavokAsset.res` files, which hold merged level groups, start with another table
+(rules `HAVOK-RUN-2` and `HAVOK-RUN-3`).
+
 ## Package manifest and loose files
 
 `package.mft` is readable text containing `BundleSource` and `BundleTarget`
@@ -616,9 +922,9 @@ BundleTarget game:levels/sp_common/level-00.fbrb
 
 The final archive is formed by taking the last target as the common base, then
 applying earlier targets in reverse order. Active entries add or replace paths;
-zero-flag entries are tombstones that remove inherited paths. The SP_01 level
-delta has 6,099 paths that overlap active `sp_common` entries with tombstones.
-Opening the delta by itself therefore omits required resources such as
+tombstones remove inherited paths. The SP_01 level delta has 6,099 tombstones
+that all remove an active `sp_common` entry. Opening the delta by itself
+therefore omits required resources such as
 `Weather/Default/States/NoLighting.dbx`.
 
 The runtime merges the composites of every level at startup, because any level
@@ -631,151 +937,52 @@ cache, for the tools and the native renderer that need them as files.
 `--package_overlay_level` selects that level by its logical directory and
 defaults to `levels/sp_01`.
 
-A tooling VFS or Blender extractor must apply the same alias, replacement, and
-tombstone rules rather than assuming every logical path has one physical
-archive.
+A tool must apply the same alias, replacement, and tombstone rules rather than
+assuming every logical path has one physical archive.
 
-Loose `.res` files have no surrounding archive entry to supply a resource type.
-Type must come from a DBX reference, path convention, or validated magic.
+### Loose files
 
-`.hpd` files are AI navigation/path data. They should remain opaque until
-terrain and static scene import are stable.
+| File | Content |
+| --- | --- |
+| 27 movies in `Output/xenon/movies` | [`RES` header](#res-header), then a Bink 1 file. It starts at byte 64 for type `BinkMemory` and at byte 72 for `BinkTexture` |
+| `levels/sp_006/aerialheightmap.res` | No `RES` header. Cell size, 512, 512, minimum x and z, height scale, height offset, then 512 x 512 `u16` heights |
+| 25 `pathdata.hpd` | Kynapse navigation data for infantry (13) and vehicles (12), **little-endian** |
+| `config.zz` | ZIP archive of 65 members: `Game.cfg`, `GameSettings.cfg`, and Lua scripts |
+| `bundleManifest` | Text list of 840 archives, 241 of which do not exist under that name |
+| `nxeart`, `454108A801100000` | Signed Xbox packages with dashboard pictures |
+| `$SystemUpdate` | Console system update and its manifest |
 
-## Proposed tooling architecture
+An `.hpd` file starts with `Kynogon HPD` and 36 words. The third is the sector
+count. From `0x9C`, each sector has a 48-byte record with its bounds, block size,
+and block offset. The blocks hold nodes of 36 bytes, edges of 12 bytes, and a
+navigation mesh. The fields inside are **Reported** in the tool suite's
+[`hpd.md`](https://github.com/mathewsbinny/bfbc2-tool-suite/blob/1dbf2fc7e0a6fc7a345bdb6a106fda2a00bff8aa/spec/formats/hpd.md).
 
-Keep the core format code independent of Blender:
+## Open questions
 
-```text
-bfbc2_formats
-  archive/
-    fbrb_index
-    fbrb_payload
-    package_manifest
-  dbx/
-    token_reader
-    partition_model
-    reference_resolver
-  resources/
-    meshdata
-    texture
-    terrain
-    material
-  platform/
-    pc
-    xenon
-  scene/
-    neutral_scene
-    diagnostics
-
-bfbc2_blender
-  import_operator
-  mesh_adapter
-  material_adapter
-  terrain_adapter
-  scene_collection_adapter
-```
-
-The neutral layer should expose typed arrays and references, not Blender
-objects. This enables unit tests, command-line conversion, runtime reuse, and
-future exporters.
-
-## Blender importer milestones
-
-### Phase 0: archive browser
-
-- Open one or more FbRB archives.
-- Apply package mappings.
-- List paths, resource types, sizes, and tombstones.
-- Extract selected entries without loading whole archives into memory.
-
-### Phase 1: DBX explorer
-
-- Decode partitions and instances.
-- Navigate GUID/path references.
-- Export diagnostic JSON without changing numeric representations.
-
-### Phase 2: static meshes
-
-- Import rigid `MeshData`.
-- Create subsets/material slots.
-- Support half and float positions.
-- Validate normals, UVs, winding, and bounds.
-
-### Phase 3: textures and materials
-
-- Decode PC `.itexture`.
-- Decode/untile Xbox `.xenontexture`.
-- Resolve shader-set texture references.
-- Build approximate Blender materials.
-
-### Phase 4: level assembly
-
-- Resolve map partitions.
-- Place static objects using DBX transforms.
-- Preserve source GUIDs as custom properties.
-- Organize collections by Frostbite type and source partition.
-
-### Phase 5: terrain and water
-
-- Heightfield tiles.
-- Material maps.
-- Water meshes and planes.
-- Vegetation placement.
-
-### Phase 6: advanced assets
-
-- Skinned/composite meshes.
-- Skeletons and Granny animation resources.
-- Destruction parts.
-- Collision visualization.
-- Irradiance/weather metadata.
-
-Writing archives or game-ready maps should remain out of scope until the
-reader is corpus-tested and round-trip metadata preservation is proven.
+- **MeshData:** the names of draw lists 0 to 2, and the four halves before some
+  normals.
+- **Mesh sets:** the flag byte, and the last value of trees.
+- **Height fields:** the byte at `0x24`, the use of the depth map, and the surface
+  below the terrain.
+- **Shader database:** the program word at `0x18`, some key bytes, and the constant
+  flag.
+- **DBX:** the meaning of the bytes and words that are always the same.
+- **Sound:** the first and last header words, and the stream information.
+- **Animation:** the records in the wrapper, and how decoded clips compare with the
+  game.
 
 ## Validation strategy
 
 - Use metadata-only fixtures created by the tests, not copied game assets.
 - Let users point tests at their legally obtained local extraction.
-- Hash local samples and record paths/sizes, but do not commit payloads.
-- Test bounds failures and malformed gzip/string/entry data.
-- Compare PC and Xbox decoded neutral objects rather than raw bytes.
-- Render known meshes in Blender and compare against emulated in-game captures.
-- Track unsupported resource types explicitly.
-- Keep endian policy visible in every binary reader.
-
-## Public-tool interoperability
-
-### Powback map editor
-
-Inspected revision:
-`9dd166eecd937392c43a1f9ef88e959438129ab7` (2020-09-28).
-
-Useful concepts:
-
-- FbRB archive structure and lossless type-to-extension mapping.
-- DBX token and object hierarchy.
-- MeshData subset layout.
-- Historical Blender mesh importer.
-- Unity scene traversal and GUID resolution.
-- PC texture and shader-database observations.
-
-Limitations:
-
-- Python 2.7 and an old Blender API.
-- Several hard-coded UV/float/winding workarounds.
-- Incomplete format detection.
-- No license file was present in the inspected revision. Treat the source as
-  research/reference material unless reuse permission or licensing is
-  clarified.
-
-### FBOneTools
-
-FBOneTools is a GPLv3 Frostbite 1 tool suite that advertises FbRB and DBX
-editing, PC texture/heightfield preview, partial Xenon texture preview, and
-experimental console-to-PC conversion for selected terrain/water resources.
-Its platform-porting model supports the same shared-structure/separate-codec
-approach proposed here.
+- Check a layout on every resource of its type, up to the last byte, not on samples.
+- Hash local samples and record paths and sizes, but do not commit payloads.
+- Test bounds failures and malformed gzip, string, and entry data.
+- Compare decoded meshes with emulated in-game captures.
+- Keep byte order visible in every binary reader. A few Xbox files are
+  little-endian: `.hpd`, the text tables, Bink videos, and the sizes in the `RES`
+  header.
 
 ## Legal and repository rules
 
@@ -784,14 +991,3 @@ approach proposed here.
   converted game assets.
 - Do not copy third-party source without compatible licensing.
 - Prefer independently written parsers backed by observable format behavior.
-- Export only user-authored or user-owned content.
-
-## References
-
-- [Powback/Bad-Company-2-Map-Editor](https://github.com/Powback/Bad-Company-2-Map-Editor)
-- [Powback archive.py at the inspected revision](https://github.com/Powback/Bad-Company-2-Map-Editor/blob/9dd166eecd937392c43a1f9ef88e959438129ab7/Extractor/Python%20Extractor/archive.py)
-- [Powback DBX converter](https://github.com/Powback/Bad-Company-2-Map-Editor/blob/9dd166eecd937392c43a1f9ef88e959438129ab7/Extractor/Python%20Extractor/dbx.py)
-- [Powback Blender MeshData importer](https://github.com/Powback/Bad-Company-2-Map-Editor/tree/9dd166eecd937392c43a1f9ef88e959438129ab7/Extractor/Blender%20plugin/meshdata)
-- [mathewsbinny/bfbc2-tool-suite at the inspected MIT revision](https://github.com/mathewsbinny/bfbc2-tool-suite/tree/5bd9c47cdbe5f8cd3e2c36e1a5e0c5c8dd27b29d)
-- [BFBC2 Tool Suite shader database format](https://github.com/mathewsbinny/bfbc2-tool-suite/blob/5bd9c47cdbe5f8cd3e2c36e1a5e0c5c8dd27b29d/bfbc2-shader-tools/FORMAT.md)
-- [AnirohDev/FBOneTools](https://github.com/AnirohDev/FBOneTools)

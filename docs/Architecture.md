@@ -1,6 +1,6 @@
 # Architecture
 
-Last verified: 2026-11-02
+Last verified: 2026-12-29
 
 This document describes the current BFBC2 recompilation architecture, the
 boundaries between project-owned code and ReXGlue, and the intended direction
@@ -8,7 +8,7 @@ for asset tooling, networking, and native rendering.
 
 Related documents:
 
-- [File formats and Blender importer roadmap](./FileFormats.md)
+- [File formats](./FileFormats.md)
 - [Gameplay and regression testing](./Implementation/Testing.md)
 - [Networking](./Networking.md)
 - [Rendering](./Rendering.md)
@@ -24,7 +24,7 @@ Related documents:
 - Introduce native rendering incrementally, with a live fallback to emulated
   output.
 - Keep reusable Frostbite 1.5 asset knowledge outside generated recompilation
-  output so it can later support tools such as a Blender importer.
+  output so that other tools can use it.
 
 ## System overview
 
@@ -145,6 +145,31 @@ their dispatcher allocation are removed immediately, but deferring the native
 `FreeLibrary`/`dlclose` prevents a thread from returning into unmapped host
 code.
 
+## Engine and middleware
+
+`Game.xex` contains a table that describes the engine's own classes: about
+1,900 names in 22 modules such as `GameSharedResources`, `Animation`,
+`Physics`, `WorldRender`, and `Terrain`. Each class record gives the name, size,
+alignment, and members with their types and offsets. In the loaded image the
+class records start near `0x83CF3000`, are 24 bytes long, and are big-endian.
+They are useful for naming guest structures, for reading [DBX](./FileFormats.md)
+data, and for checking which
+[settings](./Implementation/GraphicsSettings.md#which-setting-names-exist)
+exist. The PC executable has the same kind of table, described by rules
+`ENG-TI-1` to `ENG-TI-3` of
+[`bfbc2-tool-suite`](https://github.com/mathewsbinny/bfbc2-tool-suite/blob/1dbf2fc7e0a6fc7a345bdb6a106fda2a00bff8aa/spec/engine/internals.md).
+Its addresses and offsets do not apply to the Xbox game.
+
+Strings in the image also identify the middleware:
+
+| Library | Use |
+| --- | --- |
+| Havok 5.5.0 | Physics |
+| Granny | Animation and skeletons |
+| Bink | Video |
+| Plasma | EA's online services; see [Networking](./Networking.md) |
+| EASTL | EA's C++ containers |
+
 ## Current memory map
 
 | Module | Guest image range | Executable code range | Generated mappings |
@@ -254,8 +279,8 @@ D3D12 path may bind a matching replacement as a separate host texture. Vulkan
 uses the original textures. Texture overrides are separate from the native
 content cache.
 
-The archive and resource research intended for future runtime decoding and a
-Blender importer is documented in [FileFormats](./FileFormats.md). See
+The archives and resource types are documented in
+[File formats](./FileFormats.md). See
 [Local PC texture overrides](./Implementation/TextureOverrides.md) for the
 pilot's requirements and limitations.
 
@@ -291,7 +316,7 @@ changes are evaluated for possible upstreaming.
 
 ## Current status
 
-Status updated: 2026-11-01.
+Status updated: 2026-12-29.
 
 Verified:
 
@@ -307,8 +332,9 @@ Verified:
   guest thread.
 - Frostbite creates `ServerLoad`, read-ahead I/O, and read-ahead decompression
   workers, proving that real campaign loading begins.
-- SP_01 and the SP_02 opening reach rendered, controllable gameplay through
-  the emulated renderer.
+- SP_01 to SP_04 reach rendered, controllable gameplay through the emulated
+  D3D12 renderer. Only their openings have been tested. On Vulkan, some
+  [models are missing](./Implementation/KnownIssues.md#intermittent-mission-2-rendering-defects).
 
 Not yet complete:
 
@@ -316,10 +342,11 @@ Not yet complete:
   sequences need validation.
 - Actual gameplay cadence at 30 FPS has not been validated over 60 active
   seconds.
-- No BFBC2 native scene renderer is registered.
+- The native scene renderer is a D3D12 diagnostic for SP_02 and is off by
+  default. It is not a replacement for the emulated renderer.
 - Network service, matchmaking, and online identity behavior are not
   implemented.
-- Asset decoding is research/tooling work rather than a runtime subsystem.
+- The runtime decodes only the assets that the diagnostic renderer needs.
 
 ## Design rules
 

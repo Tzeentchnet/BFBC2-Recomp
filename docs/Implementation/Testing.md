@@ -832,7 +832,8 @@ cmake --build --preset win-amd64-debug --target `
 .\out\build\win-amd64-debug\bfbc2_draw_coverage_test.exe
 ```
 
-The camera test covers both decoders. For the per-object layout, it checks a
+The camera test covers both decoders. For the per-object layout, which is the
+[vegetation layout](../FileFormats.md#engine-constants), it checks a
 non-uniformly scaled object and a guest depth mapping that differs from the
 native one. It checks that the native view-projection preserves screen
 position and view depth, and it rejects projective object rows, a

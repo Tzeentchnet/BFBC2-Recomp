@@ -11,7 +11,7 @@ Related documents:
 
 - [Architecture](./Architecture.md)
 - [Rendering](./Rendering.md)
-- [File formats and Blender importer roadmap](./FileFormats.md)
+- [File formats](./FileFormats.md)
 
 ## Evaluation criteria
 
