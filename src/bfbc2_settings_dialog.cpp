@@ -229,7 +229,8 @@ void RuntimeSettingsDialog::OnDraw(ImGuiIO& io) {
   if (ImGui::BeginTabBar("##settings-tabs")) {
     if (ImGui::BeginTabItem("Video")) {
       DrawBool("vsync", "Vertical sync",
-               "Synchronize presentation to the display refresh rate.");
+               "Makes the game wait for a 60 Hz signal, as on the console. It "
+               "does not follow your screen, so it does not stop tearing.");
       DrawBool("show_fps_counter", "Show FPS counter");
 
       if (IsLiveSetting("anisotropic_override")) {

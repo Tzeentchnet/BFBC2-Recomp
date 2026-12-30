@@ -171,9 +171,9 @@ constexpr wchar_t kFullscreenTooltip[] =
     L"Starts the game in fullscreen mode on the selected display. Changing "
     L"this requires restarting the game.";
 constexpr wchar_t kVsyncTooltip[] =
-    L"Synchronizes presentation to the display refresh rate to reduce "
-    L"tearing. This may add latency. It can also be changed from the in-game "
-    L"Escape menu.";
+    L"Makes the game wait for a 60 Hz signal, as on the console. It does not "
+    L"follow your screen, so it does not stop tearing. It can also be changed "
+    L"from the in-game Escape menu.";
 constexpr wchar_t kInputBackendTooltip[] =
     L"Selects the host controller API. XInput is the normal Windows choice; "
     L"SDL may help with controllers not exposed through XInput. Changing "

@@ -92,7 +92,7 @@
     },
     {
       "id": "vsync", "label": "V-Sync", "group": "Display",
-      "help": "Waits for your screen's refresh, so the picture doesn't tear.",
+      "help": "Makes the game wait for a 60 Hz signal, as on the console. It doesn't follow your screen, so it doesn't stop tearing.",
       "choices": [
         { "label": "Off", "set": { "vsync": "false" } },
         { "label": "On", "set": { "vsync": "true" } }

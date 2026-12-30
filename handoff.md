@@ -1555,9 +1555,9 @@ Ideas to test, in order of cost:
 - **Cfg experiments that did NOT change it** (all in mission 1 or 2):
   `Pathfinding.UseLocalPathfinding` true/false, `Server.JobEnable false`,
   `Order.RejectBadGoals false`, `Order.UseTraceLineFallback true`,
-  `Order.FindNearestSearchRadius 200`, `Order.FindNearestDistMax 200`. The `Order.`
-  category name is unverified (struct `OrderSettings`); only `Render.ShadowsEnable`
-  has been confirmed to work.
+  `Order.FindNearestSearchRadius 200`, `Order.FindNearestDistMax 200`. The four
+  `Order.` lines never reach the game (confirmed 2026-12-29, see
+  [Known issues](./docs/Implementation/KnownIssues.md)).
 - **Key discriminator:** enemy AI moves; friendly squad AI does not move except for
   scripted waypoint orders. Candidates: the friendly follow/formation order path
   (`AI/Orders`, `AI/Formations`, `FollowPlayerOrder`), the player-as-squad-leader

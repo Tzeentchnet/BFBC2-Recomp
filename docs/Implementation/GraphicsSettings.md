@@ -160,8 +160,9 @@ cannot show every effect, least of all for grass.
 The game reads the shadow distance, `WorldRender.MinScreenArea`,
 `VisualTerrain.GeometryLodScale`, and `Overgrowth.GlobalLodScale` again in every
 frame. The terrain uses a copy of its settings, not the object that the file
-fills. The parser can also create tables for unknown categories, so a successful
-launch after adding a line is not proof that the game uses it.
+fills. The game ignores a line with an unknown name without a message and still
+applies the lines after it, so a successful launch after adding a line is not
+proof that the game uses it.
 
 ### Which setting names exist
 
@@ -215,6 +216,11 @@ settings line cannot change them. Do not assume options from the PC executable
 or unrelated games work here.
 
 ### Try values in an isolated file
+
+`Client.LoadMenu false`, `Client.Level`, and `Server.Level` belong only in such
+test files. The launcher and the test scripts replace them in their own copy and
+add the start options they need. Without those options, a start with these lines
+and `--skip_splash` stays black.
 
 Copy the current settings to a new file, or create an empty file if the original
 does not exist. Edit the copy and ensure it contains only one assignment for
@@ -317,7 +323,7 @@ known rendering defects.
 | Post-process antialiasing | `--swap_post_effect=fxaa` | Accepts `none`, `fxaa`, or `fxaa_extreme`; this filters the output and may soften it. |
 | Guest 2x MSAA handling | `--native_2x_msaa` | Enables native handling when the guest requests 2x MSAA; it does not force the game to request it. Use `--no-native_2x_msaa` for a comparison. |
 | Presentation filter | `--present_effect=bilinear` | Controls presentation, not scene resolution. The currently tested build has FidelityFX disabled, so CAS and FSR are not available in that build. |
-| Synchronization and FPS | `--vsync`, `--show_fps_counter` | Vsync affects presentation timing; the counter reports guest FPS. Neither changes the game assets or draw resolution. |
+| Synchronization and FPS | `--vsync`, `--show_fps_counter` | Vsync sets the game's own vertical-blank signal: 60 Hz when on, about 1,000 Hz when off. It does not synchronize the picture with the screen on Direct3D 12 or Vulkan, so it does not stop tearing. The counter reports guest FPS. |
 | Backend | `--gpu_backend=d3d12` | Selects `d3d12`, `vulkan`, or `auto`. Texture overrides currently work only on D3D12. |
 | Local texture pack | `--no-texture_overrides` | Disables optional PC texture replacements independently of draw scale. See [texture overrides](./TextureOverrides.md). |
 

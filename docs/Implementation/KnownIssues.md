@@ -67,8 +67,10 @@ goal rejection, trace-line fallback, and search radii did not restore movement.
 The goal rejection, trace-line, and search radius lines had nothing to change:
 `RejectBadGoals`, `UseTraceLineFallback`, `FindNearestSearchRadius`, and
 `FindNearestDistMax` are not settings in `Game.xex`. They belong to
-`NavigationConstantData`, which the game loads from `AI/Settings.dbx`. Any
-`Order.` lines left in `XenonGameSettings.cfg` from those tests can be removed.
+`NavigationConstantData`, which the game loads from `AI/Settings.dbx`. A test in
+SP_02 on 2026-12-29 confirmed it: with these `Order.` lines, with other values,
+and without the lines, the game kept the same four values (bad goal rejection and
+trace-line fallback on, search radius 50, maximum distance 5).
 
 ## Intermittent mission 2 rendering defects
 
