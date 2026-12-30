@@ -1,0 +1,31 @@
+Copy the root name before XamContentCreate runs in the background. The guest can
+reuse the memory that holds it as soon as the call returns, and the content was
+then mounted under a wrong name. Official ReXGlue fixed this in 87fb6fd0
+(v0.16.1, issue 802).
+
+diff --git a/src/kernel/xam/xam_content.cpp b/src/kernel/xam/xam_content.cpp
+index 5afa83e..43cecc0 100644
+--- a/src/kernel/xam/xam_content.cpp
++++ b/src/kernel/xam/xam_content.cpp
+@@ -9,6 +9,8 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
+ 
++#include <string>
++
+ #include <rex/cvar.h>
+ #include <rex/kernel/xam/private.h>
+ #include <rex/logging.h>
+@@ -147,8 +149,10 @@ u32 xeXamContentCreate(u32 user_index, mapped_string root_name, mapped_void cont
+     *disposition_ptr = 0;
+   }
+ 
+-  auto run = [content_manager, xuid, root_name = root_name.value(), flags, content_data,
+-              disposition_ptr,
++  // With an overlapped, this runs after the call has returned, when the guest
++  // may have reused the memory that holds the root name.
++  auto run = [content_manager, xuid, root_name = std::string(root_name.value()), flags,
++              content_data, disposition_ptr,
+               license_mask_ptr](uint32_t& extended_error, uint32_t& length) -> X_RESULT {
+     X_RESULT result = X_ERROR_INVALID_PARAMETER;
+     kDispositionState disposition = kDispositionState::Unknown;

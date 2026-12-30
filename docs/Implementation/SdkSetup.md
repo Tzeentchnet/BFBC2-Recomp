@@ -3,7 +3,7 @@
 The project pins ReXGlue to Skate 3 Recomp's SDK fork. The commands below use
 PowerShell from the repository root and the Windows AMD64 debug preset.
 
-The project deliberately does not use official ReXGlue v0.12.0 yet: it lacks
+The project deliberately does not use the official ReXGlue SDK yet: it lacks
 the fork's native-output renderer interface that the BFBC2 native renderer
 depends on. See
 [Official SDK v0.12.0: not adopted](../UpstreamNotes.md#official-sdk-v0120-not-adopted).
@@ -38,11 +38,13 @@ callback, precise scalar floating-point, and graphics changes.
 The experimental texture-override patch follows the graphics memory and
 readback patch in that sequence. The focused physical-protection range
 validation patch follows the graphics memory/readback patch and runs before
-the primary-ringbuffer handoff patch. Two patches come last:
+the primary-ringbuffer handoff patch. Three patches come last:
 `rexglue-swap-timing.patch` for the
 [session report](./LauncherAndRuntimeSettings.md#session-report-in-the-log),
-then `rexglue-shader-storage-progress.patch` for the
-[shader preparation](./LauncherAndRuntimeSettings.md#shader-preparation-at-the-first-start).
+`rexglue-shader-storage-progress.patch` for the
+[shader preparation](./LauncherAndRuntimeSettings.md#shader-preparation-at-the-first-start),
+then `rexglue-xam-content-root-name.patch`, a
+[backported save fix](../UpstreamNotes.md#official-sdk-v0120-not-adopted).
 
 The Skate SDK currently references an ImGui docking commit that was removed by
 an upstream history rewrite. The script uses a surviving docking revision from
