@@ -1,0 +1,883 @@
+// bfbc2_recomp - ReXGlue Recompiled Project
+
+#include "bfbc2_package_plan.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cctype>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <limits>
+#include <sstream>
+#include <span>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+#include "bfbc2_fbrb.h"
+#include "bfbc2_gzip.h"
+
+namespace bfbc2 {
+namespace {
+
+constexpr std::string_view kManifestSignature =
+    "Signature 29027138e34e0c8752d198bf245a99e7d9fd0c41";
+constexpr std::string_view kManifestAuthority = "Authorative";
+constexpr std::string_view kSourcePrefix = "BundleSource ";
+constexpr std::string_view kTargetPrefix = "BundleTarget ";
+constexpr uintmax_t kMaximumManifestSize = 1024 * 1024;
+constexpr size_t kExpectedSourceCount = 330;
+constexpr size_t kExpectedTargetCount = 429;
+constexpr size_t kMaximumMetadataSize = 64 * 1024 * 1024;
+constexpr std::string_view kPackageCacheDirectory = "bfbc2_package_overlays_v1";
+
+struct PackagePath {
+  std::string manifest_path;
+  std::string relative_path;
+};
+
+struct BundleGroup {
+  PackagePath source;
+  std::vector<PackagePath> targets;
+};
+
+struct PackageOverlay {
+  std::vector<uint8_t> compressed_metadata;
+  std::vector<FbrbArchive> archives;
+  std::string cache_filename;
+};
+
+std::string FoldAsciiCase(std::string_view value) {
+  std::string result(value);
+  std::transform(result.begin(), result.end(), result.begin(), [](unsigned char character) {
+    return static_cast<char>(std::tolower(character));
+  });
+  return result;
+}
+
+bool ParsePackagePath(std::string_view value, PackagePath& result, std::string& error) {
+  constexpr std::string_view kGamePrefix = "game:";
+  if (!value.starts_with(kGamePrefix)) {
+    error = "package path does not start with 'game:'";
+    return false;
+  }
+
+  std::string_view relative = value.substr(kGamePrefix.size());
+  if (relative.empty() || relative.front() == '/' || relative.front() == '\\') {
+    error = "package path is not relative to 'game:'";
+    return false;
+  }
+
+  std::string normalized;
+  size_t segment_start = 0;
+  while (segment_start < relative.size()) {
+    const size_t separator = relative.find_first_of("/\\", segment_start);
+    const size_t segment_end = separator == std::string_view::npos ? relative.size() : separator;
+    const std::string_view segment = relative.substr(segment_start, segment_end - segment_start);
+    if (segment.empty() || segment == "." || segment == ".." ||
+        segment.find(':') != std::string_view::npos) {
+      error = "package path contains an invalid segment";
+      return false;
+    }
+
+    if (!normalized.empty()) {
+      normalized.push_back('/');
+    }
+    normalized.append(segment);
+
+    if (separator == std::string_view::npos) {
+      break;
+    }
+    segment_start = separator + 1;
+  }
+
+  result.manifest_path = std::string(value);
+  result.relative_path = std::move(normalized);
+  return true;
+}
+
+bool ReadManifestLine(std::ifstream& input, std::string& line) {
+  if (!std::getline(input, line)) {
+    return false;
+  }
+  if (!line.empty() && line.back() == '\r') {
+    line.pop_back();
+  }
+  return true;
+}
+
+bool ParseManifest(const std::filesystem::path& manifest_path, std::vector<BundleGroup>& groups,
+                   std::string& error) {
+  std::error_code filesystem_error;
+  const uintmax_t manifest_size = std::filesystem::file_size(manifest_path, filesystem_error);
+  if (filesystem_error) {
+    error = "cannot inspect package manifest: " + filesystem_error.message();
+    return false;
+  }
+  if (manifest_size == 0 || manifest_size > kMaximumManifestSize) {
+    error = "package manifest size is outside the supported range";
+    return false;
+  }
+
+  std::ifstream input(manifest_path, std::ios::binary);
+  if (!input) {
+    error = "cannot open package manifest";
+    return false;
+  }
+
+  size_t line_number = 1;
+  std::string line;
+  if (!ReadManifestLine(input, line) || line != kManifestSignature) {
+    error = "line 1 does not contain the supported package signature";
+    return false;
+  }
+  ++line_number;
+  if (!ReadManifestLine(input, line) || line != kManifestAuthority) {
+    error = "line 2 does not contain the supported authority marker";
+    return false;
+  }
+
+  std::unordered_set<std::string> sources;
+  BundleGroup* current_group = nullptr;
+  size_t target_count = 0;
+  while (ReadManifestLine(input, line)) {
+    ++line_number;
+    if (line.empty()) {
+      continue;
+    }
+
+    if (line.starts_with(kSourcePrefix)) {
+      if (current_group && current_group->targets.empty()) {
+        error = "line " + std::to_string(line_number) +
+                " starts a new bundle before the prior source has a target";
+        return false;
+      }
+
+      PackagePath source;
+      std::string path_error;
+      if (!ParsePackagePath(std::string_view(line).substr(kSourcePrefix.size()), source,
+                            path_error)) {
+        error = "line " + std::to_string(line_number) + ": " + path_error;
+        return false;
+      }
+      if (!sources.insert(FoldAsciiCase(source.manifest_path)).second) {
+        error = "line " + std::to_string(line_number) + " repeats a bundle source";
+        return false;
+      }
+
+      groups.push_back({std::move(source), {}});
+      current_group = &groups.back();
+      continue;
+    }
+
+    if (line.starts_with(kTargetPrefix)) {
+      if (!current_group) {
+        error = "line " + std::to_string(line_number) + " declares a target before a source";
+        return false;
+      }
+
+      PackagePath target;
+      std::string path_error;
+      if (!ParsePackagePath(std::string_view(line).substr(kTargetPrefix.size()), target,
+                            path_error)) {
+        error = "line " + std::to_string(line_number) + ": " + path_error;
+        return false;
+      }
+      const std::string target_key = FoldAsciiCase(target.manifest_path);
+      if (std::any_of(current_group->targets.begin(), current_group->targets.end(),
+                      [&](const PackagePath& existing) {
+                        return FoldAsciiCase(existing.manifest_path) == target_key;
+                      })) {
+        error = "line " + std::to_string(line_number) + " repeats a target for the current source";
+        return false;
+      }
+
+      current_group->targets.push_back(std::move(target));
+      ++target_count;
+      continue;
+    }
+
+    error = "line " + std::to_string(line_number) + " contains an unsupported manifest record";
+    return false;
+  }
+
+  if (!input.eof()) {
+    error = "failed while reading package manifest";
+    return false;
+  }
+  if (current_group && current_group->targets.empty()) {
+    error = "the final bundle source does not have a target";
+    return false;
+  }
+  if (groups.size() != kExpectedSourceCount || target_count != kExpectedTargetCount) {
+    error = "package manifest contains " + std::to_string(groups.size()) + " sources and " +
+            std::to_string(target_count) + " targets; expected " +
+            std::to_string(kExpectedSourceCount) + " and " + std::to_string(kExpectedTargetCount);
+    return false;
+  }
+
+  return true;
+}
+
+std::filesystem::path HostPackagePath(const std::filesystem::path& game_data_root,
+                                      std::string_view relative_path) {
+  std::filesystem::path result = game_data_root / "dist" / "xenon";
+  size_t segment_start = 0;
+  while (segment_start < relative_path.size()) {
+    const size_t separator = relative_path.find('/', segment_start);
+    const size_t segment_end =
+        separator == std::string_view::npos ? relative_path.size() : separator;
+    result /= std::string(relative_path.substr(segment_start, segment_end - segment_start));
+    if (separator == std::string_view::npos) {
+      break;
+    }
+    segment_start = separator + 1;
+  }
+  return result;
+}
+
+std::string GuestPackagePath(std::string_view relative_path) {
+  std::string result = "game:\\dist\\xenon\\";
+  result.append(relative_path);
+  std::replace(result.begin(), result.end(), '/', '\\');
+  return result;
+}
+
+bool IsRegularFile(const std::filesystem::path& path, bool& is_regular, std::string& error) {
+  std::error_code filesystem_error;
+  const bool exists = std::filesystem::exists(path, filesystem_error);
+  if (filesystem_error) {
+    error = "cannot inspect '" + path.string() + "': " + filesystem_error.message();
+    return false;
+  }
+  if (!exists) {
+    is_regular = false;
+    return true;
+  }
+
+  is_regular = std::filesystem::is_regular_file(path, filesystem_error);
+  if (filesystem_error) {
+    error = "cannot inspect '" + path.string() + "': " + filesystem_error.message();
+    return false;
+  }
+  if (!is_regular) {
+    error = "package path exists but is not a file: " + path.string();
+    return false;
+  }
+  return true;
+}
+
+std::string NormalizeLogicalPackagePath(std::string_view value) {
+  std::string normalized = FoldAsciiCase(value);
+  std::replace(normalized.begin(), normalized.end(), '\\', '/');
+  constexpr std::string_view kGamePrefix = "game:";
+  constexpr std::string_view kDistributionPrefix = "dist/xenon/";
+  if (normalized.starts_with(kGamePrefix)) {
+    normalized.erase(0, kGamePrefix.size());
+  }
+  while (!normalized.empty() && normalized.front() == '/') {
+    normalized.erase(normalized.begin());
+  }
+  if (normalized.starts_with(kDistributionPrefix)) {
+    normalized.erase(0, kDistributionPrefix.size());
+  }
+  return normalized;
+}
+
+uint32_t LoadU32BigEndian(std::span<const uint8_t> input, size_t offset) {
+  return (uint32_t(input[offset]) << 24) | (uint32_t(input[offset + 1]) << 16) |
+         (uint32_t(input[offset + 2]) << 8) | uint32_t(input[offset + 3]);
+}
+
+void AppendU32BigEndian(std::vector<uint8_t>& output, uint32_t value) {
+  output.push_back(static_cast<uint8_t>(value >> 24));
+  output.push_back(static_cast<uint8_t>(value >> 16));
+  output.push_back(static_cast<uint8_t>(value >> 8));
+  output.push_back(static_cast<uint8_t>(value));
+}
+
+void HashBytes(uint64_t& hash, std::span<const uint8_t> bytes) {
+  constexpr uint64_t kFnvPrime = 1099511628211ULL;
+  for (const uint8_t byte : bytes) {
+    hash ^= byte;
+    hash *= kFnvPrime;
+  }
+}
+
+void HashString(uint64_t& hash, std::string_view value) {
+  HashBytes(hash, std::span(reinterpret_cast<const uint8_t*>(value.data()), value.size()));
+}
+
+void HashU64(uint64_t& hash, uint64_t value) {
+  std::array<uint8_t, 8> bytes{};
+  for (size_t index = 0; index < bytes.size(); ++index) {
+    bytes[index] = static_cast<uint8_t>(value >> (index * 8));
+  }
+  HashBytes(hash, bytes);
+}
+
+bool DescribeEffectiveSource(std::string_view logical_path,
+                             const std::filesystem::path& host_path,
+                             bool materialized_overlay,
+                             EffectivePackageSource& source,
+                             std::string& error) {
+  std::error_code filesystem_error;
+  const uintmax_t file_size =
+      std::filesystem::file_size(host_path, filesystem_error);
+  if (filesystem_error ||
+      file_size > std::numeric_limits<uint64_t>::max()) {
+    error = "cannot inspect effective package '" + host_path.string() +
+            "': " + (filesystem_error ? filesystem_error.message()
+                                      : "file size is unsupported");
+    return false;
+  }
+  const auto write_time =
+      std::filesystem::last_write_time(host_path, filesystem_error);
+  if (filesystem_error) {
+    error = "cannot inspect effective package time '" + host_path.string() +
+            "': " + filesystem_error.message();
+    return false;
+  }
+
+  source = {};
+  source.logical_path = NormalizeLogicalPackagePath(logical_path);
+  source.host_path = host_path;
+  source.file_size = static_cast<uint64_t>(file_size);
+  source.last_write_time =
+      static_cast<int64_t>(write_time.time_since_epoch().count());
+  source.materialized_overlay = materialized_overlay;
+
+  uint64_t revision = 14695981039346656037ULL;
+  HashString(revision, "bfbc2-effective-package-v1");
+  HashString(revision, source.logical_path);
+  HashU64(revision, source.file_size);
+  HashU64(revision, static_cast<uint64_t>(source.last_write_time));
+  HashU64(revision, materialized_overlay ? 1 : 0);
+  source.revision = revision;
+  return true;
+}
+
+bool BuildOverlayPlan(const std::filesystem::path& game_data_root, const BundleGroup& group,
+                      PackageOverlay& overlay, std::string& error) {
+  if (group.targets.size() < 2 || FoldAsciiCase(group.targets.front().relative_path) !=
+                                      FoldAsciiCase(group.source.relative_path)) {
+    error = "package overlay '" + group.source.manifest_path +
+            "' does not begin with its level-specific delta";
+    return false;
+  }
+
+  overlay = {};
+  std::vector<FbrbEntry> merged_entries;
+  std::unordered_map<std::string, size_t> merged_entry_indices;
+  uint64_t payload_base = 0;
+  for (auto target = group.targets.rbegin(); target != group.targets.rend(); ++target) {
+    FbrbArchive archive;
+    if (!ReadFbrbArchiveIndex(HostPackagePath(game_data_root, target->relative_path), archive,
+                              error)) {
+      return false;
+    }
+    if (payload_base + archive.uncompressed_payload_size > std::numeric_limits<uint32_t>::max()) {
+      error = "package overlay payload exceeds 4 GiB: " + group.source.manifest_path;
+      return false;
+    }
+
+    for (FbrbEntry entry : archive.entries) {
+      const std::string key = FoldAsciiCase(entry.path);
+      const auto existing = merged_entry_indices.find(key);
+      if (!entry.active) {
+        if (existing != merged_entry_indices.end()) {
+          merged_entries[existing->second].active = 0;
+          merged_entry_indices.erase(existing);
+        }
+        continue;
+      }
+      entry.payload_base = static_cast<uint32_t>(payload_base);
+      if (existing != merged_entry_indices.end()) {
+        merged_entries[existing->second] = std::move(entry);
+      } else {
+        merged_entry_indices.emplace(key, merged_entries.size());
+        merged_entries.push_back(std::move(entry));
+      }
+    }
+
+    payload_base += archive.uncompressed_payload_size;
+    overlay.archives.push_back(std::move(archive));
+  }
+
+  std::vector<uint8_t> string_table;
+  std::unordered_map<std::string, uint32_t> string_offsets;
+  auto add_string = [&](const std::string& value, uint32_t& offset) {
+    const auto existing = string_offsets.find(value);
+    if (existing != string_offsets.end()) {
+      offset = existing->second;
+      return true;
+    }
+    if (string_table.size() + value.size() + 1 > std::numeric_limits<uint32_t>::max()) {
+      return false;
+    }
+    offset = static_cast<uint32_t>(string_table.size());
+    string_table.insert(string_table.end(), value.begin(), value.end());
+    string_table.push_back(0);
+    string_offsets.emplace(value, offset);
+    return true;
+  };
+
+  struct EncodedEntry {
+    uint32_t path_offset;
+    uint32_t active;
+    uint32_t payload_offset;
+    uint32_t payload_size;
+    uint32_t alternate_size;
+    uint32_t resource_type_offset;
+  };
+  std::vector<EncodedEntry> encoded_entries;
+  encoded_entries.reserve(merged_entry_indices.size());
+  for (const FbrbEntry& entry : merged_entries) {
+    if (!entry.active) {
+      continue;
+    }
+    EncodedEntry encoded{};
+    if (!add_string(entry.path, encoded.path_offset) ||
+        !add_string(entry.resource_type, encoded.resource_type_offset)) {
+      error = "package overlay string table exceeds 4 GiB: " + group.source.manifest_path;
+      return false;
+    }
+    if (uint64_t(entry.payload_base) + entry.payload_offset >
+        std::numeric_limits<uint32_t>::max()) {
+      error = "package overlay entry offset exceeds 4 GiB: " + group.source.manifest_path;
+      return false;
+    }
+    encoded.active = entry.active;
+    encoded.payload_offset = entry.payload_base + entry.payload_offset;
+    encoded.payload_size = entry.payload_size;
+    encoded.alternate_size = entry.alternate_size;
+    encoded_entries.push_back(encoded);
+  }
+
+  if (encoded_entries.size() > std::numeric_limits<uint32_t>::max()) {
+    error = "package overlay has too many entries: " + group.source.manifest_path;
+    return false;
+  }
+
+  std::vector<uint8_t> metadata;
+  const uint64_t metadata_size = 8 + string_table.size() + 4 + encoded_entries.size() * 24 + 5;
+  if (metadata_size > kMaximumMetadataSize) {
+    error = "package overlay metadata exceeds the supported size: " + group.source.manifest_path;
+    return false;
+  }
+  metadata.reserve(static_cast<size_t>(metadata_size));
+  AppendU32BigEndian(metadata, kFbrbVersion);
+  AppendU32BigEndian(metadata, static_cast<uint32_t>(string_table.size()));
+  metadata.insert(metadata.end(), string_table.begin(), string_table.end());
+  AppendU32BigEndian(metadata, static_cast<uint32_t>(encoded_entries.size()));
+  for (const EncodedEntry& entry : encoded_entries) {
+    AppendU32BigEndian(metadata, entry.path_offset);
+    AppendU32BigEndian(metadata, entry.active);
+    AppendU32BigEndian(metadata, entry.payload_offset);
+    AppendU32BigEndian(metadata, entry.payload_size);
+    AppendU32BigEndian(metadata, entry.alternate_size);
+    AppendU32BigEndian(metadata, entry.resource_type_offset);
+  }
+  metadata.push_back(1);
+  AppendU32BigEndian(metadata, static_cast<uint32_t>(payload_base));
+
+  std::string gzip_error;
+  if (!CompressGzip(metadata, overlay.compressed_metadata, gzip_error)) {
+    error = "cannot compress package overlay metadata for '" + group.source.manifest_path +
+            "': " + gzip_error;
+    return false;
+  }
+
+  uint64_t fingerprint = 14695981039346656037ULL;
+  HashString(fingerprint, "bfbc2-package-overlay-v1");
+  HashString(fingerprint, FoldAsciiCase(group.source.relative_path));
+  HashBytes(fingerprint, overlay.compressed_metadata);
+  for (const FbrbArchive& archive : overlay.archives) {
+    HashString(fingerprint, FoldAsciiCase(archive.path.generic_string()));
+    HashU64(fingerprint, archive.file_size);
+    HashU64(fingerprint, static_cast<uint64_t>(archive.last_write_time));
+  }
+  std::ostringstream filename;
+  filename << "overlay-" << std::hex << std::setw(16) << std::setfill('0') << fingerprint
+           << ".fbrb";
+  overlay.cache_filename = filename.str();
+  return true;
+}
+
+bool CacheMatches(const std::filesystem::path& path, const PackageOverlay& overlay, bool& matches,
+                  std::string& error) {
+  matches = false;
+  bool is_regular = false;
+  if (!IsRegularFile(path, is_regular, error) || !is_regular) {
+    return error.empty();
+  }
+
+  uint64_t expected_size = 8 + overlay.compressed_metadata.size();
+  for (const FbrbArchive& archive : overlay.archives) {
+    if (archive.stored_payload_size > std::numeric_limits<uint64_t>::max() - expected_size) {
+      error = "package overlay cache size overflows";
+      return false;
+    }
+    expected_size += archive.stored_payload_size;
+  }
+
+  std::error_code filesystem_error;
+  const uintmax_t actual_size = std::filesystem::file_size(path, filesystem_error);
+  if (filesystem_error) {
+    error = "cannot inspect package overlay cache '" + path.string() +
+            "': " + filesystem_error.message();
+    return false;
+  }
+  if (actual_size != expected_size) {
+    return true;
+  }
+
+  std::ifstream input(path, std::ios::binary);
+  if (!input) {
+    error = "cannot open package overlay cache: " + path.string();
+    return false;
+  }
+  std::vector<uint8_t> prefix(8 + overlay.compressed_metadata.size());
+  input.read(reinterpret_cast<char*>(prefix.data()), prefix.size());
+  if (!input || std::string_view(reinterpret_cast<const char*>(prefix.data()), 4) != "FbRB" ||
+      LoadU32BigEndian(prefix, 4) != overlay.compressed_metadata.size() ||
+      !std::equal(overlay.compressed_metadata.begin(), overlay.compressed_metadata.end(),
+                  prefix.begin() + 8)) {
+    return true;
+  }
+
+  matches = true;
+  return true;
+}
+
+bool CopyStoredPayload(std::ofstream& output, const FbrbArchive& archive, std::string& error) {
+  std::ifstream input(archive.path, std::ios::binary);
+  if (!input) {
+    error = "cannot reopen FbRB archive: " + archive.path.string();
+    return false;
+  }
+  if (archive.stored_payload_offset >
+      static_cast<uint64_t>(std::numeric_limits<std::streamoff>::max())) {
+    error = "FbRB payload offset exceeds host stream limits: " + archive.path.string();
+    return false;
+  }
+  input.seekg(static_cast<std::streamoff>(archive.stored_payload_offset));
+  if (!input) {
+    error = "cannot seek to FbRB payload: " + archive.path.string();
+    return false;
+  }
+
+  std::vector<char> buffer(1024 * 1024);
+  uint64_t remaining = archive.stored_payload_size;
+  while (remaining != 0) {
+    const size_t chunk = static_cast<size_t>(std::min<uint64_t>(remaining, buffer.size()));
+    input.read(buffer.data(), chunk);
+    if (input.gcount() != static_cast<std::streamsize>(chunk)) {
+      error = "FbRB payload is truncated while copying: " + archive.path.string();
+      return false;
+    }
+    output.write(buffer.data(), chunk);
+    if (!output) {
+      error = "cannot write package overlay payload";
+      return false;
+    }
+    remaining -= chunk;
+  }
+  return true;
+}
+
+bool MaterializeOverlay(const std::filesystem::path& cache_directory, const PackageOverlay& overlay,
+                        std::string& error) {
+  std::error_code filesystem_error;
+  std::filesystem::create_directories(cache_directory, filesystem_error);
+  if (filesystem_error) {
+    error = "cannot create package overlay cache '" + cache_directory.string() +
+            "': " + filesystem_error.message();
+    return false;
+  }
+
+  const std::filesystem::path output_path = cache_directory / overlay.cache_filename;
+  bool cache_matches = false;
+  if (!CacheMatches(output_path, overlay, cache_matches, error)) {
+    return false;
+  }
+  if (cache_matches) {
+    return true;
+  }
+
+  const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+  const std::filesystem::path temporary_path =
+      output_path.string() + ".tmp-" + std::to_string(nonce);
+  std::ofstream output(temporary_path, std::ios::binary | std::ios::trunc);
+  if (!output) {
+    error = "cannot create package overlay cache: " + temporary_path.string();
+    return false;
+  }
+
+  const std::array<uint8_t, 4> magic = {'F', 'b', 'R', 'B'};
+  output.write(reinterpret_cast<const char*>(magic.data()), magic.size());
+  std::array<uint8_t, 4> metadata_size = {
+      static_cast<uint8_t>(overlay.compressed_metadata.size() >> 24),
+      static_cast<uint8_t>(overlay.compressed_metadata.size() >> 16),
+      static_cast<uint8_t>(overlay.compressed_metadata.size() >> 8),
+      static_cast<uint8_t>(overlay.compressed_metadata.size())};
+  output.write(reinterpret_cast<const char*>(metadata_size.data()), metadata_size.size());
+  output.write(reinterpret_cast<const char*>(overlay.compressed_metadata.data()),
+               overlay.compressed_metadata.size());
+  if (!output) {
+    error = "cannot write package overlay metadata";
+  }
+  for (const FbrbArchive& archive : overlay.archives) {
+    if (!error.empty() || !CopyStoredPayload(output, archive, error)) {
+      break;
+    }
+  }
+  output.close();
+  if (!error.empty() || !output) {
+    std::error_code cleanup_error;
+    std::filesystem::remove(temporary_path, cleanup_error);
+    if (error.empty()) {
+      error = "cannot finalize package overlay cache: " + temporary_path.string();
+    }
+    return false;
+  }
+
+  std::filesystem::rename(temporary_path, output_path, filesystem_error);
+  if (!filesystem_error) {
+    return true;
+  }
+
+  if (!CacheMatches(output_path, overlay, cache_matches, error)) {
+    std::error_code cleanup_error;
+    std::filesystem::remove(temporary_path, cleanup_error);
+    return false;
+  }
+  if (cache_matches) {
+    filesystem_error.clear();
+    std::filesystem::remove(temporary_path, filesystem_error);
+    if (filesystem_error) {
+      error = "cannot remove redundant temporary package overlay '" + temporary_path.string() +
+              "': " + filesystem_error.message();
+      return false;
+    }
+    return true;
+  }
+
+  std::filesystem::remove(output_path, filesystem_error);
+  if (filesystem_error) {
+    std::error_code cleanup_error;
+    std::filesystem::remove(temporary_path, cleanup_error);
+    error = "cannot replace package overlay cache '" + output_path.string() +
+            "': " + filesystem_error.message();
+    return false;
+  }
+  std::filesystem::rename(temporary_path, output_path, filesystem_error);
+  if (filesystem_error) {
+    std::error_code cleanup_error;
+    std::filesystem::remove(temporary_path, cleanup_error);
+    error = "cannot install package overlay cache '" + output_path.string() +
+            "': " + filesystem_error.message();
+    return false;
+  }
+  return true;
+}
+
+std::shared_ptr<const MergedPackage> DescribeMergedPackage(PackageOverlay overlay) {
+  auto package = std::make_shared<MergedPackage>();
+  package->index = {'F', 'b', 'R', 'B'};
+  package->index.reserve(8 + overlay.compressed_metadata.size());
+  AppendU32BigEndian(package->index, static_cast<uint32_t>(overlay.compressed_metadata.size()));
+  package->index.insert(package->index.end(), overlay.compressed_metadata.begin(),
+                        overlay.compressed_metadata.end());
+  for (const FbrbArchive& archive : overlay.archives) {
+    package->parts.push_back(
+        {archive.path, archive.stored_payload_offset, archive.stored_payload_size});
+  }
+  return package;
+}
+
+// Reads and packs the index of about a hundred packages, which takes seconds on
+// one thread.
+void PlanMergedPackages(const std::filesystem::path& game_data_root,
+                        const std::vector<const BundleGroup*>& groups, PackagePlan& plan) {
+  struct Result {
+    std::shared_ptr<const MergedPackage> package;
+    std::string error;
+  };
+  std::vector<Result> results(groups.size());
+  std::atomic<size_t> next = 0;
+  {
+    std::vector<std::jthread> workers;
+    const size_t count = std::min<size_t>(
+        {groups.size(), std::max(1u, std::thread::hardware_concurrency()), 12});
+    for (size_t worker = 0; worker < count; ++worker) {
+      workers.emplace_back([&] {
+        for (size_t i = next++; i < groups.size(); i = next++) {
+          PackageOverlay overlay;
+          if (BuildOverlayPlan(game_data_root, *groups[i], overlay, results[i].error)) {
+            results[i].package = DescribeMergedPackage(std::move(overlay));
+          }
+        }
+      });
+    }
+  }
+  for (size_t i = 0; i < groups.size(); ++i) {
+    if (results[i].package) {
+      plan.merged_packages.push_back({GuestPackagePath(groups[i]->source.relative_path),
+                                      std::move(results[i].package)});
+    } else {
+      plan.warnings.push_back(std::move(results[i].error));
+    }
+  }
+}
+
+bool PlanAliases(const std::filesystem::path& game_data_root, std::string selected_level,
+                 const std::vector<BundleGroup>& groups, PackagePlan& plan, std::string& error) {
+  std::replace(selected_level.begin(), selected_level.end(), '\\', '/');
+  while (!selected_level.empty() && selected_level.back() == '/') {
+    selected_level.pop_back();
+  }
+  std::string overlay_prefix;
+  if (!selected_level.empty()) {
+    PackagePath selected_level_path;
+    if (!ParsePackagePath("game:" + selected_level, selected_level_path, error)) {
+      error = "invalid --package_overlay_level: " + error;
+      return false;
+    }
+    overlay_prefix = FoldAsciiCase(selected_level_path.relative_path) + "/";
+  }
+
+  std::vector<const BundleGroup*> merges;
+  for (const BundleGroup& group : groups) {
+    bool source_exists = false;
+    if (!IsRegularFile(HostPackagePath(game_data_root, group.source.relative_path), source_exists,
+                       error)) {
+      return false;
+    }
+
+    for (const PackagePath& target : group.targets) {
+      bool target_exists = false;
+      const std::filesystem::path target_path =
+          HostPackagePath(game_data_root, target.relative_path);
+      if (!IsRegularFile(target_path, target_exists, error)) {
+        return false;
+      }
+      if (!target_exists) {
+        error = "package target is missing: " + target_path.string();
+        return false;
+      }
+    }
+
+    if (source_exists) {
+      const std::string source_key = FoldAsciiCase(group.source.relative_path);
+      const bool needs_merge = group.targets.size() > 1;
+      if (needs_merge && !overlay_prefix.empty() && source_key.starts_with(overlay_prefix)) {
+        PackageOverlay overlay;
+        if (!BuildOverlayPlan(game_data_root, group, overlay, error) ||
+            !MaterializeOverlay(plan.cache_directory, overlay, error)) {
+          return false;
+        }
+        EffectivePackageSource effective_source;
+        if (!DescribeEffectiveSource(
+                group.source.relative_path,
+                plan.cache_directory / overlay.cache_filename, true,
+                effective_source, error)) {
+          return false;
+        }
+        plan.view.sources.push_back(std::move(effective_source));
+        plan.aliases.push_back({GuestPackagePath(group.source.relative_path),
+                                std::string(kPackageCacheDevice) + "\\" +
+                                    overlay.cache_filename});
+        ++plan.overlay_count;
+        continue;
+      }
+      if (needs_merge) {
+        merges.push_back(&group);
+      }
+      EffectivePackageSource effective_source;
+      if (!DescribeEffectiveSource(
+              group.source.relative_path,
+              HostPackagePath(game_data_root, group.source.relative_path),
+              false, effective_source, error)) {
+        return false;
+      }
+      plan.view.sources.push_back(std::move(effective_source));
+      continue;
+    }
+    if (group.targets.size() != 1) {
+      error = "absent package source '" + group.source.manifest_path + "' has " +
+              std::to_string(group.targets.size()) +
+              " physical targets and cannot be represented by a file alias";
+      return false;
+    }
+
+    const PackagePath& target = group.targets.front();
+    EffectivePackageSource effective_source;
+    if (!DescribeEffectiveSource(
+            group.source.relative_path,
+            HostPackagePath(game_data_root, target.relative_path), false,
+            effective_source, error)) {
+      return false;
+    }
+    plan.view.sources.push_back(std::move(effective_source));
+    plan.aliases.push_back(
+        {GuestPackagePath(group.source.relative_path), GuestPackagePath(target.relative_path)});
+  }
+  PlanMergedPackages(game_data_root, merges, plan);
+  return true;
+}
+
+}  // namespace
+
+const EffectivePackageSource *
+EffectivePackageView::Find(std::string_view logical_path) const {
+  const std::string key = NormalizeLogicalPackagePath(logical_path);
+  const auto source = std::find_if(
+      sources.begin(), sources.end(), [&](const EffectivePackageSource& value) {
+        return value.logical_path == key;
+      });
+  return source == sources.end() ? nullptr : &*source;
+}
+
+bool PlanPackages(const std::filesystem::path& game_data_root,
+                  const std::filesystem::path& cache_root, std::string_view overlay_level,
+                  PackagePlan& plan, std::string& error) {
+  plan = {};
+  error.clear();
+
+  std::vector<BundleGroup> groups;
+  if (!ParseManifest(game_data_root / "package.mft", groups, error)) {
+    return false;
+  }
+
+  plan.view.sources.reserve(groups.size());
+  plan.cache_directory = cache_root / kPackageCacheDirectory;
+  if (!PlanAliases(game_data_root, std::string(overlay_level), groups, plan, error)) {
+    return false;
+  }
+
+  if (plan.view.sources.size() != groups.size()) {
+    error = "effective package view contains " + std::to_string(plan.view.sources.size()) +
+            " sources; expected " + std::to_string(groups.size());
+    return false;
+  }
+  uint64_t effective_revision = 14695981039346656037ULL;
+  HashString(effective_revision, "bfbc2-effective-package-view-v1");
+  for (const EffectivePackageSource& source : plan.view.sources) {
+    HashString(effective_revision, source.logical_path);
+    HashU64(effective_revision, source.revision);
+  }
+  plan.source_count = groups.size();
+  plan.view.revision = effective_revision;
+  return true;
+}
+
+}  // namespace bfbc2

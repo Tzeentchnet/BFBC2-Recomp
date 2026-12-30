@@ -4,18 +4,13 @@
 #include <string>
 #include <string_view>
 
+#include "bfbc2_game_settings.h"
+
 namespace rex::filesystem {
 class VirtualFileSystem;
 }
 
 namespace bfbc2 {
-
-bool BuildNormalFrontendSettings(std::string_view source, std::string& settings,
-                                 std::string& error);
-
-bool BuildDirectCampaignSettings(std::string_view source,
-                                 std::string_view campaign_level,
-                                 std::string& settings, std::string& error);
 
 bool MountNormalFrontendSettings(rex::filesystem::VirtualFileSystem& file_system,
                                  const std::filesystem::path& game_data_root,

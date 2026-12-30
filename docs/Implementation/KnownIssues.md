@@ -1,9 +1,36 @@
 # Known issues and investigations
 
-Last updated: 2026-11-04
+Last updated: 2026-12-29
 
 This page records current issues and fixes that still need broader validation.
 See [Testing](./Testing.md) for reproduction and regression-test options.
+
+## Crash when the next mission loads (fixed)
+
+Found and fixed 2026-12-29. A normal start of the releases up to v0.2.0 prepares
+only SP_01. SP_02 loaded in that state crashes with `0xC0000005`, so a campaign
+played from the menu should stop there.
+
+The packages of a level have to be merged with the data that levels share (see
+[File formats](../FileFormats.md#package-manifest-and-loose-files)). Those
+releases did that for one level at each start. Every other level then opened its
+unmerged packages. The direct level starts of the launcher and the test scripts
+were not affected, because they prepare the level they start.
+
+| SP_02, prepared for | Result |
+| --- | --- |
+| SP_01 only, before the fix | Crash after 12 seconds |
+| SP_02, before the fix | Runs |
+| SP_01 only, after the fix | Runs, 56 seconds, correct picture |
+
+All 99 merged packages of the 33 levels are now available at every start. That
+takes about 0.3 seconds and no disk space.
+[`bfbc2_package_plan_test`](./Testing.md#focused-regression-tests) compares the
+packages in memory with the ones on disk byte by byte.
+
+Still to check: a transition in play from the end of one mission into the next.
+Issue #1 reports the same exception code in the prologue with v0.1.0, but its
+cause has not been confirmed.
 
 ## Friendly squad movement
 

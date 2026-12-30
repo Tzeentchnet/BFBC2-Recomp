@@ -621,10 +621,14 @@ delta has 6,099 paths that overlap active `sp_common` entries with tombstones.
 Opening the delta by itself therefore omits required resources such as
 `Weather/Default/States/NoLighting.dbx`.
 
-The runtime materializes the selected level's composites in its cache. It
-builds merged metadata while retaining each target's original gzip payload as
-a concatenated gzip member, so no resource payload needs to be decoded or
-re-encoded. `--package_overlay_level` selects the logical level directory and
+The runtime merges the composites of every level at startup, because any level
+can follow another one. It builds merged metadata while retaining each target's
+original gzip payload as a concatenated gzip member, so no resource payload
+needs to be decoded or re-encoded. The merged archives exist only in memory, as
+metadata plus a list of payload ranges in the game's own files; the supported
+revision has 99 of them. The archives of one level are also written to the
+cache, for the tools and the native renderer that need them as files.
+`--package_overlay_level` selects that level by its logical directory and
 defaults to `levels/sp_01`.
 
 A tooling VFS or Blender extractor must apply the same alias, replacement, and

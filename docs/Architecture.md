@@ -99,12 +99,13 @@ rather than translated directly by project code.
 
 Before the guest starts, BFBC2's package layer parses the pinned `package.mft`
 revision and validates every target file. Missing logical sources with one
-target become exact VFS aliases. Multi-target sources under the selected level
-are Frostbite archive overlays: the common target is the base, while the
-level-specific target replaces entries and removes inherited entries through
-tombstones.
+target become exact VFS aliases. Multi-target sources are Frostbite archive
+overlays: the common target is the base, while the level-specific target
+replaces entries and removes inherited entries through tombstones.
 
-Merged archive metadata and the original gzip payload members are materialized
+The overlays of all levels are merged when the game starts and served from
+memory through a read-only device, which reads the payloads from the original
+files. Those of the level in `--package_overlay_level` are also materialized
 under the ReXGlue cache root and exposed through a read-only host-path device.
 Cache keys include the merged metadata plus source sizes and modification
 times. The extracted game directory remains untouched.

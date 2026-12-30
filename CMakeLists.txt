@@ -34,14 +34,18 @@ set(BFBC2_RECOMP_SOURCES
     src/bfbc2_draw_coverage.cpp
     src/bfbc2_frame_capture.cpp
     src/bfbc2_frontend_settings.cpp
+    src/bfbc2_game_settings.cpp
     src/bfbc2_gameplay_test.cpp
     src/bfbc2_live_settings.cpp
     src/bfbc2_measurement_digest.cpp
     src/bfbc2_measurement_report.cpp
+    src/bfbc2_merged_package.cpp
     src/bfbc2_native_content.cpp
     src/bfbc2_native_renderer.cpp
     src/bfbc2_package_manifest.cpp
+    src/bfbc2_package_plan.cpp
     src/bfbc2_pass_census.cpp
+    src/bfbc2_read_only_device.cpp
     src/bfbc2_regpu_settings.cpp
     src/bfbc2_scene_snapshot.cpp
     src/bfbc2_session_report.cpp
@@ -187,9 +191,24 @@ target_include_directories(bfbc2_normal_menu_gate_test PRIVATE src)
 add_executable(bfbc2_frontend_settings_test EXCLUDE_FROM_ALL
     tests/bfbc2_frontend_settings_test.cpp
     src/bfbc2_frontend_settings.cpp
+    src/bfbc2_game_settings.cpp
+    src/bfbc2_read_only_device.cpp
 )
 target_include_directories(bfbc2_frontend_settings_test PRIVATE src)
 target_link_libraries(bfbc2_frontend_settings_test PRIVATE rex::runtime)
+
+add_executable(bfbc2_package_plan_test EXCLUDE_FROM_ALL
+    tests/bfbc2_package_plan_test.cpp
+    src/bfbc2_merged_package.cpp
+    src/bfbc2_package_plan.cpp
+)
+target_link_libraries(bfbc2_package_plan_test PRIVATE bfbc2_formats)
+
+add_executable(bfbc2_save_import_test EXCLUDE_FROM_ALL
+    tests/bfbc2_save_import_test.cpp
+    src/bfbc2_save_import.cpp
+)
+target_include_directories(bfbc2_save_import_test PRIVATE src)
 
 add_executable(bfbc2_native_renderer_test EXCLUDE_FROM_ALL tests/bfbc2_native_renderer_test.cpp)
 target_include_directories(bfbc2_native_renderer_test PRIVATE src)

@@ -779,7 +779,7 @@ defects still reproduced after this change, and their cause remains unknown.
 ## Focused regression tests
 
 ```powershell
-cmake --build out\build\win-amd64-debug --target bfbc2_ppc_fpscr_test bfbc2_thread_fpscr_test bfbc2_shared_memory_test bfbc2_texture_invalidation_test bfbc2_readback_policy_test bfbc2_d3d12_fence_test bfbc2_texture_override_test bfbc2_d3d12_texture_override_test bfbc2_guest_memory_test bfbc2_measurement_digest_test bfbc2_session_report_test
+cmake --build out\build\win-amd64-debug --target bfbc2_ppc_fpscr_test bfbc2_thread_fpscr_test bfbc2_shared_memory_test bfbc2_texture_invalidation_test bfbc2_readback_policy_test bfbc2_d3d12_fence_test bfbc2_texture_override_test bfbc2_d3d12_texture_override_test bfbc2_guest_memory_test bfbc2_measurement_digest_test bfbc2_session_report_test bfbc2_package_plan_test bfbc2_save_import_test
 cmake --build out\build\regpu-relwithdebinfo --target bfbc2_regpu_settings_test regpu_cache_test regpu_resolve_layout_test regpu_lifecycle_test
 .\out\build\win-amd64-debug\bfbc2_ppc_fpscr_test.exe
 .\out\build\win-amd64-debug\bfbc2_thread_fpscr_test.exe --no-ppc_scalar_flush_denormals
@@ -794,6 +794,8 @@ cmake --build out\build\regpu-relwithdebinfo --target bfbc2_regpu_settings_test 
 .\out\build\win-amd64-debug\bfbc2_guest_memory_test.exe
 .\out\build\win-amd64-debug\bfbc2_measurement_digest_test.exe
 .\out\build\win-amd64-debug\bfbc2_session_report_test.exe
+.\out\build\win-amd64-debug\bfbc2_package_plan_test.exe .\game
+.\out\build\win-amd64-debug\bfbc2_save_import_test.exe
 .\out\build\regpu-relwithdebinfo\bfbc2_regpu_settings_test.exe
 .\out\build\regpu-relwithdebinfo\_deps\regpu-build\regpu_cache_test.exe
 .\out\build\regpu-relwithdebinfo\_deps\regpu-build\regpu_resolve_layout_test.exe
