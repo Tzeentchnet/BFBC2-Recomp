@@ -55,6 +55,11 @@ the general missing-weapon symptom but adds a backend-specific rigged-model
 failure. It is recorded for the R0 oracle inventory and deferred; the ReGPU CPU
 work does not attempt a Vulkan fix, and ReGPU itself remains D3D12-only.
 
+Reproduced 2026-12-29 in SP_02 on an RTX 5070: on Vulkan, the opening scene had
+no characters or weapons and the first-person weapon was missing, while D3D12
+drew both. Official ReXGlue v0.16.1 draws them on Vulkan; see the
+[side-by-side trial](../UpstreamNotes.md#side-by-side-trial).
+
 The current SDK patch fixes several independently verified shared-memory,
 physical-alias watch, texture invalidation, vertex-buffer residency, resolve
 readback, and fence defects. The corrupted collectible reproduced with an

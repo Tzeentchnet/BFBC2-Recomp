@@ -123,10 +123,12 @@ testing once the PR is rebased.
 
 ## Leaving the Skate fork
 
-Decided 2026-12-29: BFBC2 will stop pinning to the Skate SDK fork, which is
-outdated and no longer considered maintained. This replaces the earlier
-decisions below to stay on it. Don't update the pin to a newer fork commit. The
-build still uses `7eb0faf` until the replacement works.
+Decided 2026-12-29: the Skate SDK fork is outdated and no longer considered
+maintained, so BFBC2 will move off it. Its renderer stays in use until there is
+an option that meets and exceeds its capabilities. A good Vulkan renderer is
+one of the requirements, for portability. Until then the build stays on
+`7eb0faf`, and replacements are tried beside it. This replaces the earlier
+decisions below.
 
 Measured against official v0.16.1, the likely replacement:
 
@@ -138,11 +140,35 @@ Measured against official v0.16.1, the likely replacement:
   is mostly test automation.
 - 8 more, about 5,100 lines, belong to the native renderer, ReGPU, and the
   capture and measurement tools. None of these are on by default.
-- The missing native renderer interface therefore does not block players:
-  `bfbc2_native_render_mode` defaults to `off`. It decides only whether the
-  native renderer is ported, replaced or dropped.
+- `bfbc2_native_render_mode` defaults to `off`, so what players see comes from
+  the fork's emulated Xenos renderer on D3D12 or Vulkan. A replacement has to
+  match that first. The native renderer supports only D3D12 today, and ReGPU is
+  D3D12-only.
 - The SDK patches have to be reviewed one by one: already fixed upstream, still
   needed, or only for diagnostics.
+
+### Side-by-side trial
+
+Done 2026-12-29 with the prebuilt SDK v0.16.1 on an RTX 5070, in a separate
+project under `out/official-trial` (not in Git). It recompiles the three
+executables with the existing function maps and has none of the BFBC2 host code,
+only hooks that skip the splash, start SP_02 and skip its opening scene. Both
+SDKs then ran SP_02 on both backends, with captures at the same times.
+
+| | Skate `7eb0faf` | Official v0.16.1 |
+| --- | --- | --- |
+| D3D12, opening scene and first view in play | Correct | Correct |
+| Vulkan, opening scene | All characters and their weapons missing | Matches D3D12 |
+| Vulkan, first view in play | First-person weapon missing | Matches D3D12 |
+
+The official Vulkan renderer therefore does not show the
+[known Vulkan defect](./Implementation/KnownIssues.md) of the fork. No run
+crashed. Each lasted about 80 seconds.
+
+Not compared yet: frame rate (the instances ran at the same time), AMD
+hardware, Linux, other levels, longer play, saving, and sound (muted). The
+official SDK also lacks the fork's FSR and CAS output filters, which the BFBC2
+launcher does not offer.
 
 ## Skate fork update: not adopted
 
