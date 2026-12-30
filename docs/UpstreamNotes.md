@@ -152,23 +152,51 @@ Measured against official v0.16.1, the likely replacement:
 Done 2026-12-29 with the prebuilt SDK v0.16.1 on an RTX 5070, in a separate
 project under `out/official-trial` (not in Git). It recompiles the three
 executables with the existing function maps and has none of the BFBC2 host code,
-only hooks that skip the splash, start SP_02 and skip its opening scene. Both
-SDKs then ran SP_02 on both backends, with captures at the same times.
+only hooks that skip the splash, start a level and skip its opening scene. Both
+SDKs ran the same levels on both backends, for about 80 seconds each. No run
+crashed.
 
-| | Skate `7eb0faf` | Official v0.16.1 |
+**Picture.** Captures were taken at matching times:
+
+| Level | Skate `7eb0faf`, Vulkan | Official v0.16.1, Vulkan |
 | --- | --- | --- |
-| D3D12, opening scene and first view in play | Correct | Correct |
-| Vulkan, opening scene | All characters and their weapons missing | Matches D3D12 |
-| Vulkan, first view in play | First-person weapon missing | Matches D3D12 |
+| SP_01, opening | Soldiers missing | Matches D3D12 |
+| SP_02, opening and first view in play | All characters and weapons missing | Matches D3D12 |
+| SP_03, opening | Characters and helicopter missing | Matches D3D12 |
+| SP_04, opening and minigun view | Characters, helicopter and minigun missing | Matches D3D12 |
 
-The official Vulkan renderer therefore does not show the
-[known Vulkan defect](./Implementation/KnownIssues.md) of the fork. No run
-crashed. Each lasted about 80 seconds.
+D3D12 was correct with both SDKs. The official Vulkan renderer therefore does
+not show the [known Vulkan defect](./Implementation/KnownIssues.md) of the fork.
+The SP_02 view was also correct at 2x and 4x resolution, although the official
+SDK logs that Vulkan resolution scaling is experimental.
 
-Not compared yet: frame rate (the instances ran at the same time), AMD
-hardware, Linux, other levels, longer play, saving, and sound (muted). The
-official SDK also lacks the fork's FSR and CAS output filters, which the BFBC2
-launcher does not offer.
+**Performance.** Measured one instance at a time, vsync off, 1280x720 window,
+for 30 seconds at the first view in play of SP_02. At 2x, BFBC2's own 30 FPS
+limit decides the frame rate, so the CPU and GPU columns are the ones that
+differ. The 2x values are two runs with a warm cache; 4x is one run.
+
+| | Skate D3D12 | Official D3D12 | Skate Vulkan | Official Vulkan |
+| --- | --- | --- | --- | --- |
+| FPS at 2x | 30.0 | 30.0 | 30.0 | 30.0 |
+| p99 frame time at 2x, ms | 34.3, 34.3 | 34.2, 34.1 | 34.4, 34.5 | 34.1, 34.0 |
+| CPU, all threads, ms per frame at 2x | 29.5, 29.0 | 21.3, 22.1 | 28.6, 29.7 | 22.7, 19.7 |
+| GPU busy at 2x | 28% at 2,680 MHz | 27% at 1,965 MHz | 27% at 2,670 MHz | 36% at 2,700 MHz |
+| FPS at 4x, GPU-limited | 26.7 | 27.4 | 24.7 | 23.4 |
+
+- The official SDK needs about a quarter less CPU time on both backends.
+- Its Vulkan renderer is the heaviest on the GPU: at 4x a frame takes 43.6 ms,
+  against 36.5 ms on its D3D12 renderer. Skate's Vulkan figures are too low,
+  because it leaves models out.
+- Skate frame times come from the command processor and the trial's from the
+  game's swap call, so compare p99 only roughly.
+- With an empty shader cache and four instances running, the official SDK took
+  about 50 seconds to reach the SP_03 opening and Skate about 25 to 30. Alone on
+  SP_02 the difference was about a second, but the graphics driver may have had
+  its own cache by then. First-start loading needs its own test.
+
+Not compared yet: AMD hardware, Linux, longer play and fighting, saving, and
+sound (muted). The official SDK also lacks the fork's FSR and CAS output
+filters, which the BFBC2 launcher does not offer.
 
 ## Skate fork update: not adopted
 
