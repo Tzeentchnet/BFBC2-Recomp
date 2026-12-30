@@ -1,8 +1,8 @@
 # Upstream graphics and runtime notes
 
 Last assessed: 2026-12-29 (the Skate SDK fork
-[moved 33 commits past the pin](#skate-fork-update-not-adopted-yet); official SDK
-v0.16.1; filed items); 2026-12-01 (ReGPU pin moved to `f45bc151`; the Skate SDK fork
+[moved 33 commits past the pin](#skate-fork-update-not-adopted) and is
+[to be replaced](#leaving-the-skate-fork); official SDK v0.16.1; filed items); 2026-12-01 (ReGPU pin moved to `f45bc151`; the Skate SDK fork
 had not moved past `7eb0faf`); 2026-11-30 ([official SDK v0.12.0](#official-sdk-v0120-not-adopted));
 2026-11-10 (ReGPU integration candidates and
 physical-protection callback ordering);
@@ -121,11 +121,37 @@ Intel UHD 770 fault in `FrameResources::~FrameResources` that releasing the
 renderer during `Stop` would cover. Its author offered close and frame-rate
 testing once the PR is rebased.
 
-## Skate fork update: not adopted yet
+## Leaving the Skate fork
+
+Decided 2026-12-29: BFBC2 will stop pinning to the Skate SDK fork, which is
+outdated and no longer considered maintained. This replaces the earlier
+decisions below to stay on it. Don't update the pin to a newer fork commit. The
+build still uses `7eb0faf` until the replacement works.
+
+Measured against official v0.16.1, the likely replacement:
+
+- 49 of the 55 `rex/` headers that `src` and `tests` include no longer exist.
+  The API was redesigned (`rex/setting.h` instead of `rex/cvar.h`, for
+  example), so this is a port, not a rebase. The SDK has no migration command.
+- 11 source files that every build needs include missing headers, about 6,800
+  lines in total. The largest is `bfbc2_gameplay_test.cpp` (4,202 lines), which
+  is mostly test automation.
+- 8 more, about 5,100 lines, belong to the native renderer, ReGPU, and the
+  capture and measurement tools. None of these are on by default.
+- The missing native renderer interface therefore does not block players:
+  `bfbc2_native_render_mode` defaults to `off`. It decides only whether the
+  native renderer is ported, replaced or dropped.
+- The SDK patches have to be reviewed one by one: already fixed upstream, still
+  needed, or only for diagnostics.
+
+## Skate fork update: not adopted
+
+**Superseded** by [Leaving the Skate fork](#leaving-the-skate-fork).
+
 
 Assessed 2026-12-29. The fork's `skate3-sdk-clean` branch moved from the pin
-`7eb0faf` to `8cc12cdc`, 33 commits dated 2026-12-01 to 2026-12-08. BFBC2 stays
-on the pin until the update has been built and played.
+`7eb0faf` to `8cc12cdc`, 33 commits dated 2026-12-01 to 2026-12-08. They were
+not built with BFBC2.
 
 Changes that matter to BFBC2 on Windows:
 
@@ -169,7 +195,9 @@ they saved it. Such a config still loads; select the game folder again.
 
 ## Official SDK v0.12.0: not adopted
 
-**Update 2026-12-29, v0.16.1:** the decision stands. Neither v0.16.1 nor
+**Superseded** by [Leaving the Skate fork](#leaving-the-skate-fork).
+
+**Checked 2026-12-29, v0.16.1:** neither v0.16.1 nor
 `development` (`e6b7e0ee`) has the native renderer interface, and the D3D12
 queue-fence defect is still in both. From v0.16.1, the copy of the root name in
 `XamContentCreate` (`87fb6fd0`) is backported as
@@ -178,7 +206,6 @@ save was seen to run on the calling thread, which the defect does not affect.
 The PowerPC codegen fixes in that release do not matter here: the
 generated code uses `mtfsf` only with the full mask 255, and none of `mftbu`,
 `rotld`, `crnot`, `crclr`, `crset` or `crmove`.
-
 
 Assessed 2026-11-30. BFBC2 explicitly stays on the pinned Skate SDK fork
 (`7eb0faf`) and does **not** update to official
