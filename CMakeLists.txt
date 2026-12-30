@@ -20,6 +20,11 @@ if(BFBC2_ENABLE_REGPU)
     include(cmake/bfbc2_regpu.cmake)
 endif()
 
+option(BFBC2_ENABLE_FSR "Fetch AMD's FSR SDK for upscaling with FSR 3.1 and FSR 4 (Windows x64, D3D12)" ON)
+if(BFBC2_ENABLE_FSR)
+    include(cmake/bfbc2_fidelityfx.cmake)
+endif()
+
 add_library(bfbc2_formats STATIC
     src/bfbc2_dbx.cpp
     src/bfbc2_fbrb.cpp
@@ -47,6 +52,7 @@ set(BFBC2_RECOMP_SOURCES
     src/bfbc2_pass_census.cpp
     src/bfbc2_read_only_device.cpp
     src/bfbc2_regpu_settings.cpp
+    src/bfbc2_scene_frame.cpp
     src/bfbc2_scene_snapshot.cpp
     src/bfbc2_session_report.cpp
     src/bfbc2_settings_dialog.cpp
@@ -54,6 +60,7 @@ set(BFBC2_RECOMP_SOURCES
     src/bfbc2_shader_precompile.cpp
     src/bfbc2_static_scene.cpp
     src/bfbc2_survey.cpp
+    src/bfbc2_upscaler.cpp
     src/bfbc2_view_settings.cpp
     src/bfbc2_xenos_camera.cpp
     src/main.cpp
@@ -108,6 +115,21 @@ add_custom_target(bfbc2_recomplauncher_manifest ALL
 )
 if(WIN32)
     target_link_libraries(bfbc2_recomp PRIVATE dxgi)
+endif()
+
+if(BFBC2_HAS_FSR)
+    target_sources(bfbc2_recomp PRIVATE src/bfbc2_upscaler_d3d12.cpp)
+    target_include_directories(bfbc2_recomp PRIVATE
+        "${BFBC2_FSR_INCLUDE_DIR}/api/include"
+        "${BFBC2_FSR_INCLUDE_DIR}/upscalers/include"
+    )
+    target_compile_definitions(bfbc2_recomp PRIVATE BFBC2_HAS_FSR=1)
+    target_link_libraries(bfbc2_recomp PRIVATE d3d12 d3dcompiler)
+    add_custom_command(TARGET bfbc2_recomp POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            ${BFBC2_FSR_DLLS} "$<TARGET_FILE_DIR:bfbc2_recomp>"
+        VERBATIM
+    )
 endif()
 
 if(BFBC2_ENABLE_REGPU)
@@ -228,6 +250,13 @@ add_executable(bfbc2_xenos_camera_test EXCLUDE_FROM_ALL
     src/bfbc2_xenos_camera.cpp
 )
 target_include_directories(bfbc2_xenos_camera_test PRIVATE src)
+
+add_executable(bfbc2_scene_frame_test EXCLUDE_FROM_ALL
+    tests/bfbc2_scene_frame_test.cpp
+    src/bfbc2_scene_frame.cpp
+)
+target_include_directories(bfbc2_scene_frame_test PRIVATE src
+    third_party/rexglue-sdk/include)
 
 add_executable(bfbc2_pass_census_test EXCLUDE_FROM_ALL
     tests/bfbc2_pass_census_test.cpp

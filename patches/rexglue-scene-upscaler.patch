@@ -1,0 +1,974 @@
+Let an application upscale the guest's 3D scene before its post-processing (see
+rex/graphics/scene_upscaler.h). The Direct3D 12 command processor moves the
+scene's draws by a subpixel jitter, gives the finished color and depth to the
+upscaler, and repeats the later draws of the frame, such as the HUD, in a target
+of the output resolution. Nothing changes while no scene upscaler is registered.
+
+diff --git a/include/rex/graphics/command_processor.h b/include/rex/graphics/command_processor.h
+index 86876a5..84c83c3 100644
+--- a/include/rex/graphics/command_processor.h
++++ b/include/rex/graphics/command_processor.h
+@@ -25,6 +25,7 @@
+ #include <rex/graphics/memexport_census.h>
+ #include <rex/graphics/register_file.h>
+ #include <rex/graphics/registers.h>
++#include <rex/graphics/scene_upscaler.h>
+ #include <rex/graphics/trace_writer.h>
+ #include <rex/graphics/xenos.h>
+ #include <rex/memory.h>
+@@ -240,6 +241,12 @@ class CommandProcessor {
+   // observer, if any. Resolve (EDRAM copy) draws are not reported.
+   void NotifyGuestDrawObserver(xenos::PrimitiveType prim_type, uint32_t index_count,
+                                const IndexBufferInfo* index_buffer_info);
++  // Role of the draw being issued for the registered scene upscaler.
++  SceneDrawRole scene_draw_role_ = SceneDrawRole::kNone;
++  // Whether the resolve being issued copies the scene upscaler's output image.
++  bool scene_output_resolve_ = false;
++  // Set by the backend if the current swap has presented that image.
++  bool scene_output_presented_ = false;
+   virtual bool IssueDraw(xenos::PrimitiveType prim_type, uint32_t index_count,
+                          IndexBufferInfo* index_buffer_info, bool major_mode_explicit) = 0;
+   // Records a draw in the memory-export census when --memexport_census is
+diff --git a/include/rex/graphics/d3d12/command_processor.h b/include/rex/graphics/d3d12/command_processor.h
+index 1c8f625..29244b3 100644
+--- a/include/rex/graphics/d3d12/command_processor.h
++++ b/include/rex/graphics/d3d12/command_processor.h
+@@ -601,6 +601,44 @@ class D3D12CommandProcessor : public CommandProcessor {
+   // the first swap with a native guest-output renderer registered.
+   nrhi::Device* native_rhi_device_ = nullptr;
+ 
++  // The scene upscaler's output image (scene_output.cpp).
++  struct SceneOutput {
++    uint32_t width = 0;
++    uint32_t height = 0;
++    Microsoft::WRL::ComPtr<ID3D12Resource> scene;  // Upscaled, not tone mapped.
++    Microsoft::WRL::ComPtr<ID3D12Resource> color;
++    Microsoft::WRL::ComPtr<ID3D12Resource> depth;
++    D3D12_RESOURCE_STATES color_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
++    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> rtv_heap;
++    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> dsv_heap;
++    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> srv_heap;
++    uint32_t srv_bindless_index = UINT32_MAX;
++    uint32_t srv_swizzle = UINT32_MAX;
++    // For the current frame.
++    SceneUpscaler* upscaler = nullptr;
++    SceneUpscaleInputsD3D12 inputs;
++    uint32_t color_fetch_index = 0;
++    bool active = false;      // The upscaling has been recorded.
++    bool composited = false;  // The first draw has been recorded.
++    uint32_t front_buffer_address = 0;
++  } scene_output_;
++  bool CreateSceneOutput(uint32_t width, uint32_t height);
++  void ReleaseSceneOutput();
++  void WriteSceneOutputSRV(uint32_t host_swizzle);
++  // Makes the following commands set everything in the command list again.
++  void InvalidateCommandListState();
++  void BeginSceneOutput(SceneUpscaler& upscaler);
++  void ClearSceneOutputDepthStencil(uint8_t stencil);
++  // Repeats the draw that was just recorded.
++  bool RepeatDrawForSceneOutput(const D3D12Shader* vertex_shader, const D3D12Shader* pixel_shader,
++                                ID3D12RootSignature* root_signature, bool uses_depth, bool indexed,
++                                uint32_t vertex_count);
++  // Returns the output image if it's the newest image for the front buffer, or
++  // null.
++  ID3D12Resource* UseSceneOutputForSwap(uint32_t front_buffer_address,
++                                        D3D12_SHADER_RESOURCE_VIEW_DESC& srv_desc, uint32_t& width,
++                                        uint32_t& height);
++
+   struct ApplyGammaConstants {
+     uint32_t size[2];
+   };
+diff --git a/include/rex/graphics/d3d12/deferred_command_list.h b/include/rex/graphics/d3d12/deferred_command_list.h
+index 3bf1684..d38d6e1 100644
+--- a/include/rex/graphics/d3d12/deferred_command_list.h
++++ b/include/rex/graphics/d3d12/deferred_command_list.h
+@@ -459,6 +459,16 @@ class DeferredCommandList {
+ 
+   void EndDebugMarker() { WriteCommand(Command::kEndDebugMarker, 0); }
+ 
++  // Calls the function when the commands are executed. It may change any state
++  // of the command list, so everything must be set again after this command.
++  using Function = void (*)(ID3D12GraphicsCommandList* command_list, void* context);
++  void CallFunction(Function function, void* context) {
++    auto& args = *reinterpret_cast<CallFunctionArguments*>(
++        WriteCommand(Command::kCallFunction, sizeof(CallFunctionArguments)));
++    args.function = function;
++    args.context = context;
++  }
++
+   void InsertDebugMarker(const char* label_name) {
+     size_t label_len = std::strlen(label_name);
+     uint8_t* args_ptr = reinterpret_cast<uint8_t*>(
+@@ -512,6 +522,7 @@ class DeferredCommandList {
+     kBeginDebugMarker,
+     kEndDebugMarker,
+     kInsertDebugMarker,
++    kCallFunction,
+   };
+ 
+  private:
+@@ -657,6 +668,11 @@ class DeferredCommandList {
+     // Followed by null-terminated label string.
+   };
+ 
++  struct CallFunctionArguments {
++    Function function;
++    void* context;
++  };
++
+   void* WriteCommand(Command command, size_t arguments_size_bytes);
+ 
+   D3D12CommandProcessor& command_processor_;
+diff --git a/include/rex/graphics/d3d12/texture_cache.h b/include/rex/graphics/d3d12/texture_cache.h
+index 3354686..7a4f309 100644
+--- a/include/rex/graphics/d3d12/texture_cache.h
++++ b/include/rex/graphics/d3d12/texture_cache.h
+@@ -60,6 +60,8 @@ class D3D12TextureCache final : public TextureCache {
+       xenos::AnisoFilter aniso_filter : 3;  // 17
+       uint32_t mip_min_level : 4;           // 21
+       uint32_t mip_base_map : 1;            // 22
++      // Negative level of detail bias in quarters of a level.
++      uint32_t mip_bias_quarters : 5;  // 27
+       // Maximum mip level is in the texture resource itself, but mip_base_map
+       // can be used to limit fetching to mip_min_level.
+     };
+@@ -118,6 +120,22 @@ class D3D12TextureCache final : public TextureCache {
+   uint32_t GetActiveTextureBindlessSRVIndex(const D3D12Shader::TextureBinding& host_shader_binding);
+ 
+   SamplerParameters GetSamplerParameters(const D3D12Shader::SamplerBinding& binding) const;
++  // Makes GetSamplerParameters sharpen mipmapped textures by up to 7.75 levels.
++  void SetMipBias(float mip_bias);
++
++  // Loads a 2D texture for use by the host's own shaders, in the state for
++  // reading in all kinds of shaders. Like RequestTextures, this may bind compute
++  // pipelines. Returns null in case of a failure.
++  ID3D12Resource* RequestTextureForHost(const xenos::xe_gpu_texture_fetch_t& fetch);
++  // Replaces an active 2D texture for the next descriptor updates. Of the
++  // descriptors, the one for the used binding model is needed.
++  void SetHostTextureReplacement(uint32_t fetch_constant_index, uint32_t bindless_index,
++                                 D3D12_CPU_DESCRIPTOR_HANDLE bindful_source) {
++    replaced_fetch_constant_ = fetch_constant_index;
++    replacement_bindless_index_ = bindless_index;
++    replacement_bindful_source_ = bindful_source;
++  }
++  void ClearHostTextureReplacement() { replaced_fetch_constant_ = UINT32_MAX; }
+   void WriteSampler(SamplerParameters parameters, D3D12_CPU_DESCRIPTOR_HANDLE handle) const;
+ 
+   // Returns whether the actual scale is not smaller than the requested one.
+@@ -483,6 +501,11 @@ class D3D12TextureCache final : public TextureCache {
+   std::vector<OverrideGpuResource> override_gpu_resources_;
+   uint32_t override_shader_safe_mask_ = 0;
+ 
++  uint32_t mip_bias_quarters_ = 0;
++  uint32_t replaced_fetch_constant_ = UINT32_MAX;
++  uint32_t replacement_bindless_index_ = UINT32_MAX;
++  D3D12_CPU_DESCRIPTOR_HANDLE replacement_bindful_source_ = {};
++
+   Microsoft::WRL::ComPtr<ID3D12RootSignature> load_root_signature_;
+   std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, kLoadShaderCount> load_pipelines_;
+   // Load pipelines for resolution-scaled resolve targets.
+diff --git a/include/rex/graphics/native_guest_renderer.h b/include/rex/graphics/native_guest_renderer.h
+index 2e91150..29521ea 100644
+--- a/include/rex/graphics/native_guest_renderer.h
++++ b/include/rex/graphics/native_guest_renderer.h
+@@ -89,6 +89,10 @@ struct GuestDrawObservation {
+   uint32_t pa_cl_vte_cntl = 0;
+   // PA_CL_VPORT_{X,Y,Z}{SCALE,OFFSET} as raw IEEE-754 words.
+   uint32_t viewport[6] = {};
++  // 32 fetch constants of 6 raw words each.
++  const uint32_t* fetch_constants = nullptr;
++  uint32_t rb_modecontrol = 0;
++  uint32_t rb_stencilrefmask = 0;
+ };
+ 
+ using GuestDrawObserver = void (*)(
+diff --git a/include/rex/graphics/scene_upscaler.h b/include/rex/graphics/scene_upscaler.h
+new file mode 100644
+index 0000000..f956d40
+--- /dev/null
++++ b/include/rex/graphics/scene_upscaler.h
+@@ -0,0 +1,123 @@
++/**
++ * @file        rex/graphics/scene_upscaler.h
++ * @brief       Upscaling of the guest's 3D scene before its post-processing
++ *
++ * An application that knows how a title builds its frame can register a scene
++ * upscaler. The command processor then
++ *  - moves the scene's draws by a subpixel jitter,
++ *  - gives the finished scene color and depth to the upscaler just before the
++ *    first guest draw that reads the scene to build the output image, and
++ *  - repeats that draw (with the upscaled scene) and the later draws of the
++ *    output image, such as the HUD, in a target of the output resolution,
++ *    which is presented instead of the guest's front buffer.
++ * The guest's own draws and resolves are still executed, so a frame that can't
++ * be upscaled is presented as usual.
++ *
++ * Only the Direct3D 12 backend with host render targets supports this.
++ */
++#pragma once
++
++#include <array>
++#include <cstdint>
++
++#include <rex/graphics/native_guest_renderer.h>
++
++struct ID3D12Device;
++struct ID3D12GraphicsCommandList;
++struct ID3D12Resource;
++
++namespace rex::graphics {
++
++enum class SceneDrawRole : uint8_t {
++  // Not a part of the scene or of the output image.
++  kNone,
++  // Draws the scene: moved by the jitter.
++  kScene,
++  // The first draw of the output image. Samples the finished scene color.
++  kComposite,
++  // A later draw of the output image.
++  kOverlay,
++  // Clears the depth and stencil that are used by the output image's draws.
++  kOverlayClear,
++};
++
++// A resolve (EDRAM copy) that the guest has requested, as raw registers.
++struct GuestResolveObservation {
++  uint32_t rb_surface_info = 0;
++  uint32_t rb_color_info0 = 0;
++  uint32_t rb_depth_info = 0;
++  uint32_t rb_copy_control = 0;
++  uint32_t rb_copy_dest_base = 0;
++  uint32_t rb_copy_dest_pitch = 0;
++  uint32_t rb_copy_dest_info = 0;
++};
++
++struct SceneUpscaleRequest {
++  // Set by the command processor: the size of the scene in host pixels.
++  uint32_t render_width = 0;
++  uint32_t render_height = 0;
++  // Set by the upscaler: the size of the output image, not smaller than the
++  // render size.
++  uint32_t output_width = 0;
++  uint32_t output_height = 0;
++};
++
++struct SceneUpscaleInputsD3D12 {
++  ID3D12Device* device = nullptr;
++  ID3D12GraphicsCommandList* command_list = nullptr;
++  // In the state D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, possibly along
++  // with others that allow reading.
++  ID3D12Resource* color = nullptr;
++  ID3D12Resource* depth = nullptr;
++  // R16G16B16A16_FLOAT in the state D3D12_RESOURCE_STATE_UNORDERED_ACCESS.
++  ID3D12Resource* output = nullptr;
++  uint32_t render_width = 0;
++  uint32_t render_height = 0;
++  uint32_t output_width = 0;
++  uint32_t output_height = 0;
++};
++
++// All functions are called on the command processor thread.
++class SceneUpscaler {
++ public:
++  virtual ~SceneUpscaler() = default;
++
++  // Called for every guest draw that is not a resolve, before it's issued.
++  virtual SceneDrawRole OnDraw(const GuestDrawObservation& draw) = 0;
++  // Called for every resolve. Returns whether it copies the finished output
++  // image to the front buffer.
++  virtual bool OnResolve(const GuestResolveObservation& resolve) = 0;
++  // Called at the end of the guest's frame, with whether the output image of
++  // the upscaler was presented.
++  virtual void OnSwap(bool presented) = 0;
++
++  // Offset of kScene draws in the current frame in normalized device
++  // coordinates, with Y pointing up.
++  virtual std::array<float, 2> GetJitterNdc() const = 0;
++  // Texture level of detail bias for kScene draws.
++  virtual float GetMipBias() const = 0;
++
++  // Called for a kComposite draw. The fetch constants are those that the
++  // command processor should use to find the textures with the scene color,
++  // which the kComposite draw reads through color_fetch_index, and the depth.
++  virtual bool GetSceneTextures(uint32_t& color_fetch_index,
++                                std::array<uint32_t, 6>& depth_fetch) = 0;
++  // Called for a kComposite draw after GetSceneTextures. Returns whether the
++  // scene can be upscaled in this frame, in which case
++  // RecordD3D12 will follow. await_gpu_idle lets the GPU finish all the previous
++  // work, for changing objects that it may be using.
++  virtual bool PrepareD3D12(ID3D12Device* device, SceneUpscaleRequest& request,
++                            void (*await_gpu_idle)(void* context), void* context) = 0;
++  // Records the upscaling to a command list, whose state may be changed freely.
++  virtual void RecordD3D12(const SceneUpscaleInputsD3D12& inputs) = 0;
++
++  // Called when the graphics device is about to be destroyed, with the GPU idle.
++  virtual void ReleaseD3D12() = 0;
++};
++
++// The upscaler must exist until another one, or null, is set and the graphics
++// system is shut down.
++void SetSceneUpscaler(SceneUpscaler* upscaler);
++SceneUpscaler* GetSceneUpscaler();
++
++}  // namespace rex::graphics
+diff --git a/src/graphics/CMakeLists.txt b/src/graphics/CMakeLists.txt
+index 75ac55a..f33b340 100644
+--- a/src/graphics/CMakeLists.txt
++++ b/src/graphics/CMakeLists.txt
+@@ -90,6 +90,7 @@ if(REXGLUE_USE_D3D12)
+         d3d12/native_rhi_d3d12.cpp
+         d3d12/primitive_processor.cpp
+         d3d12/render_target_cache.cpp
++        d3d12/scene_output.cpp
+         d3d12/shader.cpp
+         d3d12/shared_memory.cpp
+         d3d12/texture_cache.cpp
+diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
+index c5a2d1b..66206da 100644
+--- a/src/graphics/command_processor.cpp
++++ b/src/graphics/command_processor.cpp
+@@ -1248,6 +1248,10 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, ui
+     IssueSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
+   }
+   NotifySwapIssued();
++  if (SceneUpscaler* scene_upscaler = GetSceneUpscaler()) {
++    scene_upscaler->OnSwap(scene_output_presented_);
++  }
++  scene_output_presented_ = false;
+ 
+ #ifdef REXGLUE_ENABLE_PERF_COUNTERS
+   CpuProfileOnFrameEnd();
+@@ -1688,11 +1692,25 @@ void CommandProcessor::RecordMemExportCensusDraw(xenos::PrimitiveType prim_type,
+ void CommandProcessor::NotifyGuestDrawObserver(xenos::PrimitiveType prim_type,
+                                                uint32_t index_count,
+                                                const IndexBufferInfo* index_buffer_info) {
+-  if (!HasGuestDrawObserver()) {
++  scene_draw_role_ = SceneDrawRole::kNone;
++  scene_output_resolve_ = false;
++  SceneUpscaler* scene_upscaler = GetSceneUpscaler();
++  if (!scene_upscaler && !HasGuestDrawObserver()) {
+     return;
+   }
+   const RegisterFile& regs = *register_file_;
+   if (regs.Get<reg::RB_MODECONTROL>().edram_mode == xenos::EdramMode::kCopy) {
++    if (scene_upscaler) {
++      GuestResolveObservation resolve;
++      resolve.rb_surface_info = regs[XE_GPU_REG_RB_SURFACE_INFO];
++      resolve.rb_color_info0 = regs[XE_GPU_REG_RB_COLOR_INFO];
++      resolve.rb_depth_info = regs[XE_GPU_REG_RB_DEPTH_INFO];
++      resolve.rb_copy_control = regs[XE_GPU_REG_RB_COPY_CONTROL];
++      resolve.rb_copy_dest_base = regs[XE_GPU_REG_RB_COPY_DEST_BASE];
++      resolve.rb_copy_dest_pitch = regs[XE_GPU_REG_RB_COPY_DEST_PITCH];
++      resolve.rb_copy_dest_info = regs[XE_GPU_REG_RB_COPY_DEST_INFO];
++      scene_output_resolve_ = scene_upscaler->OnResolve(resolve);
++    }
+     return;
+   }
+   GuestDrawObservation observation;
+@@ -1724,6 +1742,12 @@ void CommandProcessor::NotifyGuestDrawObserver(xenos::PrimitiveType prim_type,
+   for (uint32_t i = 0; i < 6; ++i) {
+     observation.viewport[i] = regs[XE_GPU_REG_PA_CL_VPORT_XSCALE + i];
+   }
++  observation.fetch_constants = &regs.values[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0];
++  observation.rb_modecontrol = regs[XE_GPU_REG_RB_MODECONTROL];
++  observation.rb_stencilrefmask = regs[XE_GPU_REG_RB_STENCILREFMASK];
++  if (scene_upscaler) {
++    scene_draw_role_ = scene_upscaler->OnDraw(observation);
++  }
+   NotifyGuestDraw(observation);
+ }
+ 
+diff --git a/src/graphics/d3d12/command_processor.cpp b/src/graphics/d3d12/command_processor.cpp
+index 8507755..ec2b795 100644
+--- a/src/graphics/d3d12/command_processor.cpp
++++ b/src/graphics/d3d12/command_processor.cpp
+@@ -1775,6 +1775,10 @@ void D3D12CommandProcessor::ShutdownContext() {
+   AwaitAllQueueOperationsCompletion();
+   ShutdownGpuTimestampResources();
+   ShutdownOcclusionQueryResources();
++  if (SceneUpscaler* scene_upscaler = GetSceneUpscaler()) {
++    scene_upscaler->ReleaseD3D12();
++  }
++  ReleaseSceneOutput();
+ 
+   if (native_rhi_device_ != nullptr) {
+     DestroyNativeRhiDevice(native_rhi_device_);
+@@ -2126,6 +2130,13 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbu
+     }
+   }
+ 
++  ID3D12Resource* scene_output = UseSceneOutputForSwap(
++      uint32_t(register_file_->GetTextureFetch(0).base_address) << 12, swap_texture_srv_desc,
++      guest_output_width, guest_output_height);
++  if (scene_output) {
++    swap_texture_resource = scene_output;
++  }
++
+   system::X_VIDEO_MODE video_mode;
+   kernel::xboxkrnl::VdQueryVideoMode(&video_mode);
+   uint32_t display_width = std::max(uint32_t(1), uint32_t(video_mode.display_width));
+@@ -2139,12 +2150,14 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbu
+   presenter->RefreshGuestOutput(
+       guest_output_width, guest_output_height, display_width, display_height,
+       [this, &swap_texture_srv_desc, frontbuffer_format, swap_texture_resource, guest_output_width,
+-       guest_output_height, display_width, display_height,
+-       native_wide_output](ui::Presenter::GuestOutputRefreshContext& context) -> bool {
++       guest_output_height, display_width, display_height, native_wide_output,
++       scene_output](ui::Presenter::GuestOutputRefreshContext& context) -> bool {
+         const ui::d3d12::D3D12Provider& provider = GetD3D12Provider();
+         ID3D12Device* device = provider.GetDevice();
+ 
+-        SwapPostEffect swap_post_effect = GetActualSwapPostEffect();
++        // A scene upscaler has already antialiased its output.
++        SwapPostEffect swap_post_effect =
++            scene_output ? SwapPostEffect::kNone : GetActualSwapPostEffect();
+         bool use_fxaa = swap_post_effect == SwapPostEffect::kFxaa ||
+                         swap_post_effect == SwapPostEffect::kFxaaExtreme;
+         if (use_fxaa) {
+@@ -2637,6 +2650,14 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+     return false;
+   }
+ 
++  if (scene_draw_role_ == SceneDrawRole::kComposite) {
++    if (SceneUpscaler* scene_upscaler = GetSceneUpscaler()) {
++      BeginSceneOutput(*scene_upscaler);
++    }
++  } else if (scene_draw_role_ == SceneDrawRole::kOverlayClear) {
++    ClearSceneOutputDepthStencil(uint8_t(regs.Get<reg::RB_STENCILREFMASK>().stencilref));
++  }
++
+   // Process primitives.
+   PrimitiveProcessor::ProcessingResult primitive_processing_result;
+   {
+@@ -2726,6 +2747,9 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+   {
+     REX_D3D12_DRAW_STAGE_TIMER(kDrawStageTextureUs);
+     texture_cache_->SetTextureOverrideShaders(*vertex_shader, pixel_shader);
++    const SceneUpscaler* scene_upscaler =
++        scene_draw_role_ == SceneDrawRole::kScene ? GetSceneUpscaler() : nullptr;
++    texture_cache_->SetMipBias(scene_upscaler ? scene_upscaler->GetMipBias() : 0.0f);
+     texture_cache_->RequestTextures(used_texture_mask);
+   }
+ 
+@@ -3064,6 +3088,17 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+     }
+   }
+ 
++  if (!memexport_used && (scene_draw_role_ == SceneDrawRole::kComposite ||
++                          scene_draw_role_ == SceneDrawRole::kOverlay)) {
++    if (!RepeatDrawForSceneOutput(vertex_shader, pixel_shader, root_signature,
++                                  bool(bound_depth_and_color_render_target_bits & 1),
++                                  primitive_processing_result.index_buffer_type !=
++                                      PrimitiveProcessor::ProcessedIndexBufferType::kNone,
++                                  host_draw_vertex_count)) {
++      return false;
++    }
++  }
++
+   if (memexport_used) {
+     // Make sure this memexporting draw is ordered with other work using shared
+     // memory as a UAV.
+@@ -3268,6 +3303,10 @@ bool D3D12CommandProcessor::IssueCopy() {
+   if (!BeginSubmission(true)) {
+     return false;
+   }
++  if (scene_output_resolve_) {
++    scene_output_.front_buffer_address =
++        register_file_->values[XE_GPU_REG_RB_COPY_DEST_BASE] & 0x1FFFFFFF;
++  }
+   ReadbackResolveMode readback_mode = GetReadbackResolveMode(REXCVAR_GET(d3d12_readback_resolve));
+   const bool gameplay_state_active = IsGameplayStateActive(kernel_state_);
+   // The app layer arms this around CPU screenshot grabs (Skate 3 photo flow);
+@@ -4404,11 +4443,18 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
+   }
+ 
+   // Conversion to Direct3D 12 normalized device coordinates.
++  std::array<float, 2> scene_jitter = {};
++  if (scene_draw_role_ == SceneDrawRole::kScene) {
++    if (const SceneUpscaler* scene_upscaler = GetSceneUpscaler()) {
++      scene_jitter = scene_upscaler->GetJitterNdc();
++    }
++  }
+   for (uint32_t i = 0; i < 3; ++i) {
++    const float ndc_offset = viewport_info.ndc_offset[i] + (i < 2 ? scene_jitter[i] : 0.0f);
+     dirty |= system_constants_.ndc_scale[i] != viewport_info.ndc_scale[i];
+-    dirty |= system_constants_.ndc_offset[i] != viewport_info.ndc_offset[i];
++    dirty |= system_constants_.ndc_offset[i] != ndc_offset;
+     system_constants_.ndc_scale[i] = viewport_info.ndc_scale[i];
+-    system_constants_.ndc_offset[i] = viewport_info.ndc_offset[i];
++    system_constants_.ndc_offset[i] = ndc_offset;
+   }
+ 
+   // Point size.
+diff --git a/src/graphics/d3d12/deferred_command_list.cpp b/src/graphics/d3d12/deferred_command_list.cpp
+index f9d66f5..1f83c17 100644
+--- a/src/graphics/d3d12/deferred_command_list.cpp
++++ b/src/graphics/d3d12/deferred_command_list.cpp
+@@ -363,6 +363,11 @@ void DeferredCommandList::Execute(ID3D12GraphicsCommandList* command_list,
+             reinterpret_cast<const uint8_t*>(stream) + sizeof(DebugMarkerHeader));
+         command_list->SetMarker(1, label_name, static_cast<UINT>(args.label_length + 1));
+       } break;
++      case Command::kCallFunction: {
++        auto& args = *reinterpret_cast<const CallFunctionArguments*>(stream);
++        args.function(command_list, args.context);
++        current_pipeline_state = nullptr;
++      } break;
+       default:
+         assert_unhandled_case(header.command);
+         break;
+diff --git a/src/graphics/d3d12/scene_output.cpp b/src/graphics/d3d12/scene_output.cpp
+new file mode 100644
+index 0000000..6c4fbff
+--- /dev/null
++++ b/src/graphics/d3d12/scene_output.cpp
+@@ -0,0 +1,342 @@
++/**
++ * @file        graphics/d3d12/scene_output.cpp
++ * @brief       Output image of the scene upscaler (see scene_upscaler.h)
++ *
++ * Part of D3D12CommandProcessor.
++ */
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++
++#include <rex/graphics/d3d12/command_processor.h>
++#include <rex/graphics/scene_upscaler.h>
++#include <rex/logging.h>
++
++namespace rex::graphics::d3d12 {
++
++namespace {
++
++constexpr DXGI_FORMAT kSceneFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
++constexpr DXGI_FORMAT kColorFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
++constexpr xenos::DepthRenderTargetFormat kDepthFormat = xenos::DepthRenderTargetFormat::kD24S8;
++constexpr D3D12_RESOURCE_STATES kSceneReadState =
++    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
++
++}  // namespace
++
++bool D3D12CommandProcessor::CreateSceneOutput(uint32_t width, uint32_t height) {
++  if (scene_output_.color && scene_output_.width == width && scene_output_.height == height) {
++    return true;
++  }
++  ReleaseSceneOutput();
++
++  const ui::d3d12::D3D12Provider& provider = GetD3D12Provider();
++  ID3D12Device* device = provider.GetDevice();
++
++  D3D12_RESOURCE_DESC desc = {};
++  desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
++  desc.Width = width;
++  desc.Height = height;
++  desc.DepthOrArraySize = 1;
++  desc.MipLevels = 1;
++  desc.SampleDesc.Count = 1;
++  desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
++  auto create = [&](DXGI_FORMAT format, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state,
++                    const D3D12_CLEAR_VALUE* clear_value,
++                    Microsoft::WRL::ComPtr<ID3D12Resource>& resource) {
++    desc.Format = format;
++    desc.Flags = flags;
++    return SUCCEEDED(device->CreateCommittedResource(
++        &ui::d3d12::util::kHeapPropertiesDefault, provider.GetHeapFlagCreateNotZeroed(), &desc,
++        state, clear_value, IID_PPV_ARGS(&resource)));
++  };
++  D3D12_CLEAR_VALUE color_clear_value = {};
++  color_clear_value.Format = kColorFormat;
++  D3D12_CLEAR_VALUE depth_clear_value = {};
++  depth_clear_value.Format = D3D12RenderTargetCache::GetDepthDSVDXGIFormat(kDepthFormat);
++  D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {};
++  heap_desc.NumDescriptors = 1;
++  heap_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
++  bool created =
++      create(kSceneFormat, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, kSceneReadState, nullptr,
++             scene_output_.scene) &&
++      create(kColorFormat, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
++             D3D12_RESOURCE_STATE_RENDER_TARGET, &color_clear_value, scene_output_.color) &&
++      create(D3D12RenderTargetCache::GetDepthResourceDXGIFormat(kDepthFormat),
++             D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_STATE_DEPTH_WRITE,
++             &depth_clear_value, scene_output_.depth) &&
++      SUCCEEDED(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&scene_output_.rtv_heap)));
++  if (created) {
++    heap_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
++    created =
++        SUCCEEDED(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&scene_output_.dsv_heap)));
++  }
++  if (created) {
++    // Not shader-visible: the source for copying to the bindful heaps.
++    heap_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
++    created =
++        SUCCEEDED(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&scene_output_.srv_heap)));
++  }
++  if (created && bindless_resources_used_) {
++    scene_output_.srv_bindless_index = RequestPersistentViewBindlessDescriptor();
++    created = scene_output_.srv_bindless_index != UINT32_MAX;
++  }
++  if (!created) {
++    REXGPU_ERROR("Failed to create the {}x{} output image of the scene upscaler", width, height);
++    ReleaseSceneOutput();
++    return false;
++  }
++
++  scene_output_.color_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
++  device->CreateRenderTargetView(scene_output_.color.Get(), nullptr,
++                                 scene_output_.rtv_heap->GetCPUDescriptorHandleForHeapStart());
++  D3D12_DEPTH_STENCIL_VIEW_DESC dsv_desc = {};
++  dsv_desc.Format = depth_clear_value.Format;
++  dsv_desc.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
++  device->CreateDepthStencilView(scene_output_.depth.Get(), &dsv_desc,
++                                 scene_output_.dsv_heap->GetCPUDescriptorHandleForHeapStart());
++  scene_output_.width = width;
++  scene_output_.height = height;
++  return true;
++}
++
++void D3D12CommandProcessor::ReleaseSceneOutput() {
++  if (scene_output_.color) {
++    // Used only by the submissions of the previous frames.
++    AwaitAllQueueOperationsCompletion();
++  }
++  if (scene_output_.srv_bindless_index != UINT32_MAX) {
++    ReleaseViewBindlessDescriptorImmediately(scene_output_.srv_bindless_index);
++  }
++  scene_output_ = SceneOutput();
++}
++
++void D3D12CommandProcessor::WriteSceneOutputSRV(uint32_t host_swizzle) {
++  if (scene_output_.srv_swizzle == host_swizzle) {
++    return;
++  }
++  if (scene_output_.srv_swizzle != UINT32_MAX) {
++    // The previous descriptor may be in use.
++    AwaitAllQueueOperationsCompletion();
++  }
++  scene_output_.srv_swizzle = host_swizzle;
++  D3D12_SHADER_RESOURCE_VIEW_DESC desc = {};
++  desc.Format = kSceneFormat;
++  desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
++  desc.Shader4ComponentMapping =
++      host_swizzle | D3D12_SHADER_COMPONENT_MAPPING_ALWAYS_SET_BIT_AVOIDING_ZEROMEM_MISTAKES;
++  desc.Texture2D.MipLevels = 1;
++  const ui::d3d12::D3D12Provider& provider = GetD3D12Provider();
++  ID3D12Device* device = provider.GetDevice();
++  device->CreateShaderResourceView(scene_output_.scene.Get(), &desc,
++                                   scene_output_.srv_heap->GetCPUDescriptorHandleForHeapStart());
++  if (bindless_resources_used_) {
++    device->CreateShaderResourceView(
++        scene_output_.scene.Get(), &desc,
++        provider.OffsetViewDescriptor(view_bindless_heap_cpu_start_,
++                                      scene_output_.srv_bindless_index));
++  }
++}
++
++void D3D12CommandProcessor::InvalidateCommandListState() {
++  ff_viewport_update_needed_ = true;
++  ff_scissor_update_needed_ = true;
++  ff_blend_factor_update_needed_ = true;
++  ff_stencil_ref_update_needed_ = true;
++  current_guest_pipeline_ = nullptr;
++  current_external_pipeline_ = nullptr;
++  current_index_buffer_view_valid_ = false;
++  current_graphics_root_signature_ = nullptr;
++  current_graphics_root_up_to_date_ = 0;
++  if (bindless_resources_used_) {
++    deferred_command_list_.SetDescriptorHeaps(view_bindless_heap_, sampler_bindless_heap_current_);
++  } else {
++    view_bindful_heap_current_ = nullptr;
++    sampler_bindful_heap_current_ = nullptr;
++    draw_view_bindful_heap_index_ = ui::d3d12::D3D12DescriptorHeapPool::kHeapIndexInvalid;
++    draw_sampler_bindful_heap_index_ = ui::d3d12::D3D12DescriptorHeapPool::kHeapIndexInvalid;
++    bindful_textures_written_vertex_ = false;
++    bindful_textures_written_pixel_ = false;
++    bindful_samplers_written_vertex_ = false;
++    bindful_samplers_written_pixel_ = false;
++  }
++  primitive_topology_ = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
++  render_target_cache_->InvalidateCommandListRenderTargets();
++}
++
++void D3D12CommandProcessor::BeginSceneOutput(SceneUpscaler& upscaler) {
++  scene_output_.active = false;
++  scene_output_.composited = false;
++  scene_output_.front_buffer_address = 0;
++  if (render_target_cache_->GetPath() != RenderTargetCache::Path::kHostRenderTargets) {
++    return;
++  }
++
++  uint32_t color_fetch_index;
++  std::array<uint32_t, 6> depth_fetch_words;
++  if (!upscaler.GetSceneTextures(color_fetch_index, depth_fetch_words)) {
++    return;
++  }
++  xenos::xe_gpu_texture_fetch_t depth_fetch;
++  static_assert(sizeof(depth_fetch) == sizeof(depth_fetch_words));
++  std::memcpy(&depth_fetch, depth_fetch_words.data(), sizeof(depth_fetch));
++  ID3D12Resource* color =
++      texture_cache_->RequestTextureForHost(register_file_->GetTextureFetch(color_fetch_index));
++  ID3D12Resource* depth = texture_cache_->RequestTextureForHost(depth_fetch);
++  if (!color || !depth) {
++    return;
++  }
++  const D3D12_RESOURCE_DESC color_desc = color->GetDesc();
++  const D3D12_RESOURCE_DESC depth_desc = depth->GetDesc();
++  if (color_desc.Width != depth_desc.Width || color_desc.Height != depth_desc.Height) {
++    return;
++  }
++
++  SceneUpscaleRequest request;
++  request.render_width = uint32_t(color_desc.Width);
++  request.render_height = uint32_t(color_desc.Height);
++  ID3D12Device* device = GetD3D12Provider().GetDevice();
++  if (!upscaler.PrepareD3D12(
++          device, request,
++          [](void* context) {
++            static_cast<D3D12CommandProcessor*>(context)->AwaitAllQueueOperationsCompletion();
++          },
++          this) ||
++      request.output_width < request.render_width ||
++      request.output_height < request.render_height ||
++      !CreateSceneOutput(request.output_width, request.output_height)) {
++    return;
++  }
++
++  SceneUpscaleInputsD3D12& inputs = scene_output_.inputs;
++  inputs.device = device;
++  inputs.color = color;
++  inputs.depth = depth;
++  inputs.output = scene_output_.scene.Get();
++  inputs.render_width = request.render_width;
++  inputs.render_height = request.render_height;
++  inputs.output_width = request.output_width;
++  inputs.output_height = request.output_height;
++  scene_output_.upscaler = &upscaler;
++
++  PushTransitionBarrier(scene_output_.scene.Get(), kSceneReadState,
++                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
++  PushTransitionBarrier(scene_output_.color.Get(), scene_output_.color_state,
++                        D3D12_RESOURCE_STATE_RENDER_TARGET);
++  scene_output_.color_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
++  SubmitBarriers();
++  deferred_command_list_.CallFunction(
++      [](ID3D12GraphicsCommandList* command_list, void* context) {
++        SceneOutput& scene_output = static_cast<D3D12CommandProcessor*>(context)->scene_output_;
++        scene_output.inputs.command_list = command_list;
++        scene_output.upscaler->RecordD3D12(scene_output.inputs);
++      },
++      this);
++  InvalidateCommandListState();
++  PushTransitionBarrier(scene_output_.scene.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
++                        kSceneReadState);
++
++  scene_output_.color_fetch_index = color_fetch_index;
++  scene_output_.active = true;
++  ClearSceneOutputDepthStencil(0);
++}
++
++void D3D12CommandProcessor::ClearSceneOutputDepthStencil(uint8_t stencil) {
++  if (!scene_output_.active) {
++    return;
++  }
++  SubmitBarriers();
++  deferred_command_list_.D3DClearDepthStencilView(
++      scene_output_.dsv_heap->GetCPUDescriptorHandleForHeapStart(),
++      D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 0.0f, stencil, 0, nullptr);
++}
++
++bool D3D12CommandProcessor::RepeatDrawForSceneOutput(const D3D12Shader* vertex_shader,
++                                                     const D3D12Shader* pixel_shader,
++                                                     ID3D12RootSignature* root_signature,
++                                                     bool uses_depth, bool indexed,
++                                                     uint32_t vertex_count) {
++  const bool is_composite = scene_draw_role_ == SceneDrawRole::kComposite;
++  if (!scene_output_.active || (!is_composite && !scene_output_.composited)) {
++    return true;
++  }
++
++  if (is_composite) {
++    WriteSceneOutputSRV(
++        texture_cache_->GetActiveTextureHostSwizzle(scene_output_.color_fetch_index));
++    texture_cache_->SetHostTextureReplacement(
++        scene_output_.color_fetch_index, scene_output_.srv_bindless_index,
++        scene_output_.srv_heap->GetCPUDescriptorHandleForHeapStart());
++    cbuffer_binding_descriptor_indices_pixel_.up_to_date = false;
++    bindful_textures_written_pixel_ = false;
++    const bool bound = UpdateBindings(vertex_shader, pixel_shader, root_signature, false);
++    texture_cache_->ClearHostTextureReplacement();
++    cbuffer_binding_descriptor_indices_pixel_.up_to_date = false;
++    bindful_textures_written_pixel_ = false;
++    if (!bound) {
++      return false;
++    }
++  }
++
++  const D3D12_CPU_DESCRIPTOR_HANDLE rtv =
++      scene_output_.rtv_heap->GetCPUDescriptorHandleForHeapStart();
++  const D3D12_CPU_DESCRIPTOR_HANDLE dsv =
++      scene_output_.dsv_heap->GetCPUDescriptorHandleForHeapStart();
++  deferred_command_list_.D3DOMSetRenderTargets(1, &rtv, TRUE, uses_depth ? &dsv : nullptr);
++  render_target_cache_->InvalidateCommandListRenderTargets();
++
++  const float scale_x = float(scene_output_.width) / float(scene_output_.inputs.render_width);
++  const float scale_y = float(scene_output_.height) / float(scene_output_.inputs.render_height);
++  D3D12_VIEWPORT viewport = ff_viewport_;
++  viewport.TopLeftX *= scale_x;
++  viewport.TopLeftY *= scale_y;
++  viewport.Width *= scale_x;
++  viewport.Height *= scale_y;
++  SetViewport(viewport);
++  D3D12_RECT scissor = ff_scissor_;
++  scissor.left = LONG(std::floor(float(scissor.left) * scale_x));
++  scissor.top = LONG(std::floor(float(scissor.top) * scale_y));
++  scissor.right = LONG(std::ceil(float(scissor.right) * scale_x));
++  scissor.bottom = LONG(std::ceil(float(scissor.bottom) * scale_y));
++  SetScissorRect(scissor);
++
++  SubmitBarriers();
++  if (indexed) {
++    deferred_command_list_.D3DDrawIndexedInstanced(vertex_count, 1, 0, 0, 0);
++  } else {
++    deferred_command_list_.D3DDrawInstanced(vertex_count, 1, 0, 0);
++  }
++  if (is_composite) {
++    scene_output_.composited = true;
++  }
++  return true;
++}
++
++ID3D12Resource* D3D12CommandProcessor::UseSceneOutputForSwap(
++    uint32_t front_buffer_address, D3D12_SHADER_RESOURCE_VIEW_DESC& srv_desc, uint32_t& width,
++    uint32_t& height) {
++  const bool usable = scene_output_.active && scene_output_.composited &&
++                      scene_output_.front_buffer_address &&
++                      scene_output_.front_buffer_address == front_buffer_address;
++  scene_output_.active = false;
++  scene_output_.composited = false;
++  scene_output_.front_buffer_address = 0;
++  if (!usable) {
++    return nullptr;
++  }
++  PushTransitionBarrier(scene_output_.color.Get(), scene_output_.color_state,
++                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
++  scene_output_.color_state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
++  srv_desc = {};
++  srv_desc.Format = kColorFormat;
++  srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
++  srv_desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
++  srv_desc.Texture2D.MipLevels = 1;
++  width = scene_output_.width;
++  height = scene_output_.height;
++  scene_output_presented_ = true;
++  return scene_output_.color.Get();
++}
++
++}  // namespace rex::graphics::d3d12
+diff --git a/src/graphics/d3d12/texture_cache.cpp b/src/graphics/d3d12/texture_cache.cpp
+index 05b83e8..553068c 100644
+--- a/src/graphics/d3d12/texture_cache.cpp
++++ b/src/graphics/d3d12/texture_cache.cpp
+@@ -1003,6 +1003,11 @@ void D3D12TextureCache::WriteActiveTextureSRVKeys(
+ void D3D12TextureCache::WriteActiveTextureBindfulSRV(
+     const D3D12Shader::TextureBinding& host_shader_binding, D3D12_CPU_DESCRIPTOR_HANDLE handle) {
+   assert_false(bindless_resources_used_);
++  if (host_shader_binding.fetch_constant == replaced_fetch_constant_) {
++    command_processor_.GetD3D12Provider().GetDevice()->CopyDescriptorsSimple(
++        1, handle, replacement_bindful_source_, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
++    return;
++  }
+   uint32_t descriptor_index = UINT32_MAX;
+   Texture* texture = nullptr;
+   uint32_t fetch_constant_index = host_shader_binding.fetch_constant;
+@@ -1078,6 +1083,9 @@ void D3D12TextureCache::WriteActiveTextureBindfulSRV(
+ uint32_t D3D12TextureCache::GetActiveTextureBindlessSRVIndex(
+     const D3D12Shader::TextureBinding& host_shader_binding) {
+   assert_true(bindless_resources_used_);
++  if (host_shader_binding.fetch_constant == replaced_fetch_constant_) {
++    return replacement_bindless_index_;
++  }
+   uint32_t descriptor_index = UINT32_MAX;
+   uint32_t fetch_constant_index = host_shader_binding.fetch_constant;
+   const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
+@@ -1189,6 +1197,7 @@ D3D12TextureCache::SamplerParameters D3D12TextureCache::GetSamplerParameters(
+     parameters.mip_linear = mip_filter == xenos::TextureFilter::kLinear;
+   }
+   parameters.mip_base_map = mip_base_map;
++  parameters.mip_bias_quarters = has_mips && !mip_base_map ? mip_bias_quarters_ : 0;
+ 
+   return parameters;
+ }
+@@ -1228,8 +1237,8 @@ void D3D12TextureCache::WriteSampler(SamplerParameters parameters,
+   desc.AddressU = kAddressModeMap[uint32_t(parameters.clamp_x)];
+   desc.AddressV = kAddressModeMap[uint32_t(parameters.clamp_y)];
+   desc.AddressW = kAddressModeMap[uint32_t(parameters.clamp_z)];
+-  // LOD biasing is performed in shaders.
+-  desc.MipLODBias = 0.0f;
++  // LOD biasing for the guest is performed in shaders.
++  desc.MipLODBias = -0.25f * float(parameters.mip_bias_quarters);
+   desc.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+   switch (parameters.border_color) {
+     case xenos::BorderColor::k_ABGR_White:
+@@ -1570,6 +1579,29 @@ void D3D12TextureCache::CreateCurrentScaledResolveRangeUintPow2UAV(
+           element_size_bytes_pow2);
+ }
+ 
++void D3D12TextureCache::SetMipBias(float mip_bias) {
++  mip_bias_quarters_ = uint32_t(std::clamp(-mip_bias * 4.0f + 0.5f, 0.0f, 31.0f));
++}
++
++ID3D12Resource* D3D12TextureCache::RequestTextureForHost(
++    const xenos::xe_gpu_texture_fetch_t& fetch) {
++  TextureKey key;
++  BindingInfoFromFetchConstant(fetch, key, nullptr);
++  if (!key.is_valid || key.base_page == 0 || key.dimension != xenos::DataDimension::k2DOrStacked) {
++    return nullptr;
++  }
++  D3D12Texture* texture = static_cast<D3D12Texture*>(FindOrCreateTexture(key));
++  if (texture == nullptr || !LoadTextureData(*texture)) {
++    return nullptr;
++  }
++  texture->MarkAsUsed();
++  constexpr D3D12_RESOURCE_STATES kState =
++      D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
++  command_processor_.PushTransitionBarrier(texture->resource(), texture->SetResourceState(kState),
++                                           kState);
++  return texture->resource();
++}
++
+ ID3D12Resource* D3D12TextureCache::RequestSwapTexture(D3D12_SHADER_RESOURCE_VIEW_DESC& srv_desc_out,
+                                                       xenos::TextureFormat& format_out,
+                                                       uint32_t* width_unscaled_out,
+diff --git a/src/graphics/native_guest_renderer.cpp b/src/graphics/native_guest_renderer.cpp
+index ae92381..18d79ef 100644
+--- a/src/graphics/native_guest_renderer.cpp
++++ b/src/graphics/native_guest_renderer.cpp
+@@ -1,4 +1,5 @@
+ #include <rex/graphics/native_guest_renderer.h>
++#include <rex/graphics/scene_upscaler.h>
+ 
+ #include <algorithm>
+ #include <atomic>
+@@ -57,6 +58,7 @@ std::atomic<void*> g_renderer_user_data{nullptr};
+ std::atomic<GuestFrameBoundaryObserver> g_frame_boundary_observer{nullptr};
+ std::atomic<void*> g_frame_boundary_user_data{nullptr};
+ std::atomic<GuestDrawObserver> g_draw_observer{nullptr};
++std::atomic<SceneUpscaler*> g_scene_upscaler{nullptr};
+ std::atomic<void*> g_draw_observer_user_data{nullptr};
+ std::atomic<GuestCommandSwapObserver> g_command_swap_observer{nullptr};
+ std::atomic<void*> g_command_swap_user_data{nullptr};
+@@ -104,6 +106,14 @@ void NotifyGuestFrameBoundary(const GuestFrameBoundaryObservation& observation)
+   }
+ }
+ 
++void SetSceneUpscaler(SceneUpscaler* upscaler) {
++  g_scene_upscaler.store(upscaler, std::memory_order_release);
++}
++
++SceneUpscaler* GetSceneUpscaler() {
++  return g_scene_upscaler.load(std::memory_order_acquire);
++}
++
+ void SetGuestDrawObserver(GuestDrawObserver observer, void* user_data) {
+   g_draw_observer_user_data.store(user_data, std::memory_order_release);
+   g_draw_observer.store(observer, std::memory_order_release);

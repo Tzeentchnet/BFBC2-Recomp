@@ -49,6 +49,7 @@ $SdkPatches = [ordered]@{
     "rexglue-swap-timing.patch" = "ReXGlue swap timing observer"
     "rexglue-shader-storage-progress.patch" = "ReXGlue shader storage progress"
     "rexglue-xam-content-root-name.patch" = "ReXGlue saved-content root name copy"
+    "rexglue-scene-upscaler.patch" = "ReXGlue scene upscaler"
 }
 
 function Invoke-Git {
