@@ -103,8 +103,9 @@ persisting them to `bfbc2_recomp.toml`:
 
 - **Normal frontend** keeps the complete Splash and frontend sequence.
 - **Skip Splash** opens the normal frontend without running `Splash.xex`.
-- **Direct campaign map** starts validated map `SP_01`, `SP_02`, `SP_03`, or
-  `SP_04` through the stock single-player startup path.
+- **Direct campaign map** starts any of the 13 single-player levels through the
+  stock single-player startup path. Only `SP_01` through `SP_04` are confirmed to
+  reach gameplay.
 - **Automatically skip supported intro** is available for `SP_02` and `SP_04`.
 - **Force windowed** and native renderer `diagnostic`, `overlay`, or `static`
   mode affect only the current launch.

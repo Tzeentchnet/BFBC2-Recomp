@@ -86,8 +86,9 @@ The launch modes are:
   startup path.
 - **Skip Splash:** loads `Game.xex` directly, then presents the normal
   frontend.
-- **Direct campaign map:** loads one of the validated `SP_01` through `SP_04`
-  maps directly through the stock single-player startup path.
+- **Direct campaign map:** loads any of the 13 single-player levels directly
+  through the stock single-player startup path. Only `SP_01` through `SP_04` are
+  confirmed to reach gameplay.
 
 Direct-map launches use a private, read-only, in-memory copy of
 `XenonGameSettings.cfg`. The copy disables menu loading and selects the
