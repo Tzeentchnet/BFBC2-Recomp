@@ -100,7 +100,7 @@
     },
     {
       "id": "vsync", "label": "V-Sync", "group": "Display",
-      "help": "Makes the game wait for a 60 Hz signal, as on the console. It doesn't follow your screen, so it doesn't stop tearing.",
+      "help": "Makes the game wait for a 60 Hz signal, as on the console. It doesn't follow your screen, so it doesn't stop tearing. On a handheld, On saves power on the title screen.",
       "choices": [
         { "label": "Off", "set": { "vsync": "false" } },
         { "label": "On", "set": { "vsync": "true" } }

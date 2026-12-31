@@ -246,6 +246,17 @@ of Windows do not have this behavior.
 
 All tests were muted. Whether it also happened with sound is not known.
 
+## Title screen without a frame limit
+
+With `vsync` off, which is the default, Splash.xex draws the title screen as fast as
+the PC can. Found 2026-12-30: 378 FPS on average with the build of v0.3.0 and 307 with
+v0.2.3 (RTX 5070, Direct3D 12, muted, both running at the same time). With `vsync` on
+it runs at 30 FPS. Game.xex keeps to 30 FPS by itself either way.
+
+Splash seems to wait only for the vertical-blank signal, which comes about 1,000 times
+per second with `vsync` off. This costs power on a handheld. It has not been decided
+whether to change the default or to limit Splash alone.
+
 ## ReGPU SP_02 terrain geometry and exposure (local fixes, broader validation pending)
 
 The user observed that SP_02 heightmap terrain is not rendered under ReGPU

@@ -318,7 +318,7 @@ known rendering defects.
 | Post-process antialiasing | `--swap_post_effect=fxaa` | Accepts `none`, `fxaa`, or `fxaa_extreme`; this filters the output and may soften it. It has no effect on a scene that FSR 3.1 or 4 has upscaled. |
 | Guest 2x MSAA handling | `--native_2x_msaa` | Enables native handling when the guest requests 2x MSAA; it does not force the game to request it. Use `--no-native_2x_msaa` for a comparison. |
 | Presentation filter | `--present_effect=bilinear` | Controls presentation, not scene resolution. It only applies with `bfbc2_upscaler=off`. |
-| Synchronization and FPS | `--vsync`, `--show_fps_counter` | Vsync sets the game's own vertical-blank signal: 60 Hz when on, about 1,000 Hz when off. It does not synchronize the picture with the screen on Direct3D 12 or Vulkan, so it does not stop tearing. The counter reports guest FPS. |
+| Synchronization and FPS | `--vsync`, `--show_fps_counter` | Vsync sets the game's own vertical-blank signal: 60 Hz when on, about 1,000 Hz when off. It does not synchronize the picture with the screen on Direct3D 12 or Vulkan, so it does not stop tearing. The title screen has no other frame limit: 30 FPS when on, hundreds when off. The counter reports guest FPS. |
 | Backend | `--gpu_backend=d3d12` | Selects `d3d12`, `vulkan`, or `auto`. Texture overrides currently work only on D3D12. |
 | Local texture pack | `--no-texture_overrides` | Disables optional PC texture replacements independently of draw scale. See [texture overrides](./TextureOverrides.md). |
 

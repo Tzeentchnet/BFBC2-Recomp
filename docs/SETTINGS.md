@@ -43,7 +43,7 @@ game's menus and in a mission.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| Vertical sync | Off | Makes the game wait for a 60 Hz screen signal, as on the console. It does not follow your monitor, so it does not stop tearing. |
+| Vertical sync | Off | Makes the game wait for a 60 Hz screen signal, as on the console. It does not follow your monitor, so it does not stop tearing. Turn it on to [save power on the title screen](#frame-rate). |
 | Show FPS counter | Off | Shows the [frame rate](#fps-counter) in the top right corner. **F2** switches it too. |
 | Texture filtering | Game default | Keeps ground and walls sharp when you see them at a shallow angle. 16x is the sharpest and costs a little graphics power. "Off" turns it off even where the game uses it. |
 | Upscaling | Off | Fits the picture to your screen with AMD FSR instead of stretching it. See [Upscaling](#upscaling). |
@@ -53,11 +53,15 @@ game's menus and in a mission.
 | Host frame limiter | Off | Limits how many frames per second are shown. Works with Direct3D 12 only. |
 | Frame limit | 120 FPS | The limit, from 60 to 240 FPS. You can only change it while the limiter is on. |
 
-**The game runs at 30 FPS.** It sets this pace itself, and no setting here makes
-it faster. Vertical sync and the frame limiter therefore make no difference that
-you would notice: the title screen, the main menu, a loading screen, and a
-mission all ran at 30 FPS with either of them on or off (measured on 2026-12-29
-with Direct3D 12).
+### Frame rate
+
+**The game runs at 30 FPS.** It sets this pace itself in the main menu, on loading
+screens and in missions, and no setting here makes it faster.
+
+**The title screen has no such limit.** With vertical sync off it draws as many
+frames as the PC can, several hundred per second on the development PC. That does
+no harm but uses power, which matters on battery. With vertical sync on it runs at
+30 FPS too (measured on 2026-12-30 with Direct3D 12).
 
 ### Upscaling
 
@@ -95,8 +99,10 @@ RecompLauncher has no such button. There, set Render scale to 1x, Upscaling to
 automatic, and Window to Fullscreen.
 
 If the game then runs below 30 FPS, change Upscaling to FSR 1 in this menu. It
-needs less graphics power. The preset has not been tested on a handheld yet, so
-reports are welcome.
+needs less graphics power. To save battery on the
+[title screen](#frame-rate), turn on vertical sync; the preset leaves it as it is.
+
+The preset has not been tested on a handheld yet, so reports are welcome.
 
 After that you no longer need the launcher:
 [start the game directly](./Implementation/LauncherAndRuntimeSettings.md#start-without-the-launcher)
