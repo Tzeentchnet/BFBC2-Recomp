@@ -154,8 +154,9 @@ The 20 SP_02 meshes have 53 unique material subsets, which use 12 textures:
 A 1280x720 `diagnostic` run on 2026-12-30 produced 872 color draws: 133 with a
 decoded layered material, 559 with one texture, and 180 with the checkerboard.
 
-The direct campaign start loads SP_01 to SP_04. The recognized openings of SP_02
-and SP_04 can be skipped without disabling later cutscenes.
+The direct campaign start accepts all 13 single-player levels. Only SP_01 to SP_04
+are confirmed to reach gameplay. The recognized openings of SP_02 and SP_04 can be
+skipped without disabling later cutscenes.
 
 The `gpu_backend` setting accepts `auto`, `d3d12`, or `vulkan`. On Windows,
 `auto` prefers D3D12 and falls back to another compiled backend if setup fails.
