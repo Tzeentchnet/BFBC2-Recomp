@@ -90,7 +90,7 @@
     },
     {
       "id": "render_scale", "label": "Render scale", "group": "Display",
-      "help": "Draws the 3D scene at a multiple of the console's resolution. 2x is sharp on most screens; 3x needs a fast graphics card.",
+      "help": "Draws the 3D scene at a multiple of the console's resolution. 2x is sharp on most screens; 3x needs a fast graphics card. On a handheld, use 1x with Upscaling on automatic.",
       "choices": [
         { "label": "1x (console)", "set": { "resolution_scale": "1", "draw_resolution_scale_x": "1", "draw_resolution_scale_y": "1" } },
         { "label": "2x", "set": { "resolution_scale": "2", "draw_resolution_scale_x": "2", "draw_resolution_scale_y": "2" } },

@@ -339,6 +339,10 @@ target_include_directories(bfbc2_synthetic_input_test PRIVATE src)
 add_executable(bfbc2_mnk_input_test EXCLUDE_FROM_ALL tests/bfbc2_mnk_input_test.cpp)
 target_link_libraries(bfbc2_mnk_input_test PRIVATE rex::runtime)
 
+add_executable(bfbc2_gamepad_menu_test EXCLUDE_FROM_ALL tests/bfbc2_gamepad_menu_test.cpp)
+target_include_directories(bfbc2_gamepad_menu_test PRIVATE src)
+target_link_libraries(bfbc2_gamepad_menu_test PRIVATE rex::runtime)
+
 add_executable(bfbc2_launcher_config_test EXCLUDE_FROM_ALL
     tests/bfbc2_launcher_config_test.cpp
     src/bfbc2_launcher_config.cpp

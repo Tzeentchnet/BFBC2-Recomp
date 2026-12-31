@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <string>
+#include <utility>
 
 #include <imgui.h>
 
@@ -91,7 +92,8 @@ void CenteredText(const char* text) {
 
 }  // namespace
 
-ShaderLoadingScreen::ShaderLoadingScreen(rex::ui::ImGuiDrawer* drawer) : ImGuiDialog(drawer) {
+ShaderLoadingScreen::ShaderLoadingScreen(rex::ui::ImGuiDrawer* drawer, PollGamepad poll_gamepad)
+    : ImGuiDialog(drawer), poll_gamepad_(std::move(poll_gamepad)) {
   progress_.host_stop = &rex::graphics::GetShaderStorageProgress().stop_requested;
 }
 
@@ -149,6 +151,12 @@ void ShaderLoadingScreen::OnDraw(ImGuiIO& io) {
   if (Clock::now() - created_ < kAppearDelay) {
     return;
   }
+  rex::input::X_INPUT_GAMEPAD gamepad{};
+  const bool has_gamepad = poll_gamepad_(&gamepad);
+  gamepad_buttons_.Update(MenuButtons(gamepad));
+  if (gamepad_buttons_.Pressed(rex::input::X_INPUT_GAMEPAD_B)) {
+    Skip();
+  }
   // The game's other overlays are drawn over a picture, but this text is all
   // there is to see, so it also grows with a large screen.
   const float dpi_scale = ImGui::GetStyle().FontScaleDpi;
@@ -187,7 +195,7 @@ void ShaderLoadingScreen::OnDraw(ImGuiIO& io) {
         "This makes the game stutter less. It only takes long the first time, or after you change "
         "the render scale or update your graphics driver.");
     ImGui::PopTextWrapPos();
-    const char* const skip_label = "Skip (Esc)";
+    const char* const skip_label = has_gamepad ? "Skip (Esc or B)" : "Skip (Esc)";
     const float button_width = ImGui::CalcTextSize(skip_label).x + unit * 2.0f;
     ImGui::SetCursorPosX((ImGui::GetWindowWidth() - button_width) * 0.5f);
     ImGui::BeginDisabled(skipped_.load());

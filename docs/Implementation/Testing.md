@@ -26,10 +26,10 @@ Use the normal launcher when testing profiles, menus, checkpoints, or Continue.
 Unlike the direct Game test, this keeps the stock
 `Default.xex -> Splash.xex -> Game.xex` startup and drives the real frontend.
 The player-facing launcher enables the same menu settings using an in-memory
-copy; it does not change `game\XenonGameSettings.cfg`. Direct manual launches
-can request this behavior with `--normal_frontend_settings`.
-`--gameplay_test_settings_root`, `--normal_frontend_settings`, and
-`--direct_campaign_settings_level` must not be combined.
+copy; it does not change `game\XenonGameSettings.cfg`. Direct manual launches do
+the same, unless they use `--gameplay_test_settings_root`,
+`--direct_campaign_settings_level`, or `--no-normal_frontend_settings`. The first
+two must not be combined.
 
 The player-facing launcher and `Start-NormalCampaign.ps1` also select
 `--readback_resolve=fast`. SP_01 requires resolve readback for its scene

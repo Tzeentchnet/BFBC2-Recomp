@@ -1,7 +1,8 @@
 # In-game settings
 
 Press **Escape** while the game is running to open this menu, and Escape again
-to close it. It works in the game's menus and in a mission.
+to close it. On a controller, hold **RB** and press **Start**. It works in the
+game's menus and in a mission.
 
 ![The settings menu over a mission](./ui/escape-menu.png)
 
@@ -11,6 +12,30 @@ to close it. It works in the game's menus and in a mission.
   the menu, but enemies do not wait, so take cover first.
 - These are the settings of the recompilation. The game's own options are still
   under **Options** in its main menu.
+
+## With a controller
+
+![The menu used with a controller](./ui/controller.png)
+
+| Button | What it does |
+| --- | --- |
+| Hold RB, then press Start | Opens the menu |
+| D-pad or left stick | Moves the white frame to another setting |
+| A | Turns a setting on or off, opens a list, or takes hold of a slider |
+| Left, right | Moves a slider that you have taken hold of |
+| B | Closes a list, lets go of a slider, or closes the menu |
+| LB, RB | Changes the tab |
+| Right stick | Scrolls |
+| Start | Closes the menu |
+
+- The text below the settings explains the one in the white frame.
+- The keys for mouse and keyboard can only be changed with a keyboard.
+- To open the menu with other buttons, close the game and add a line such as
+  `menu_chord = "back+start"` to
+  [`bfbc2_recomp.toml`](#where-the-settings-are-saved). Buttons are `a`, `b`, `x`,
+  `y`, `lb`, `rb`, `l3`, `r3`, `back`, `start`, `dpad_up`, `dpad_down`,
+  `dpad_left`, and `dpad_right`. Steam uses `back+start` itself on some
+  controllers.
 
 ## Video
 
@@ -55,6 +80,24 @@ than a higher render scale.
   and 4 then only smooth the edges.
 - FSR 4 has not been tested yet, because it needs a graphics card that the
   developers do not have. Reports are welcome.
+
+### Handheld PCs
+
+For a ROG Ally or another handheld, open `bfbc2_launcher.exe` once and press **Use
+handheld preset** on its Graphics tab. It chooses:
+
+- **1x render scale.** The usual 2x renders 2560x1440, more than the screen of a
+  handheld can show.
+- **FSR 4 or 3.1 (automatic)**, which fits the picture to the screen.
+- **Fullscreen.**
+
+If the game then runs below 30 FPS, change Upscaling to FSR 1 in this menu. It
+needs less graphics power. The preset has not been tested on a handheld yet, so
+reports are welcome.
+
+After that you no longer need the launcher:
+[start the game directly](./Implementation/LauncherAndRuntimeSettings.md#start-without-the-launcher)
+from Steam or Armoury Crate.
 
 ### FPS counter
 
@@ -139,8 +182,8 @@ contains. This menu itself is always in English.
 
 ![The About tab](./ui/about.png)
 
-A reminder of how the menu works, and a **Close settings** button that does the
-same as Escape.
+How to open and close the menu, and a **Close settings** button that does the same
+as Escape.
 
 ## Settings that need the launcher
 

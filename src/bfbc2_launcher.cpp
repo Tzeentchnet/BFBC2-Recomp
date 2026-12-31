@@ -32,6 +32,7 @@ enum ControlId {
   kResolutionCombo,
   kRenderScaleCombo,
   kUpscalerCombo,
+  kHandheldButton,
   kAnisotropicCombo,
   kFieldOfViewCombo,
   kShadowDistanceCombo,
@@ -148,6 +149,11 @@ constexpr wchar_t kUpscalerTooltip[] =
     L"Direct3D 12; with Vulkan, FSR 1 is used.\n\nAutomatic uses FSR 4 if "
     L"your graphics card supports it, else FSR 3.1. It can also be changed "
     L"from the in-game Escape menu.";
+constexpr wchar_t kHandheldTooltip[] =
+    L"For handheld PCs such as the ROG Ally: 1x render scale, automatic "
+    L"upscaling with AMD FSR, and fullscreen. This needs less power and fits "
+    L"the picture to the screen.\n\nIf the game then runs below 30 FPS, "
+    L"choose FSR 1 under Upscaling.";
 constexpr wchar_t kAnisotropicTooltip[] =
     L"Overrides texture anisotropic filtering. Higher levels keep surfaces "
     L"sharper at oblique angles but increase texture-sampling cost. Default "
@@ -513,6 +519,24 @@ private:
                  static_cast<WPARAM>(std::max(selected, 0)), 0);
   }
 
+  void SelectUpscaler(std::string_view value) {
+    size_t index = 0;
+    for (size_t i = 0; i < bfbc2::kUpscalerChoices.size(); ++i) {
+      if (value == bfbc2::kUpscalerChoices[i].value) {
+        index = i;
+      }
+    }
+    SendMessageW(upscaler_combo_, CB_SETCURSEL, index, 0);
+  }
+
+  void UseHandheldPreset() {
+    // The first entry is 1x.
+    SendMessageW(render_scale_combo_, CB_SETCURSEL, 0, 0);
+    SelectUpscaler("fsr");
+    SendMessageW(fullscreen_check_, BM_SETCHECK, BST_CHECKED, 0);
+    SetStatus(L"Handheld preset chosen. Save or launch to keep it.");
+  }
+
   void ShowPage(int selected_page) {
     selected_page =
         std::clamp(selected_page, 0,
@@ -598,13 +622,18 @@ private:
         L"Launch Game normally follows the original Splash and frontend flow. "
         L"The launcher uses an in-memory menu-enabled copy of "
         L"XenonGameSettings.cfg and never edits the source file.",
-        52, 314, 700, 72);
+        52, 306, 700, 76);
     AddPageLabel(
         LauncherPage::kGeneral,
         L"Persistent choices from General, Graphics, and Input && Audio are "
         L"saved in bfbc2_recomp.toml. Developer choices apply only to the "
         L"next launch.",
-        52, 394, 700, 72);
+        52, 382, 700, 50);
+    AddPageLabel(
+        LauncherPage::kGeneral,
+        L"To play without this window, for example from Steam, start "
+        L"bfbc2_recomp.exe. It uses the settings saved here.",
+        52, 434, 700, 50);
 
     AddPageControl(LauncherPage::kGraphics, L"BUTTON",
                    L"Graphics and display", BS_GROUPBOX, 0, 34, 124, 752, 398);
@@ -639,17 +668,11 @@ private:
                                        52, 278, 180, 24);
     upscaler_combo_ =
         AddPageCombo(LauncherPage::kGraphics, kUpscalerCombo, 242, 274, 280);
-    int upscaler_index = 0;
-    for (size_t i = 0; i < bfbc2::kUpscalerChoices.size(); ++i) {
-      const std::string_view label = bfbc2::kUpscalerChoices[i].label;
-      const std::wstring wide_label(label.begin(), label.end());
+    for (const bfbc2::UpscalerChoice &choice : bfbc2::kUpscalerChoices) {
       SendMessageW(upscaler_combo_, CB_ADDSTRING, 0,
-                   reinterpret_cast<LPARAM>(wide_label.c_str()));
-      if (settings_.upscaler == bfbc2::kUpscalerChoices[i].value) {
-        upscaler_index = static_cast<int>(i);
-      }
+                   reinterpret_cast<LPARAM>(Utf8ToWide(choice.label).c_str()));
     }
-    SendMessageW(upscaler_combo_, CB_SETCURSEL, upscaler_index, 0);
+    SelectUpscaler(settings_.upscaler);
     AddSettingTooltip(upscaler_label, upscaler_combo_, kUpscalerTooltip);
 
     HWND anisotropic_label =
@@ -745,7 +768,11 @@ private:
         LauncherPage::kGraphics,
         L"Resolve readback is always Fast, because missions are almost black "
         L"without it.",
-        554, 366, 220, 110);
+        554, 358, 220, 100);
+    HWND handheld_button = AddPageControl(
+        LauncherPage::kGraphics, L"BUTTON", L"Use handheld preset",
+        BS_PUSHBUTTON | WS_TABSTOP, 0, 554, 470, 210, 34, kHandheldButton);
+    AddTooltip(handheld_button, kHandheldTooltip);
 
     AddPageControl(LauncherPage::kInputAudio, L"BUTTON", L"Input and audio",
                    BS_GROUPBOX, 0, 34, 124, 752, 348);
@@ -1118,6 +1145,10 @@ private:
       if ((id == kLaunchModeCombo || id == kCampaignLevelCombo) &&
           notification == CBN_SELCHANGE) {
         UpdateDeveloperControlState();
+        return 0;
+      }
+      if (id == kHandheldButton && notification == BN_CLICKED) {
+        UseHandheldPreset();
         return 0;
       }
       if (id == kSaveButton && notification == BN_CLICKED) {

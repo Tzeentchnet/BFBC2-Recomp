@@ -22,6 +22,8 @@ The launcher is divided into four tabs:
   post-process AA; [field of view and shadow distance](./GraphicsSettings.md#xbox-game-settings-lod-and-shadows);
   fullscreen and monitor selection; vertical synchronization;
   native guest 2x MSAA handling; local texture overrides; and the FPS counter.
+  **Use handheld preset** chooses 1x render scale, automatic upscaling, and
+  fullscreen; see [Handheld PCs](../SETTINGS.md#handheld-pcs).
 - **Input & Audio:** XInput or SDL controller input, mouse-and-keyboard mode,
   relative mouse capture, and audio device buffer size.
 - **Developer:** one-shot launch behavior described below.
@@ -49,6 +51,28 @@ not modified. Fast resolve readback is required for SP_01's scene composition;
 without it, the 3D scene is nearly black while text and HUD overlays remain
 visible. A missing settings file is treated as an empty file; unreadable or
 malformed files cause startup to fail with a diagnostic.
+
+### Start without the launcher
+
+`bfbc2_recomp.exe` needs no options. Without any, it starts the game as **Launch
+Game** does, with the settings in `bfbc2_recomp.toml`. To play from Steam,
+Armoury Crate, or a desktop shortcut:
+
+1. Open `bfbc2_launcher.exe` once, choose the game folder and the settings, and
+   press **Save Settings**.
+2. Add `bfbc2_recomp.exe` to the other program, for example in Steam with
+   **Games > Add a Non-Steam Game to My Library > Browse**.
+
+Two things are different from a start with the launcher:
+
+- The log is in the `logs` folder beside the executable.
+- A game installed with RecompLauncher uses the saves in `Documents\bfbc2_recomp`
+  instead of RecompLauncher's own, unless you add
+  `--user_data_root="<its data folder>"`.
+
+For this, `main.cpp` changes two defaults of ReXGlue: `readback_resolve` is `fast`
+instead of `none`, and `log_flush_interval` is `1` instead of `0`. The
+configuration file and the command line still override both.
 
 ### One-shot Developer launches
 
@@ -84,10 +108,11 @@ later.
 
 Command-line arguments override saved configuration values. The deterministic
 test scripts continue to pass explicit arguments and use isolated game-setting
-snapshots where required. `--gameplay_test_settings_root`,
-`--normal_frontend_settings`, and `--direct_campaign_settings_level` are
-mutually exclusive; combining them fails explicitly instead of silently
-choosing one settings source.
+snapshots where required. `--gameplay_test_settings_root` and
+`--direct_campaign_settings_level` are mutually exclusive; combining them fails
+explicitly instead of silently choosing one settings source. Without either, the
+game uses the menu-enabled copy. `--no-normal_frontend_settings` makes it use the
+original file.
 
 ## Language
 
@@ -132,7 +157,8 @@ listened to.
 
 ## In-game menu
 
-Press **Escape** to open or close the in-game settings menu.
+Press **Escape**, or RB and Start on a controller, to open the in-game settings
+menu.
 [In-game settings](../SETTINGS.md) explains each setting to players. The menu contains
 only curated settings whose ReXGlue cvars are marked for hot reload:
 
@@ -147,9 +173,23 @@ Changes are saved automatically to `bfbc2_recomp.toml` and, except for the
 language, apply immediately. If persistence fails, the runtime value is reverted and
 the menu reports the error.
 
-Opening the menu releases relative mouse capture. ReXGlue suppresses guest
-gameplay input while ImGui owns keyboard or mouse input, then restores normal
-input when the menu closes. The menu does not pause the game simulation.
+Opening the menu releases relative mouse capture. The game gets no input while the
+menu is open. The menu does not pause the game simulation.
+
+### Controller
+
+- ReXGlue looks for the buttons in `menu_chord` when the game reads the
+  controller. The game does not see the button that completes them, but it does
+  see the ones before it. RB alone did nothing in SP_02.
+- The menu reads the controller itself (`InputSystem::GetUiGamepadState`) and
+  passes it to ImGui as navigation keys. ReXGlue has no such code.
+- `menu_blocks_game_input_` stops the game's input. It stays on after the menu
+  closes until every button is released; otherwise B would also act in the game.
+- Buttons that are already down when the menu opens do nothing until they are
+  released (`FreshButtons` in `bfbc2_gamepad_menu.h`).
+
+Checked on 2026-12-30 with a scripted controller: XInput with Direct3D 12 and
+Vulkan, SDL with Direct3D 12, in SP_01, SP_02, and the main menu.
 
 ## Session report in the log
 
@@ -196,7 +236,8 @@ graphics pipeline by shader hash and render state and has no shader code.
 
 Later starts find everything in the graphics driver's cache and are over
 before the screen appears. A new render scale, a new driver, or a cleared
-cache takes the time again. Escape or the Skip button starts the game at once;
+cache takes the time again. Escape, B on a controller, or the Skip button starts
+the game at once;
 the pipelines that are left are built during play, or at the next start.
 
 Measured on 2026-12-26 with a Ryzen 7 9800X3D and an RTX 5070, SP_02 at 2x,

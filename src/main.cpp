@@ -21,11 +21,16 @@
 #include <crtdbg.h>
 #endif
 
+#include <imgui.h>
+
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
 #include <rex/filesystem/devices/host_path_device.h>
 #include <rex/filesystem/vfs.h>
+#include <rex/input/input_system.h>
+#include <rex/ui/imgui_drawer.h>
 #include <rex/ui/keybinds.h>
+#include <rex/ui/windowed_app_context.h>
 
 #include "generated/default/bfbc2_recomp_init.h"
 
@@ -47,8 +52,9 @@ REXCVAR_DEFINE_BOOL(skip_splash, false, "BFBC2/Debug",
                     "Skip Splash.xex and load Game.xex directly");
 REXCVAR_DEFINE_STRING(gameplay_test_settings_root, "", "BFBC2/Debug",
                       "Directory containing the isolated gameplay-test XenonGameSettings.cfg");
-REXCVAR_DEFINE_BOOL(normal_frontend_settings, false, "BFBC2",
-                    "Use a menu-enabled in-memory copy of XenonGameSettings.cfg");
+REXCVAR_DEFINE_BOOL(normal_frontend_settings, true, "BFBC2",
+                    "Use a menu-enabled in-memory copy of XenonGameSettings.cfg, unless "
+                    "another option names the settings");
 REXCVAR_DEFINE_STRING(
     direct_campaign_settings_level, "", "BFBC2/Debug",
     "Use an in-memory XenonGameSettings.cfg that loads SP_01 through SP_04 directly");
@@ -73,6 +79,16 @@ constexpr char kTestSettingsPath[] =
     "\\Device\\Bfbc2GameplayTestSettings\\XenonGameSettings.cfg";
 
 static_assert(sizeof(kGameModulePath) <= sizeof(kSplashModulePath));
+
+// Replaces defaults of ReXGlue, so that Steam and other programs can start the
+// game without any options. This runs before the command line and the config
+// file are read, which can still choose something else.
+const bool g_game_defaults = [] {
+  // Missions are almost black without it.
+  return rex::cvar::SetFlagByName("readback_resolve", "fast") &&
+         // Keeps the last lines of the log if the game crashes.
+         rex::cvar::SetFlagByName("log_flush_interval", "1");
+}();
 
 bool RegisterGameplayTestSettings(rex::Runtime& runtime) {
   const std::string settings_root = REXCVAR_GET(gameplay_test_settings_root);
@@ -221,22 +237,63 @@ void Bfbc2RecompApp::OnPreSetup(rex::RuntimeConfig &config) {
 #endif
 }
 
+bfbc2::PollGamepad Bfbc2RecompApp::GamepadPoll() {
+  return [input = static_cast<rex::input::InputSystem*>(runtime()->input_system())](
+             rex::input::X_INPUT_GAMEPAD* gamepad) {
+    return input && input->GetUiGamepadState(gamepad);
+  };
+}
+
+void Bfbc2RecompApp::ConnectGamepadMenu() {
+  auto* input = static_cast<rex::input::InputSystem*>(runtime()->input_system());
+  if (!input || !runtime_settings_dialog_) {
+    return;
+  }
+  runtime_settings_dialog_->SetGamepad(GamepadPoll());
+
+  // Both callbacks run on the game's threads.
+  input->SetMenuChordCallback([this] {
+    // Blocks the game now, so that it does not see the buttons of the chord.
+    // The menu itself closes again, see RuntimeSettingsDialog::UpdateGamepad.
+    if (menu_blocks_game_input_.exchange(true)) {
+      return;
+    }
+    app_context().CallInUIThreadDeferred([this] {
+      if (runtime_settings_dialog_) {
+        runtime_settings_dialog_->Show();
+      }
+    });
+  });
+  // ReXGlue's own condition, which it has set before, plus the open menu. A
+  // menu used with a controller does not capture the mouse or keyboard.
+  input->SetActiveCallback([this] {
+    if (menu_blocks_game_input_) {
+      return false;
+    }
+    if (!imgui_drawer()->HasDialogs()) {
+      return true;
+    }
+    const ImGuiIO& io = imgui_drawer()->GetIO();
+    return !io.WantCaptureMouse && !io.WantCaptureKeyboard;
+  });
+}
+
 void Bfbc2RecompApp::OnPostLoadXexImage() {
+  ConnectGamepadMenu();
+
   // ReGPU replaces the command processor that reports swap timing.
   session_report_.Start(gpu_system_ == bfbc2::GpuSystem::kReXGlue);
 
   const std::string settings_root = REXCVAR_GET(gameplay_test_settings_root);
-  const bool normal_frontend = REXCVAR_GET(normal_frontend_settings);
   const std::string direct_campaign =
       REXCVAR_GET(direct_campaign_settings_level);
-  const unsigned settings_modes = static_cast<unsigned>(!settings_root.empty()) +
-                                  static_cast<unsigned>(normal_frontend) +
-                                  static_cast<unsigned>(!direct_campaign.empty());
-  if (settings_modes > 1) {
-    REX_FATAL("Gameplay-test, normal-frontend, and direct-campaign settings "
-              "overlays are mutually exclusive");
+  if (!settings_root.empty() && !direct_campaign.empty()) {
+    REX_FATAL("Gameplay-test and direct-campaign settings overlays are mutually "
+              "exclusive");
     return;
   }
+  const bool normal_frontend = REXCVAR_GET(normal_frontend_settings) &&
+                               settings_root.empty() && direct_campaign.empty();
 
   if (!RegisterGameplayTestSettings(*runtime())) {
     REX_FATAL("Cannot register isolated gameplay-test settings");
@@ -363,7 +420,7 @@ bool Bfbc2RecompApp::ShouldLoadShaderStorageInBackground() {
     return false;
   }
   shader_loading_screen_ =
-      std::make_unique<bfbc2::ShaderLoadingScreen>(imgui_drawer());
+      std::make_unique<bfbc2::ShaderLoadingScreen>(imgui_drawer(), GamepadPoll());
   return true;
 }
 
@@ -391,7 +448,8 @@ void Bfbc2RecompApp::OnCreateDialogs(rex::ui::ImGuiDrawer *drawer) {
     const auto config_path =
         rex::filesystem::GetAppRootFolder() / "bfbc2_recomp.toml";
     runtime_settings_dialog_ =
-        std::make_unique<bfbc2::RuntimeSettingsDialog>(drawer, config_path);
+        std::make_unique<bfbc2::RuntimeSettingsDialog>(
+            drawer, config_path, menu_blocks_game_input_);
     rex::ui::RegisterBind(
         "bind_bfbc2_runtime_settings", "Escape",
         "Toggle the BFBC2 runtime settings menu", [this] {

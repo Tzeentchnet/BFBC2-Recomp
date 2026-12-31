@@ -9,6 +9,7 @@
 
 #include <rex/ui/imgui_dialog.h>
 
+#include "bfbc2_gamepad_menu.h"
 #include "bfbc2_shader_precompile.h"
 
 namespace rex::system {
@@ -22,7 +23,7 @@ namespace bfbc2 {
 // start that finds everything ready is over before the screen appears.
 class ShaderLoadingScreen final : public rex::ui::ImGuiDialog {
  public:
-  explicit ShaderLoadingScreen(rex::ui::ImGuiDrawer* drawer);
+  ShaderLoadingScreen(rex::ui::ImGuiDrawer* drawer, PollGamepad poll_gamepad);
   ~ShaderLoadingScreen();
 
   // Whether the graphics system can use the pipeline list.
@@ -42,6 +43,8 @@ class ShaderLoadingScreen final : public rex::ui::ImGuiDialog {
  private:
   using Clock = std::chrono::steady_clock;
 
+  PollGamepad poll_gamepad_;
+  FreshButtons gamepad_buttons_;
   ShaderPrepareProgress progress_;
   std::atomic<bool> preparing_{true};
   std::atomic<bool> skipped_{false};

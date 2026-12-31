@@ -32,6 +32,11 @@ Then install it in one of two ways:
   unzip it anywhere, run `bfbc2_launcher.exe`, choose your game folder, and
   press **Launch Game**.
 
+After that you can also start `bfbc2_recomp.exe` directly, for example
+[from Steam or Armoury Crate](docs/Implementation/LauncherAndRuntimeSettings.md#start-without-the-launcher).
+On a handheld such as the ROG Ally, first press **Use handheld preset** on the
+launcher's Graphics tab.
+
 The first start shows a "Preparing shaders" screen, so that the game stutters
 less while you play. This is on by default and works on Direct3D 12 with NVIDIA
 and AMD cards. It takes about 25 seconds on the development PC (Ryzen 7 9800X3D,
@@ -40,9 +45,9 @@ render scale or update your graphics driver.
 
 ### Settings
 
-Press **Escape** in the game to change settings while you play: language,
-upscaling with AMD FSR, field of view, shadow distance, texture filtering, mouse
-and keyboard, and sound.
+Press **Escape** in the game, or hold **RB** and press **Start** on a controller,
+to change settings while you play: language, upscaling with AMD FSR, field of
+view, shadow distance, texture filtering, mouse and keyboard, and sound.
 [In-game settings](docs/SETTINGS.md) explains each one with pictures. Resolution,
 render scale, and the graphics API are in the launcher and need a restart.
 
@@ -132,14 +137,12 @@ Use `--mnk_sensitivity=<value>` to tune look speed. Bindings are cvars such as
 `--keybind_b=E,C` and accept comma-separated alternatives. Mouse button names
 are `LMB`, `RMB`, `MMB`, `Mouse4`, and `Mouse5`.
 
-For direct launches, automation, or troubleshooting, the equivalent normal
-flow is:
+For automation or troubleshooting, start the game directly. Without a saved
+configuration, it needs the game folder:
 
 ```powershell
 .\out\build\win-amd64-debug\bfbc2_recomp.exe `
   --game_data_root="$PWD\game" `
-  --normal_frontend_settings `
-  --readback_resolve=fast `
   --mnk_mode `
   --mnk_capture_mouse
 ```

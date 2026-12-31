@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <memory>
 
 #include <rex/rex_app.h>
@@ -44,6 +45,10 @@ public:
   void OnShutdown() override;
 
 private:
+  // Lets a controller open and use the settings menu.
+  void ConnectGamepadMenu();
+  bfbc2::PollGamepad GamepadPoll();
+
   bfbc2::GpuSystem gpu_system_ = bfbc2::GpuSystem::kReXGlue;
   bfbc2::EffectivePackageView package_view_;
   bfbc2::SessionReport session_report_;
@@ -52,6 +57,8 @@ private:
   bfbc2::GameplayTest gameplay_test_;
   bfbc2::ViewSettings view_settings_;
   bfbc2::Upscaler upscaler_;
+  // Outlives the menu, because the game's threads read it.
+  std::atomic<bool> menu_blocks_game_input_{false};
   std::unique_ptr<bfbc2::RuntimeSettingsDialog> runtime_settings_dialog_;
   std::unique_ptr<bfbc2::SurveyDialog> survey_dialog_;
   // Only while the shader storage loads.
