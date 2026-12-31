@@ -12,6 +12,7 @@
 
 #include "generated/default/bfbc2_recomp_init.h"
 
+#include "bfbc2_undergrowth.h"
 #include "bfbc2_view_options.h"
 
 REXCVAR_DEFINE_INT32(bfbc2_field_of_view, bfbc2::kDefaultFieldOfView, "BFBC2",
@@ -99,6 +100,9 @@ void ViewSettings::Start(rex::Runtime* runtime) {
                   REXCVAR_GET(bfbc2_field_of_view), REXCVAR_GET(bfbc2_shadow_distance));
     } else {
       REXLOG_ERROR("The field of view and shadow distance settings cannot be used");
+    }
+    if (!InstallUndergrowthMaskFix(*dispatcher)) {
+      REXLOG_ERROR("The masks of the grass cannot be waited for");
     }
   });
 }

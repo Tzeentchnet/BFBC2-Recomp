@@ -10,7 +10,9 @@
 namespace {
 
 using rex::graphics::readback::DelayedReadbackAction;
+using rex::graphics::readback::DeliveryResult;
 using rex::graphics::readback::HasPendingSubmission;
+using rex::graphics::readback::NewestCopies;
 using rex::graphics::readback::SelectDelayedReadback;
 using rex::graphics::readback::SlotState;
 
@@ -54,6 +56,71 @@ bool Run() {
   CHECK(HasPendingSubmission(7, 6));
   CHECK(!HasPendingSubmission(7, 7));
   CHECK(!HasPendingSubmission(0, 0));
+  return true;
+}
+
+// Two unrelated images resolved to one range in turn, as BFBC2 does with the
+// masks of its grass.
+bool NewestCopyOfReusedRange() {
+  constexpr uint32_t kAddress = 0x10000;
+  constexpr uint32_t kLength = 0x4000;
+  const char first = 0, second = 0, other = 0;
+  NewestCopies copies;
+  const void* data = nullptr;
+  uint32_t offset = 0;
+  const auto deliver = [&](uint32_t address, uint32_t length, uint64_t after_serial) {
+    data = nullptr;
+    return copies.Deliver(address, length, after_serial,
+                          [&](const NewestCopies::Copy& copy, uint32_t copy_offset) {
+                            data = copy.data;
+                            offset = copy_offset;
+                          });
+  };
+
+  CHECK(copies.serial() == 0);
+  CHECK(deliver(kAddress, kLength, 0) == DeliveryResult::kNone);
+
+  copies.Record(kAddress, kLength, &first, 0, 5, true);
+  CHECK(copies.serial() == 1);
+  CHECK(deliver(kAddress, kLength, 0) == DeliveryResult::kPending);
+  CHECK(!data);
+  copies.SetCompletedSubmission(5);
+  CHECK(deliver(kAddress, kLength, 0) == DeliveryResult::kDelivered);
+  CHECK(data == &first && offset == 0);
+
+  // The second image is requested now, so the first one is not an answer.
+  const uint64_t request = copies.serial();
+  CHECK(deliver(kAddress, kLength, request) == DeliveryResult::kNone);
+  copies.Record(kAddress + kLength, kLength, &other, 0, 5, true);
+  CHECK(deliver(kAddress, kLength, request) == DeliveryResult::kNone);
+  copies.Record(kAddress, kLength, &second, 0, 6, true);
+  CHECK(deliver(kAddress, kLength, request) == DeliveryResult::kPending);
+  CHECK(!data);
+  copies.SetCompletedSubmission(6);
+  CHECK(deliver(kAddress, kLength, request) == DeliveryResult::kDelivered);
+  CHECK(data == &second);
+
+  // A draw of the third image was left out.
+  copies.Record(kAddress, kLength, &first, 0, 6, false);
+  CHECK(deliver(kAddress, kLength, copies.serial() - 1) == DeliveryResult::kIncomplete);
+  CHECK(data == &first);
+  copies.Record(kAddress, kLength, &second, 0, 6, true);
+
+  // Part of a range, and more than a range.
+  CHECK(deliver(kAddress + 0x1000, 0x1000, request) == DeliveryResult::kDelivered);
+  CHECK(data == &second && offset == 0x1000);
+  CHECK(deliver(kAddress, kLength + 1, request) == DeliveryResult::kNone);
+
+  copies.Forget(&second);
+  CHECK(deliver(kAddress, kLength, 0) == DeliveryResult::kNone);
+  CHECK(deliver(kAddress + kLength, kLength, 0) == DeliveryResult::kDelivered);
+
+  // Submissions are numbered from the beginning, serials are not.
+  copies.Reset();
+  CHECK(deliver(kAddress + kLength, kLength, 0) == DeliveryResult::kNone);
+  copies.Record(kAddress, kLength, &first, 0, 1, true);
+  CHECK(copies.serial() == 6);
+  CHECK(deliver(kAddress, kLength, 5) == DeliveryResult::kPending);
   return true;
 }
 
@@ -102,7 +169,7 @@ bool FenceSignalResults() {
 }  // namespace
 
 int main() {
-  if (!Run()) {
+  if (!Run() || !NewestCopyOfReusedRange()) {
     return EXIT_FAILURE;
   }
 #ifdef _WIN32

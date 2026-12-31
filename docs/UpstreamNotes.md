@@ -233,6 +233,24 @@ it has the defect until a release fixes it or we build the SDK ourselves. Nothin
 been filed. An issue or a fix for the official SDK must be written by a person under
 its contribution policy.
 
+### Images that are drawn once and read by the CPU
+
+Found 2026-12-30 with [BFBC2's grass](./Implementation/KnownIssues.md#grass-missing-or-in-the-wrong-places-fixed).
+Two defaults are wrong for an image that the game draws once and then reads with the
+CPU:
+
+- `readback_resolve` `fast` writes the copy before the newest one to guest memory. If
+  the game draws unrelated images to one texture in turn, the CPU always reads an
+  earlier image.
+- `async_shader_compilation` leaves out draws whose pipeline is still being created.
+  The image stays incomplete for good.
+
+A [patch](../patches/rexglue-newest-resolve-readback.patch) for the fork lets the port
+ask for the newest copy and tells it when a draw was left out. The official SDK v0.16.1
+does both as well (`src/gpu/xenos/readback_policy.h`, and `IssueDraw` in the command
+processors for D3D12 and Vulkan), and has nothing to ask for the newest copy. Nothing
+has been filed.
+
 ### Unreleased changes after v0.16.1
 
 Assessed 2026-12-29. v0.16.1 is the newest release. The `development` branch is

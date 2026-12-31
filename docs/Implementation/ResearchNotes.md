@@ -14,6 +14,7 @@ trace.
 - [Menu commands](#menu-commands)
 - [Built-in debug features](#built-in-debug-features)
 - [Squad behaviours and orders](#squad-behaviours-and-orders)
+- [Grass](#grass)
 - [Functions that code generation missed](#functions-that-code-generation-missed)
 
 ## Read the game image
@@ -148,6 +149,37 @@ These classes were traced for the
 - `GoalMoveTo` clears its route, among other cases, once more than five plans
   have failed. Routes that keep disappearing are a sign of failed path searches,
   not the cause.
+
+## Grass
+
+The settings call it undergrowth. The game keeps the plants of 7 by 7 cells of 16 by
+16 m around the camera, and builds up to four cells at a time (`UndergrowthUpdateCellCount`).
+
+| Item | Address |
+| --- | --- |
+| Undergrowth object | table `0x82A90AF8` |
+| Update, once per frame, called only through the table | `sub_8328BC88` |
+| Take a free slot for a cell and draw its mask | `sub_8328A220`, `sub_83289880` |
+| Start the job that places the plants | `sub_83287900` |
+| The job, reads the masks | `sub_83287128` |
+
+A slot keeps its mask texture, three surfaces of 64x64 texels. A cell goes through
+these states:
+
+| State | Meaning |
+| --- | --- |
+| 0 | Unused |
+| 1 | Waits for a free slot |
+| 2 | Mask requested. A GPU event query tells when it is drawn |
+| 3 | The job can start |
+| 5 | Built. The update function then frees the slot. Ground without plants goes here directly |
+| 6 | Done |
+| 7 | Old plants, kept until the cell is built again |
+
+`VisualTerrain.UndergrowthRegenerateEnable` rebuilds all cells.
+
+The offsets in the object are in
+[bfbc2_undergrowth.cpp](../../src/bfbc2_undergrowth.cpp).
 
 ## Functions that code generation missed
 

@@ -29,8 +29,8 @@ know `package.mft` then. Free memory 45 to 70 seconds after a start through Spla
 | SP_04 | 85 MiB | 154 MiB |
 
 New Campaign up to the first saved checkpoint, Resume Campaign, French speech, and
-the menu without Splash were tested with the fix. The later part of SP_01, where the
-allocations failed for the player, was not.
+the menu without Splash were tested with the fix. In 30 minutes of SP_01, played from
+the jungle into the daylight part, no allocation failed.
 
 When memory runs out, the game's main allocator tries smaller sizes and then virtual
 memory, so a failed allocation in the log is often harmless. The small-block allocator
@@ -200,6 +200,37 @@ In the opening scene of SP_02, the shadows now stay in place on both backends. T
 near the camera look the same at every
 [shadow distance](GraphicsSettings.md) from 50 to 600 m. The jungle and the daylight
 part of SP_01 were played on D3D12 without shadow faults.
+
+## Grass missing or in the wrong places (fixed)
+
+Until 2026-12-30, on D3D12 and Vulkan, grass was missing, or grew where it should
+not. In SP_01, the place next to the road where the squad hides from the convoy was
+bare or had only short grass and flowers, which also grew on the road.
+
+The GPU draws a mask of the plants for each piece of ground, 16 by 16 m, and the CPU
+then places the plants (see
+[Grass](./ResearchNotes.md#grass)). Two things went wrong with the masks:
+
+- **The mask of another piece.** With `--readback_resolve=fast`, which the port
+  needs for its speed, the CPU gets the copy before the newest one. The game draws
+  all masks to the same four textures, so each piece of ground got the mask of an
+  earlier one.
+- **An empty mask.** The renderer leaves out draws while their pipeline is still being
+  created. Each kind of ground has its own shader, and the game draws a mask only once,
+  so at the first visit the ground could stay bare.
+
+[rexglue-newest-resolve-readback.patch](../../patches/rexglue-newest-resolve-readback.patch)
+keeps track of the newest copy and of draws that were left out, and
+[bfbc2_undergrowth.cpp](../../src/bfbc2_undergrowth.cpp) makes the game wait one to
+three frames for the right mask, or draw it again.
+
+| Test | v0.2.3 | After the fix |
+| --- | --- | --- |
+| Beach of SP_01, masks as with `--readback_resolve=full`, D3D12 | 24 of 144 | 192 of 192 |
+| The same on Vulkan | not tested | 192 of 192 |
+| Hiding place, first visit with an empty shader cache, 2x, D3D12 and Vulkan | not tested | Tall grass all around |
+
+With only the first of the two fixes, the hiding place stayed bare in the last test.
 
 ## ReGPU SP_02 terrain geometry and exposure (local fixes, broader validation pending)
 

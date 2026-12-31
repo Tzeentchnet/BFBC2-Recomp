@@ -62,6 +62,7 @@ set(BFBC2_RECOMP_SOURCES
     src/bfbc2_shader_precompile.cpp
     src/bfbc2_static_scene.cpp
     src/bfbc2_survey.cpp
+    src/bfbc2_undergrowth.cpp
     src/bfbc2_upscaler.cpp
     src/bfbc2_view_settings.cpp
     src/bfbc2_xenos_camera.cpp

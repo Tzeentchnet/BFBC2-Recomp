@@ -100,6 +100,8 @@ Still only in the build on the fork:
 
 - Correct shadows. The official SDK reads
   [only the first layer of the shadow map](../UpstreamNotes.md#shadow-map-layers-in-tfetch2d).
+- Correct grass. It needs
+  [a change in the SDK](../UpstreamNotes.md#images-that-are-drawn-once-and-read-by-the-cpu).
 - The launcher does not build here yet, and there is no release package.
 - The in-game settings menu on Escape, the session report in the log, and the
   shader preparation at the first start.
