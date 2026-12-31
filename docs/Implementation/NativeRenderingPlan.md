@@ -42,7 +42,7 @@ the source of most of the risks below.
 | 5 | Lifecycle shell | Done (D3D12) | Registration, unregistration with callback drain, and output transitions. The diagnostic pattern replaces, rather than overlays, the output. |
 | 6 | Frame capture and publication | Deviated | Snapshots are published at a command-processor swap that is ordered with draws. The camera comes from the main-scene pass's per-object constants `c0-c12` (vegetation shaders, see the [correction](#layout-names-corrected-2026-12-29)). Static instances still come from level DBX data rather than Frostbite hooks. See findings 3-5. |
 | 7 | Runtime format core | Done | FbRB, DBX, and gzip layers in flat `src/bfbc2_*` files rather than `src/formats/`. |
-| 8 | Static asset subset | Partial | Every rigid MeshData resource, with the vertex layouts that the shader databases declare, and BC1/BC2/BC3 textures. RGB565 textures, such as the cliff faces, are missing. 285 of the 1,941 static placements in SP_02 have a mesh; why the others do not is open. |
+| 8 | Static asset subset | Partial | Every rigid MeshData resource, with the vertex layouts that the shader databases declare, and BC1/BC2/BC3 textures. RGB565 textures, such as the cliff faces, are missing. 665 of the 1,941 static placements in SP_02 load; the others use [multi-part meshes](../../TODO.md#native-renderer). |
 | 9 | Fence-gated content store | Mostly done | Bounded workers, versioned derived cache, and decoded/archive eviction. GPU resources are never evicted. See finding 6. |
 | 10 | D3D12 static slice | Partial | `static` draws only the placements the guest drew in its main pass, and yields any frame with an unresolved required placement or a substitute or layered material (`substitute-material`). Two decoded BuildingBlocks layered materials are rendered; the other layered props are not, so no strict SP_02 frame is native. |
 | 11 | Fallback, diagnostics, A/B | Started | An `overlay` mode blends the native scene over the emulated output. Per-frame draw coverage and clip agreement are logged. `static` counts yields per reason and the longest native streak. The opt-in `bfbc2_native_render_allow_substitute_materials` relaxation renders substitute frames anyway and counts them as `substituted`. Unresolved materials are logged with their candidate textures. In a [survey session](./Testing.md#survey-session), F7 switches the overlay layer live and F8 captures one view with and without it. The mode itself is chosen at startup. |
@@ -673,6 +673,39 @@ matched through the group havok asset's `Enums` array. SP_04 then resolves
 skipped automatically. Its helicopter ride is a poor viewpoint: it faces away
 from the walls until about 94 seconds after the skip, the right stick barely
 moves the turret, and a gunner who does nothing can be killed before that.
+
+### Fence placements
+
+Until 2026-12-30 the scene loader skipped every fence, because the blueprint of
+a fence holds a `GameSharedResources.FenceModelEntityData` instead of a
+`StaticModelEntityData`. Both name the mesh in the same `Mesh` field. The
+loader now accepts either.
+
+| Level | Placements before | Now | In the level |
+| --- | ---: | ---: | ---: |
+| SP_02 | 285 | 665 | 1,941 |
+| SP_04 | 551 | 620 | 1,512 |
+
+The new placements are the rails of the cattle fences (`FenceCattle_00deg`,
+`_05deg`, `_10deg` and `_15deg`). The posts and the other fences have composite
+meshes and are still missing.
+
+Results from release builds on D3D12 at 1280x720, 2026-12-30:
+
+- At the SP_02 start, about 5 m from a fence, the native rails lie on the game's
+  rails in `overlay` and in relaxed `static`, with the same bends and ends.
+- The four fence meshes share index data with each other. The matcher tells
+  them apart by position: every placed draw in the main pass agreed with the
+  guest's clip transform, for example 59 of 59 in the start view.
+- Their smallest detail level also shares its 36 indices with other meshes. Up
+  to 8 draws of these per logged frame, 74 to 92 m from any fence, now count as
+  ambiguous.
+- Relaxed `static` was native in every frame from 296 to 1800. In SP_04 the
+  main pass is often unresolved, as it was before, because of lampposts and
+  barrels that match no placement.
+- The rails show bare wood. The game's have snow on them, from a layered material
+  that is not decoded. The lower rails show through the snow on the ground,
+  because native objects are not hidden by the game's depth.
 
 ### World-to-clip camera layouts
 

@@ -1011,8 +1011,13 @@ std::optional<VisualMesh> ResolveVisualMesh(
   if (!ParseEntryDbx(payload, *blueprint_entry, blueprint, error)) {
     return std::nullopt;
   }
+  // Fences have an entity type of their own, with the same Mesh field.
   const DbxNode *static_model =
       FindInstance(blueprint, "GameSharedResources.StaticModelEntityData");
+  if (!static_model) {
+    static_model =
+        FindInstance(blueprint, "GameSharedResources.FenceModelEntityData");
+  }
   if (!static_model) {
     return std::nullopt;
   }

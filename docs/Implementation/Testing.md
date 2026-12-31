@@ -627,13 +627,13 @@ path rather than treating the timeout alone as a rendering failure.
 
 For the current supported corpus, a successful 1280x720 run should report:
 
-- 16 prepared static meshes.
+- 20 prepared static meshes.
 - 12 GPU textures and 0 texture fallbacks.
-- 285 native static instances in 492 color draws.
-- 133 decoded layered draws, 179 textured draws, 180 diagnostic-fallback draws,
-  and 283 skipped depth-only instance-subsets.
-- The expected SP_02 material census of 45 unique subset definitions: 23
-  textured (15 of them layered, and 5 of these decoded), 15 depth-only, and 7
+- 665 native static instances in 872 color draws.
+- 133 decoded layered draws, 559 textured draws, 180 diagnostic-fallback draws,
+  and 663 skipped depth-only instance-subsets.
+- The expected SP_02 material census of 53 unique subset definitions: 27
+  textured (19 of them layered, and 5 of these decoded), 19 depth-only, and 7
   fallback.
 
 Also verify that the log contains no D3D12 shader, descriptor, resource-state,
@@ -741,8 +741,14 @@ frame 900 the steady state was:
   line is a required placement that the native scene lacks. See
   [draw-coverage results](./NativeRenderingPlan.md#draw-coverage-results).
 
+These numbers are from before the
+[fence placements](./NativeRenderingPlan.md#fence-placements) were added on
+2026-12-30. Since then startup logs 108 signatures for 665 placements, 12 of
+them shared. The unmoved start view logs `placements=135/665 main_matched=80
+main_placed=59 main_ambiguous=21 main_placements=38` and `clip_agree=59/59`.
+
 With `-CoverageFilter`, the overlay log line ends with `(coverage filter,
-285 placed)` and reports only the drawn placements. Filtered placements still
+665 placed)` and reports only the drawn placements. Filtered placements still
 show through foreground terrain, because the overlay has no emulated depth.
 
 ### Strict static mode
@@ -770,7 +776,7 @@ drawn with substitute materials.
 -NativeRenderAllowSubstituteMaterials`, static mode only) is a diagnostic
 relaxation: it renders `substitute-material` frames with the base layer or
 the fallback checker, and counts them in `substituted`. The startup log
-reports `classified 23/45 unique color subsets (15 layered, 5 decoded) for
+reports `classified 27/53 unique color subsets (19 layered, 5 decoded) for
 12 textures` for SP_02, then one `BFBC2 static material:` line with the
 candidate textures for each ambiguous subset. Decoded layered subsets are
 rendered with their model and do not count as substitutes; the first native
@@ -934,7 +940,7 @@ covers snapshot arithmetic, invalid page counts, and the warning boundary.
 
 1. Keep expanding rendered, controllable campaign coverage through the
    emulated Xenos oracle.
-2. Expand the native static decoder beyond the current 285 SP_02 rigid
+2. Expand the native static decoder beyond the current 665 SP_02 rigid
    placements, then add terrain and environment content.
 3. Add hash-verified SPIR-V and Vulkan parity for the current scene.
 4. Capture paired emulated/native reference frames and quantify visual

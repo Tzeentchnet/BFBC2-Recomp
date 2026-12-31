@@ -104,10 +104,10 @@ In all three modes, the renderer currently:
   depth mapping between passes and individual objects. The `c188-c195` block
   belongs to particle shaders. It decodes only in the first gameplay frames and
   is a fallback.
-- Reconstructs 285 of the 1,941 static placements in SP_02, from three static
-  groups, using 16 unique meshes. For the other 1,656 it finds no mesh; the
-  cause is [open](../TODO.md#native-renderer). The level is chosen at
-  startup, and the scene does not follow the game to another one.
+- Reconstructs 665 of the 1,941 static placements in SP_02, from three static
+  groups, using 20 unique meshes. The other 1,276 use multi-part meshes, which
+  it does not [support yet](../TODO.md#native-renderer). The level is chosen
+  at startup, and the scene does not follow the game to another one.
 - Measures draw coverage. Guest draws are matched to placed meshes by a hash
   of their index data, and to placements by world transform. Each snapshot
   records which placements the guest drew in its main color pass.
@@ -142,18 +142,18 @@ With `-AllowSubstituteMaterials`, which skips that check, the frames from 792 or
 [strict static mode results](./Implementation/NativeRenderingPlan.md#strict-static-mode-results)
 and [material gate results](./Implementation/NativeRenderingPlan.md#material-gate-results).
 
-The 16 SP_02 meshes have 45 unique material subsets, which use 12 textures:
+The 20 SP_02 meshes have 53 unique material subsets, which use 12 textures:
 
 | Subsets | Drawn as |
 | --- | --- |
 | 8 | One color texture |
 | 5 | Decoded layered material |
-| 10 | Only the base layer of a layered material that is not decoded |
+| 14 | Only the base layer of a layered material that is not decoded |
 | 7 | Checkerboard, because the material could not be resolved |
-| 15 | Nothing; they only write depth |
+| 19 | Nothing; they only write depth |
 
-A 1280x720 `diagnostic` run on 2026-11-02 produced 492 color draws: 133 with a
-decoded layered material, 179 with one texture, and 180 with the checkerboard.
+A 1280x720 `diagnostic` run on 2026-12-30 produced 872 color draws: 133 with a
+decoded layered material, 559 with one texture, and 180 with the checkerboard.
 
 The direct campaign start loads SP_01 to SP_04. The recognized openings of SP_02
 and SP_04 can be skipped without disabling later cutscenes.
@@ -597,7 +597,7 @@ Status: implemented on D3D12 as the `overlay` mode; Vulkan remains pending.
 
 ### Phase 3: static scene
 
-Status: partially implemented for 285 of 1,941 SP_02 placements. Depth between
+Status: partially implemented for 665 of 1,941 SP_02 placements. Depth between
 native objects, single color textures and two layered materials work. Culling,
 lighting, most layered materials and most placements remain pending, and so does
 hiding native objects behind the game's own.

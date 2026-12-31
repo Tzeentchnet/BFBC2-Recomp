@@ -276,10 +276,11 @@ inspect it is in
 - The modes are `off`, `diagnostic`, `overlay` and `static`, on D3D12 only. Camera
   and placement match the emulated picture numerically.
 - All 1,832 rigid meshes on the disc decode.
-- In SP_02 it draws 285 of the level's 1,941 static placements, with 16 meshes. For
-  the other 1,656 it finds no mesh.
-- The 16 meshes have 45 different material subsets: 23 with a color texture, 15 that
-  only write depth, and 7 that draw as a checkerboard. Of the 23, 15 blend several
+- In SP_02 it draws 665 of the level's 1,941 static placements, with 20 meshes. It
+  skips the other 1,276, because it does not support
+  [multi-part meshes](#6-load-multi-part-meshes) yet.
+- The 20 meshes have 53 different material subsets: 27 with a color texture, 19 that
+  only write depth, and 7 that draw as a checkerboard. Of the 27, 19 blend several
   layers, and 5 of these are decoded.
 - The decoded ones are two wall materials: Walkway (pixel shaders 492 and 739) and
   Stones (68 and 1004). Neither has been compared with the real picture.
@@ -345,7 +346,8 @@ a translator too, checked against this game's shaders
 ### 5. Clear the remaining blockers for a native SP_02 frame
 
 - [ ] Materials in the opening view: razor wire (pixel shaders 361 and 1558), boulder
-      (30 and 740), sandbags (347, 1192, 1264 and 1597).
+      (30 and 740), sandbags (347, 1192, 1264 and 1597), and the cattle fences
+      (`FenceCattle_*`), which show bare wood without the snow on it.
 - [ ] The textures `SP02_CliffFace_01_C` and `SP04_CliffFace_01_C`, which draw as a
       checkerboard. Both are RGB565 (format 5, red in the high bits, sRGB, 1024x1024,
       11 mips). Add it to `GetFormatLayout` and let the renderer accept it; today
@@ -360,16 +362,24 @@ a translator too, checked against this game's shaders
 - [ ] **Done when:** `static` logs `native>0` in SP_02 without
       `-AllowSubstituteMaterials`.
 
-### 6. Find the missing meshes
+### 6. Load multi-part meshes
 
-`LoadStaticScene` counts 1,656 of SP_02's 1,941 static placements as unresolved. Their
-reference is empty, or no usable mesh for it is in the level archive; nine references
-lead to a mesh that the decoder does not support. A native SP_02 frame does not need
-them, because `static` checks only draws of meshes that it knows. The picture does.
+`LoadStaticScene` skips 1,276 of SP_02's 1,941 static placements. Their meshes are all
+in the level archive, but they are composite, and the mesh decoder reads only rigid
+ones. Three of the 12 objects are fences and fence posts, with 1,014 placements; the
+other nine, such as wooden walls and barriers, have 262. A native SP_02 frame does not
+need them, because `static` checks only draws of meshes that it knows. The picture
+does.
 
-- [ ] List the unresolved references with the number of placements and the reason.
-- [ ] Find out where the missing meshes are, for example in another package, and
-      load them or record why they are not needed.
+- [ ] Decode [composite meshes](docs/FileFormats.md#mesh-sets), which hold the parts of
+      destructible objects: read the part index of each vertex, apply the part
+      matrices, and draw only undamaged parts. One mesh holds both the undamaged and
+      the ruined parts. Each `PartComponentData` in the blueprint lists its
+      `HealthStateData`, and the one with the most `Health` names the undamaged part.
+      Two of the 12 objects have a part whose only state has `Health` 0, so that rule
+      does not settle them: `ruin` in `JerseyBarrier`, and the main part of
+      `BarrierBox_Large`. Compare both with the game.
+- [ ] Log each skipped object with the reason. Today the log shows only totals.
 - [ ] **Done when:** every SP_02 placement has a mesh or a recorded reason.
 
 ### Later

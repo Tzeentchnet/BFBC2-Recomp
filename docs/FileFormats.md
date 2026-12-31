@@ -776,10 +776,10 @@ blends several tiled `Dt_` color layers, often with a
 `_TRASH/Snow/Snow_Trash_01_C` overlay gated by `Snow_TrashMask_01`. `Dt_`
 textures are real color; `Dt_RazorWire` is the razor wire's only texture.
 
-Across the 45 unique subset definitions currently reached in SP_02, 23 have a
-selected color texture (15 of them layered), 15 are `_ZOnly` depth
+Across the 53 unique subset definitions currently reached in SP_02, 27 have a
+selected color texture (19 of them layered), 19 are `_ZOnly` depth
 duplicates, one has no shader database entry, and six are ambiguous (all
-layered). All 23 selected textures map to present, unambiguous
+layered). All 27 selected textures map to present, unambiguous
 `XenonTexture` resources.
 
 The decoded BFBC2 prop materials are in the native rendering plan's
