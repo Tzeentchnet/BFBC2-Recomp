@@ -15,6 +15,7 @@ $SdlPath = Join-Path $SdkPath "thirdparty\sdl3"
 $ImGuiFallbackCommit = "93bd4f0adb7bb9c18c397cdc3e7abbf5c4744dc1"
 $ImGuiPatch = Join-Path $RepoRoot "patches\rexglue-imgui-rasterizer-gamma.patch"
 $SdlMinizPatch = Join-Path $RepoRoot "patches\rexglue-sdl-miniz-apis.patch"
+$SdlAudioPatch = Join-Path $RepoRoot "patches\rexglue-sdl-audio-device-migration.patch"
 
 # Applied in this order. Later patches change lines that earlier ones added.
 $SdkPatches = [ordered]@{
@@ -57,6 +58,7 @@ $SdkPatches = [ordered]@{
     "rexglue-tfetch2d-layers.patch" = "ReXGlue tfetch2D from layers of stacked textures"
     "rexglue-newest-resolve-readback.patch" = "ReXGlue delivery of the newest resolve readback"
     "rexglue-scene-upscaler-vulkan.patch" = "ReXGlue scene upscaler on Vulkan"
+    "rexglue-audio-device-recovery.patch" = "ReXGlue recovery of lost audio devices"
 }
 
 function Invoke-Git {
@@ -223,6 +225,11 @@ Apply-GitPatch `
     -Repository $SdlPath `
     -PatchPath $SdlMinizPatch `
     -Description "ReXGlue SDL miniz API opt-in"
+
+Apply-GitPatch `
+    -Repository $SdlPath `
+    -PatchPath $SdlAudioPatch `
+    -Description "ReXGlue SDL audio device migration"
 
 if (-not (Test-Path -LiteralPath (Join-Path $ImGuiPath ".git"))) {
     if (Test-Path -LiteralPath $ImGuiPath) {

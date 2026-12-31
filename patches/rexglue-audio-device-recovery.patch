@@ -1,0 +1,462 @@
+diff --git a/include/rex/audio/sdl/sdl_audio_driver.h b/include/rex/audio/sdl/sdl_audio_driver.h
+index 67064f8..0b34c6f 100644
+--- a/include/rex/audio/sdl/sdl_audio_driver.h
++++ b/include/rex/audio/sdl/sdl_audio_driver.h
+@@ -11,11 +11,13 @@
+ 
+ #pragma once
+ 
++#include <atomic>
+ #include <condition_variable>
+ #include <cstdint>
+ #include <mutex>
+ #include <queue>
+ #include <stack>
++#include <string>
+ 
+ #include <rex/audio/audio_driver.h>
+ #include <rex/thread.h>
+@@ -29,10 +31,20 @@ class SDLAudioDriver : public AudioDriver {
+   SDLAudioDriver(memory::Memory* memory, rex::thread::Semaphore* semaphore);
+   ~SDLAudioDriver() override;
+ 
++  // Opens the default playback device. After CloseDevice, opens it again.
+   bool Initialize();
+   void SubmitFrame(uint32_t frame_ptr) override;
+   void Shutdown();
+ 
++  // Closes the device but keeps the queued frames. SDL's audio subsystem quits
++  // with the last open device, so that the next one starts from scratch.
++  void CloseDevice();
++  // Takes the frames that a device would have played in this time, and releases
++  // their credits. Only while the device is closed.
++  void ConsumeSilently(uint64_t elapsed_ns);
++  // Time since the device last asked for sound, or since it was opened.
++  uint64_t NsSinceLastCallback() const;
++
+  protected:
+   static void SDLCallback(void* userdata, SDL_AudioStream* stream, int additional_amount,
+                           int total_amount);
+@@ -46,10 +58,14 @@ class SDLAudioDriver : public AudioDriver {
+   // number of credits actually released to the guest.
+   uint64_t ReleasePacedCredits(uint32_t new_credits);
+ 
++  // Logs why the device could not be opened, once for repeated attempts.
++  void LogOpenError(const char* function);
++
+   rex::thread::Semaphore* semaphore_ = nullptr;
+ 
+   SDL_AudioStream* sdl_stream_ = nullptr;
+   bool sdl_initialized_ = false;
++  std::string last_open_error_;
+   uint8_t sdl_device_channels_ = 0;
+ 
+   static const uint32_t frame_frequency_ = 48000;
+@@ -72,6 +88,11 @@ class SDLAudioDriver : public AudioDriver {
+   uint64_t pace_last_ns_ = 0;
+   uint64_t pace_deferred_credits_ = 0;
+ 
++  // Written on the SDL audio thread, read by the audio system's device monitor.
++  std::atomic<uint64_t> last_callback_ns_{0};
++  // Time that ConsumeSilently has not turned into frames yet.
++  uint64_t silent_ns_ = 0;
++
+   // audio_stats window counters - only touched on the SDL audio thread.
+   uint64_t stats_window_start_ns_ = 0;
+   uint64_t stats_last_callback_ns_ = 0;
+diff --git a/include/rex/audio/sdl/sdl_audio_system.h b/include/rex/audio/sdl/sdl_audio_system.h
+index 471149c..9a62026 100644
+--- a/include/rex/audio/sdl/sdl_audio_system.h
++++ b/include/rex/audio/sdl/sdl_audio_system.h
+@@ -11,10 +11,21 @@
+ 
+ #pragma once
+ 
++#include <atomic>
++#include <chrono>
++#include <condition_variable>
++#include <mutex>
++#include <thread>
++#include <vector>
++
+ #include <rex/audio/audio_system.h>
+ 
++union SDL_Event;
++
+ namespace rex::audio::sdl {
+ 
++class SDLAudioDriver;
++
+ class SDLAudioSystem : public AudioSystem {
+  public:
+   explicit SDLAudioSystem(runtime::FunctionDispatcher* function_dispatcher);
+@@ -30,6 +41,39 @@ class SDLAudioSystem : public AudioSystem {
+ 
+  protected:
+   void Initialize() override;
++
++ private:
++  // SDL reports a lost playback device to the thread that pumps its events, and
++  // only then lets go of it. With XInput nothing pumps them, and a device can
++  // also fail without a notice that it works again, such as after sleep. So a
++  // thread of our own watches whether the devices still ask for sound. If not,
++  // it has them closed, keeps the guest's audio clock running in silence, and
++  // has them opened again until that works.
++  void MonitorMain();
++  bool IsDeviceLost() const;
++  // Runs ReopenDevices, on the thread that pumps SDL's events if there is one.
++  // SDL updates its audio there, so audio must not quit on another thread.
++  void RequestReopen(std::unique_lock<std::mutex>& lock);
++  void ReopenDevices();
++  bool OpenDevices();
++  void DevicesOpened();
++  void CloseDevices();
++  static bool SDLEventWatch(void* userdata, SDL_Event* event);
++
++  // Protects everything below. The guest's submissions and SDL's callbacks do
++  // not need it.
++  std::mutex drivers_mutex_;
++  std::condition_variable monitor_wake_;
++  std::vector<SDLAudioDriver*> drivers_;
++  bool devices_open_ = false;
++  bool reopen_requested_ = false;
++  std::chrono::steady_clock::time_point next_reopen_;
++  bool monitor_stop_ = false;
++  std::thread monitor_;
++
++  // Set by SDL if its events are pumped after all, as with SDL controllers. SDL
++  // then keeps calling back for a lost device.
++  std::atomic<bool> device_removed_{false};
+ };
+ 
+ }  // namespace rex::audio::sdl
+diff --git a/src/audio/sdl/sdl_audio_driver.cpp b/src/audio/sdl/sdl_audio_driver.cpp
+index 6f763e7..82dbeca 100644
+--- a/src/audio/sdl/sdl_audio_driver.cpp
++++ b/src/audio/sdl/sdl_audio_driver.cpp
+@@ -86,7 +86,7 @@ bool SDLAudioDriver::Initialize() {
+   }
+ 
+   if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+-    REXAPU_ERROR("SDL_InitSubSystem(SDL_INIT_AUDIO) failed: {}", SDL_GetError());
++    LogOpenError("SDL_InitSubSystem(SDL_INIT_AUDIO)");
+     return false;
+   }
+   sdl_initialized_ = true;
+@@ -100,13 +100,13 @@ bool SDLAudioDriver::Initialize() {
+   sdl_stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &desired_spec,
+                                           SDLCallback, this);
+   if (!sdl_stream_) {
+-    REXAPU_ERROR("SDL_OpenAudioDeviceStream() failed: {}", SDL_GetError());
++    LogOpenError("SDL_OpenAudioDeviceStream()");
+     return false;
+   }
+ 
+   SDL_AudioDeviceID sdl_device = SDL_GetAudioStreamDevice(sdl_stream_);
+   if (!sdl_device) {
+-    REXAPU_ERROR("SDL_GetAudioStreamDevice() failed: {}", SDL_GetError());
++    LogOpenError("SDL_GetAudioStreamDevice()");
+     return false;
+   }
+ 
+@@ -123,18 +123,19 @@ bool SDLAudioDriver::Initialize() {
+     sdl_stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &desired_spec,
+                                             SDLCallback, this);
+     if (!sdl_stream_) {
+-      REXAPU_ERROR("SDL_OpenAudioDeviceStream() stereo fallback failed: {}", SDL_GetError());
++      LogOpenError("SDL_OpenAudioDeviceStream() stereo fallback");
+       return false;
+     }
+     sdl_device = SDL_GetAudioStreamDevice(sdl_stream_);
+     if (!sdl_device) {
+-      REXAPU_ERROR("SDL_GetAudioStreamDevice() failed after stereo fallback: {}", SDL_GetError());
++      LogOpenError("SDL_GetAudioStreamDevice()");
+       return false;
+     }
+   }
+ 
++  last_callback_ns_.store(AudioNowNs(), std::memory_order_relaxed);
+   if (!SDL_ResumeAudioDevice(sdl_device)) {
+-    REXAPU_ERROR("SDL_ResumeAudioDevice() failed: {}", SDL_GetError());
++    LogOpenError("SDL_ResumeAudioDevice()");
+     return false;
+   }
+ 
+@@ -151,9 +152,18 @@ bool SDLAudioDriver::Initialize() {
+     }
+   }
+ 
++  last_open_error_.clear();
+   return true;
+ }
+ 
++void SDLAudioDriver::LogOpenError(const char* function) {
++  std::string error = std::string(function) + " failed: " + SDL_GetError();
++  if (error != last_open_error_) {
++    REXAPU_ERROR("{}", error);
++    last_open_error_ = std::move(error);
++  }
++}
++
+ void SDLAudioDriver::SubmitFrame(uint32_t frame_ptr) {
+   const auto input_frame = memory_->TranslateVirtual<float*>(frame_ptr);
+   float* output_frame;
+@@ -185,7 +195,7 @@ void SDLAudioDriver::SubmitFrame(uint32_t frame_ptr) {
+   frames_available_cv_.notify_one();
+ }
+ 
+-void SDLAudioDriver::Shutdown() {
++void SDLAudioDriver::CloseDevice() {
+   if (sdl_stream_) {
+     SDL_DestroyAudioStream(sdl_stream_);
+     sdl_stream_ = nullptr;
+@@ -194,6 +204,32 @@ void SDLAudioDriver::Shutdown() {
+     SDL_QuitSubSystem(SDL_INIT_AUDIO);
+     sdl_initialized_ = false;
+   }
++}
++
++void SDLAudioDriver::ConsumeSilently(uint64_t elapsed_ns) {
++  constexpr uint64_t kFrameNs = uint64_t(channel_samples_) * 1000000000ull / frame_frequency_;
++  // Opening a device takes a while. Catch up on that, but not on more.
++  silent_ns_ = std::min<uint64_t>(silent_ns_ + elapsed_ns, 500000000ull);
++  uint32_t consumed = 0;
++  {
++    std::unique_lock<std::mutex> guard(frames_mutex_);
++    for (; silent_ns_ >= kFrameNs && !frames_queued_.empty(); silent_ns_ -= kFrameNs) {
++      frames_unused_.push(frames_queued_.front());
++      frames_queued_.pop();
++      ++consumed;
++    }
++  }
++  ReleasePacedCredits(consumed);
++}
++
++uint64_t SDLAudioDriver::NsSinceLastCallback() const {
++  const uint64_t last_ns = last_callback_ns_.load(std::memory_order_relaxed);
++  const uint64_t now_ns = AudioNowNs();
++  return now_ns > last_ns ? now_ns - last_ns : 0;
++}
++
++void SDLAudioDriver::Shutdown() {
++  CloseDevice();
+   std::unique_lock<std::mutex> guard(frames_mutex_);
+   while (!frames_unused_.empty()) {
+     delete[] frames_unused_.top();
+@@ -213,6 +249,7 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
+     return;
+   }
+   const auto driver = static_cast<SDLAudioDriver*>(userdata);
++  driver->last_callback_ns_.store(AudioNowNs(), std::memory_order_relaxed);
+   const int sample_count =
+       static_cast<int>(channel_samples_ * std::max<uint8_t>(driver->sdl_device_channels_, 1));
+   const int len = static_cast<int>(sizeof(float) * sample_count);
+diff --git a/src/audio/sdl/sdl_audio_system.cpp b/src/audio/sdl/sdl_audio_system.cpp
+index 9789d55..8ec4af8 100644
+--- a/src/audio/sdl/sdl_audio_system.cpp
++++ b/src/audio/sdl/sdl_audio_system.cpp
+@@ -9,21 +9,61 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
+ 
++#include <algorithm>
++#include <chrono>
++
+ #include <rex/audio/flags.h>
+ #include <rex/audio/sdl/sdl_audio_driver.h>
+ #include <rex/audio/sdl/sdl_audio_system.h>
++#include <rex/logging.h>
++
++#include <SDL3/SDL.h>
+ 
+ namespace rex::audio::sdl {
+ 
++namespace {
++
++// SDL asks for sound about every 10 ms, and gives a slow device 200 ms at a
++// time. A device that starts slowly must not be closed again and again.
++constexpr uint64_t kDeviceLostNs = 2'000'000'000;
++constexpr auto kMonitorInterval = std::chrono::milliseconds(250);
++constexpr auto kSilentInterval = std::chrono::milliseconds(5);
++constexpr auto kRetryInterval = std::chrono::seconds(2);
++
++// SDL may run a queued ReopenDevices after its system is gone.
++std::mutex live_system_mutex;
++SDLAudioSystem* live_system = nullptr;
++
++}  // namespace
++
+ std::unique_ptr<AudioSystem> SDLAudioSystem::Create(
+     runtime::FunctionDispatcher* function_dispatcher) {
+   return std::make_unique<SDLAudioSystem>(function_dispatcher);
+ }
+ 
+ SDLAudioSystem::SDLAudioSystem(runtime::FunctionDispatcher* function_dispatcher)
+-    : AudioSystem(function_dispatcher) {}
++    : AudioSystem(function_dispatcher) {
++  std::lock_guard lock(live_system_mutex);
++  live_system = this;
++}
+ 
+-SDLAudioSystem::~SDLAudioSystem() {}
++SDLAudioSystem::~SDLAudioSystem() {
++  {
++    std::lock_guard lock(live_system_mutex);
++    if (live_system == this) {
++      live_system = nullptr;
++    }
++  }
++  {
++    std::lock_guard lock(drivers_mutex_);
++    monitor_stop_ = true;
++  }
++  monitor_wake_.notify_one();
++  if (monitor_.joinable()) {
++    monitor_.join();
++  }
++  SDL_RemoveEventWatch(SDLEventWatch, this);
++}
+ 
+ void SDLAudioSystem::Initialize() {
+   AudioSystem::Initialize();
+@@ -33,10 +73,20 @@ X_STATUS SDLAudioSystem::CreateDriver([[maybe_unused]] size_t index,
+                                       rex::thread::Semaphore* semaphore, AudioDriver** out_driver) {
+   assert_not_null(out_driver);
+   auto driver = new SDLAudioDriver(memory_, semaphore);
+-  if (!driver->Initialize()) {
+-    driver->Shutdown();
+-    delete driver;
+-    return X_STATUS_UNSUCCESSFUL;
++  std::lock_guard lock(drivers_mutex_);
++  drivers_.push_back(driver);
++  // While the other devices are lost, this one waits for the monitor as well.
++  if (drivers_.size() == 1 || devices_open_) {
++    if (driver->Initialize()) {
++      DevicesOpened();
++    } else {
++      REXAPU_WARN("Continuing without sound until an audio device works");
++      CloseDevices();
++      next_reopen_ = std::chrono::steady_clock::now() + kRetryInterval;
++    }
++  }
++  if (!monitor_.joinable()) {
++    monitor_ = std::thread([this]() { MonitorMain(); });
+   }
+ 
+   *out_driver = driver;
+@@ -46,9 +96,115 @@ X_STATUS SDLAudioSystem::CreateDriver([[maybe_unused]] size_t index,
+ void SDLAudioSystem::DestroyDriver(AudioDriver* driver) {
+   assert_not_null(driver);
+   if (auto* sdl_driver = dynamic_cast<SDLAudioDriver*>(driver)) {
++    std::lock_guard lock(drivers_mutex_);
++    std::erase(drivers_, sdl_driver);
+     sdl_driver->Shutdown();
+   }
+   delete driver;
+ }
+ 
++void SDLAudioSystem::MonitorMain() {
++  using Clock = std::chrono::steady_clock;
++  std::unique_lock lock(drivers_mutex_);
++  Clock::time_point last_silence = Clock::now();
++  while (!monitor_stop_) {
++    if (drivers_.empty() || devices_open_) {
++      monitor_wake_.wait_for(lock, kMonitorInterval);
++      last_silence = Clock::now();
++      if (!monitor_stop_ && !reopen_requested_ && devices_open_ && IsDeviceLost()) {
++        REXAPU_WARN("An audio device stopped or was removed. Opening audio again");
++        RequestReopen(lock);
++      }
++      continue;
++    }
++
++    if (!reopen_requested_ && Clock::now() >= next_reopen_) {
++      RequestReopen(lock);
++      continue;
++    }
++    const auto now = Clock::now();
++    const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(now - last_silence);
++    last_silence = now;
++    for (SDLAudioDriver* driver : drivers_) {
++      driver->ConsumeSilently(uint64_t(elapsed.count()));
++    }
++    monitor_wake_.wait_for(lock, kSilentInterval);
++  }
++}
++
++bool SDLAudioSystem::IsDeviceLost() const {
++  return device_removed_.load(std::memory_order_relaxed) ||
++         std::ranges::any_of(drivers_, [](const SDLAudioDriver* driver) {
++           return driver->NsSinceLastCallback() > kDeviceLostNs;
++         });
++}
++
++void SDLAudioSystem::RequestReopen(std::unique_lock<std::mutex>& lock) {
++  reopen_requested_ = true;
++  lock.unlock();
++  // Whoever uses windows or controllers of SDL also pumps its events.
++  if (SDL_WasInit(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
++    SDL_RunOnMainThread(
++        [](void* userdata) {
++          std::lock_guard live_lock(live_system_mutex);
++          if (live_system == userdata) {
++            live_system->ReopenDevices();
++          }
++        },
++        this, false);
++  } else {
++    ReopenDevices();
++  }
++  lock.lock();
++}
++
++void SDLAudioSystem::ReopenDevices() {
++  std::lock_guard lock(drivers_mutex_);
++  reopen_requested_ = false;
++  if (monitor_stop_ || drivers_.empty()) {
++    return;
++  }
++  const bool was_open = devices_open_;
++  CloseDevices();
++  if (OpenDevices()) {
++    REXAPU_INFO("Audio works again");
++  } else if (was_open) {
++    REXAPU_WARN("Continuing without sound until an audio device works");
++  }
++  next_reopen_ = std::chrono::steady_clock::now() + kRetryInterval;
++}
++
++bool SDLAudioSystem::OpenDevices() {
++  device_removed_.store(false, std::memory_order_relaxed);
++  for (SDLAudioDriver* driver : drivers_) {
++    if (!driver->Initialize()) {
++      CloseDevices();
++      return false;
++    }
++  }
++  DevicesOpened();
++  return true;
++}
++
++void SDLAudioSystem::DevicesOpened() {
++  devices_open_ = true;
++  // SDL forgets the watch when its last subsystem quits.
++  SDL_RemoveEventWatch(SDLEventWatch, this);
++  SDL_AddEventWatch(SDLEventWatch, this);
++}
++
++void SDLAudioSystem::CloseDevices() {
++  for (SDLAudioDriver* driver : drivers_) {
++    driver->CloseDevice();
++  }
++  devices_open_ = false;
++}
++
++bool SDLAudioSystem::SDLEventWatch(void* userdata, SDL_Event* event) {
++  if (event->type == SDL_EVENT_AUDIO_DEVICE_REMOVED && !event->adevice.recording) {
++    static_cast<SDLAudioSystem*>(userdata)->device_removed_.store(true, std::memory_order_relaxed);
++  }
++  return false;
++}
++
+ }  // namespace rex::audio::sdl

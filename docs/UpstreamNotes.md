@@ -866,6 +866,23 @@ Neither has been assessed for upstream yet.
   changes, keeps it at or above the physical packet number, and adds
   `WasOwnedSyntheticInputSequenceApplied`.
 
+### Lost audio devices
+
+Fixed 2026-12-31; see
+[Known issues](./Implementation/KnownIssues.md#no-sound-after-the-audio-device-was-gone-fixed).
+
+- [rexglue-sdl-audio-device-migration.patch](../patches/rexglue-sdl-audio-device-migration.patch)
+  is SDL's own fix
+  [`5ff9c119f`](https://github.com/libsdl-org/SDL/commit/5ff9c119fcd40bcd0b7b62283df0b3b8b6d7994d)
+  of 2026-07-19 for the pinned SDL. After two streams moved to a new default device, SDL
+  used freed memory when they were closed. Drop the patch once the SDK has a newer SDL.
+- [rexglue-audio-device-recovery.patch](../patches/rexglue-audio-device-recovery.patch)
+  adds a thread to `SDLAudioSystem` that closes and reopens devices that no longer ask
+  for sound. By its cause the defect is not specific to BFBC2, but to titles with a
+  Win32 window and XInput on this SDK. SDL must quit audio on the thread that pumps
+  its events, so the reopening runs there when SDL is also used for controllers or
+  windows. Whether the official SDK has the defect was not checked.
+
 ### Local diagnostics
 
 The `.hpd` read-position field folded into

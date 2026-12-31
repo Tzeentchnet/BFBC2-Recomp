@@ -1,6 +1,6 @@
 # Known issues and investigations
 
-Last updated: 2026-12-30
+Last updated: 2026-12-31
 
 This page records current issues and fixes that still need broader validation.
 See [Testing](./Testing.md) for reproduction and regression-test options.
@@ -249,6 +249,27 @@ call from outside brought a minimized v0.2.3 from 21.8 back to 30 FPS. Older ver
 of Windows do not have this behavior.
 
 All tests were muted. Whether it also happened with sound is not known.
+
+## No sound after the audio device was gone (fixed)
+
+Found and fixed 2026-12-31. If the only audio output disappeared during play, the
+sound stayed off until the game was restarted, and one CPU core was busy from then on.
+In [issue #3](https://github.com/Tzeentchnet/BFBC2-Recomp/issues/3), a ROG Ally lost
+all sound after hibernation, which is probably the same defect.
+
+SDL lets go of a lost device only when the program pumps SDL's events. With XInput,
+the default, nothing does that. With a second output, SDL moved the sound over by
+itself, but then the game crashed when it was closed (`0xC0000374`). That is a defect
+in SDL, whose fix is now included.
+
+The game now watches whether the audio device still asks for sound. If not, it closes
+the device, plays on in silence, and tries every 2 seconds to open one again
+([rexglue-audio-device-recovery.patch](../../patches/rexglue-audio-device-recovery.patch)).
+A game that was started without any audio output gets sound in the same way.
+
+Tested by turning audio outputs off and on in Windows, with one and two outputs, with
+XInput and SDL controllers. Real sleep and hibernation have not been tested with the
+fix.
 
 ## Title screen without a frame limit
 
