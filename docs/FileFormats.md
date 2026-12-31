@@ -732,6 +732,21 @@ c192-c195 for the inverse view.
 `async/startup-00.fbrb`. They are the engine's own passes, such as tone mapping,
 downsampling, and video.
 
+### Shadow maps
+
+Read from the commands and memory of captured frames at the start of SP_02
+(2026-12-30). The sun has three shadow maps, one for each cascade, drawn one after
+another in every frame.
+
+| Property | Value |
+| --- | --- |
+| Texture | One stacked 2D texture with three layers of 1024x1024, `k_24_8`, 4 MiB each |
+| Sampler | Point filter, clamped |
+| Read by | `tfetch2D` in the pixel shader, with the layer in the third coordinate: 1/6, 1/2 or 5/6, the centres of the three layers |
+| Coordinates | From `outdoorLightShadowTransform` in the vertex shader |
+
+In the opening scene, the cascades covered about 1.4 m, 4 m and 39 m.
+
 ### Mesh material resolution
 
 The native renderer resolves materials as follows:

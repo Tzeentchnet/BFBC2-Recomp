@@ -126,8 +126,10 @@ weapon in the player's hands has its own projection and keeps its size.
 Cutscenes get the wider view too.
 
 A shadow distance of 200 m adds shadows in the background and takes about 2 ms
-more per frame (RTX 5070, 2x render scale). At 300 m, shadows close to the player
-begin to disappear, because the size of the shadow map stays the same.
+more per frame (RTX 5070, 2x render scale). Near shadows stay the same: at the start
+of SP_02 they looked alike at 50, 100, 200, 300 and 600 m on 2026-12-30. Older
+versions of this page said that they get softer or disappear with more distance. That
+was a [defect of the renderer](./KnownIssues.md#shadows-that-slide-with-the-camera-fixed).
 
 ### Effect of the other settings
 

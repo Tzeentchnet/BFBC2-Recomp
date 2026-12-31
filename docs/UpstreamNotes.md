@@ -170,7 +170,9 @@ crashed.
 | SP_03, opening | Characters and helicopter missing | Matches D3D12 |
 | SP_04, opening and minigun view | Characters, helicopter and minigun missing | Matches D3D12 |
 
-D3D12 was correct with both SDKs. The fork's Vulkan defect was
+D3D12 was correct with both SDKs, apart from the
+[shadows](#shadow-map-layers-in-tfetch2d), which are wrong on both backends of both.
+That was found only later. The fork's Vulkan defect was
 [fixed on 2026-12-30](./Implementation/KnownIssues.md#missing-models-on-vulkan-fixed),
 after this trial.
 The SP_02 view was also correct at 2x and 4x resolution, although the official
@@ -212,6 +214,24 @@ the official Vulkan renderer sometimes keeps wrong colours; see
 Not compared yet: Linux, longer play and fighting, and sound (muted). The
 official SDK also lacks the fork's FSR and CAS output filters, which the BFBC2
 launcher does not offer.
+
+### Shadow map layers in tfetch2D
+
+Found 2026-12-30. `tfetch2D` can read a layer of a stacked texture, with the layer in
+the third coordinate. The shader translators for D3D12 and Vulkan always read layer 0,
+so [BFBC2's shadows are wrong](./Implementation/KnownIssues.md#shadows-that-slide-with-the-camera-fixed).
+Our build on the fork has a
+[patch](../patches/rexglue-tfetch2d-layers.patch) for it. The same code is in:
+
+| Project | Checked on 2026-12-30 |
+| --- | --- |
+| Official SDK v0.16.1 and `main` | `src/gpu/xenos/pipeline/shader/dxbc_translator_fetch.cpp` and `spirv_translator_fetch.cpp` |
+| Xenia `master` and Xenia Canary | `dxbc_shader_translator_fetch.cc` |
+
+The [build on the official SDK](./Implementation/OfficialSdk.md) uses a prebuilt SDK, so
+it has the defect until a release fixes it or we build the SDK ourselves. Nothing has
+been filed. An issue or a fix for the official SDK must be written by a person under
+its contribution policy.
 
 ### Unreleased changes after v0.16.1
 

@@ -1,0 +1,164 @@
+Use the layer that tfetch2D selects in a stacked texture. The third component of
+the coordinates is the layer when the fetch constant has the stacked bit, as in
+tfetch3D: normalized with the number of layers unless the coordinates are
+unnormalized. Both translators always read layer 0 instead. BFBC2 keeps its
+three shadow map cascades in one stacked texture, so shadows at all distances
+came from the nearest cascade, stretched to the size of the others, and slid
+over the ground when the camera turned. Layers are not filtered. The official
+SDK v0.16.1 still has this defect.
+
+diff --git a/include/rex/graphics/xenos.h b/include/rex/graphics/xenos.h
+index f7fd14e..b2feccd 100644
+--- a/include/rex/graphics/xenos.h
++++ b/include/rex/graphics/xenos.h
+@@ -161,7 +161,8 @@ enum class BorderColor : uint32_t {
+ };
+ 
+ // For the tfetch instruction (not the fetch constant) and related instructions,
+-// stacked accessed using tfetch3D.
++// stacked accessed using tfetch3D, or using tfetch2D with the layer in the third
++// coordinate component (454108A8 shadow map cascades).
+ enum class FetchOpDimension : uint32_t {
+   k1D = 0,
+   k2D = 1,
+diff --git a/src/graphics/pipeline/shader/dxbc_translator_fetch.cpp b/src/graphics/pipeline/shader/dxbc_translator_fetch.cpp
+index dc952f0..fe9bfe7 100644
+--- a/src/graphics/pipeline/shader/dxbc_translator_fetch.cpp
++++ b/src/graphics/pipeline/shader/dxbc_translator_fetch.cpp
+@@ -998,8 +998,14 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+     // converted later according to whether the texture is 3D). For cube maps,
+     // coordinates need to be transformed back into the cube space.
+     bool coord_operand_temp_pushed = false;
++    // tfetch2D from a stacked texture has the layer in Z.
++    bool is_2d_potentially_stacked = instr.opcode == FetchOpcode::kTextureFetch &&
++                                     instr.dimension == xenos::FetchOpDimension::k2D;
+     dxbc::Src coord_operand = LoadOperand(
+-        instr.operands[0], (1 << xenos::GetFetchOpDimensionComponentCount(instr.dimension)) - 1,
++        instr.operands[0],
++        is_2d_potentially_stacked
++            ? 0b0111
++            : (1 << xenos::GetFetchOpDimensionComponentCount(instr.dimension)) - 1,
+         coord_operand_temp_pushed);
+     uint32_t normalized_components = 0b0000;
+     switch (instr.dimension) {
+@@ -1148,8 +1154,35 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
+         a_.OpMov(dxbc::Dest::R(coord_and_sampler_temp, 0b0110), dxbc::Src::LF(0.0f));
+         break;
+       case xenos::FetchOpDimension::k2D:
+-        // Pad to 2D array coordinates.
+-        a_.OpMov(dxbc::Dest::R(coord_and_sampler_temp, 0b0100), dxbc::Src::LF(0.0f));
++        if (is_2d_potentially_stacked) {
++          // Go to the layer if the texture is stacked, or pad to 2D array
++          // coordinates otherwise. Not checking the filter between the layers,
++          // the nearest one is always used. Fine to overwrite W at this point,
++          // the sampler index hasn't been loaded yet.
++          dxbc::Dest layer_dest(dxbc::Dest::R(coord_and_sampler_temp, 0b0100));
++          dxbc::Src layer_src(dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ));
++          if (instr.attributes.unnormalized_coordinates) {
++            a_.OpRoundNI(layer_dest, coord_operand.SelectFromSwizzled(2));
++          } else {
++            a_.OpUBFE(layer_dest, dxbc::Src::LU(xenos::kTexture2DMaxStackDepthLog2),
++                      dxbc::Src::LU(xenos::kTexture2DCubeMaxWidthHeightLog2 * 2),
++                      RequestTextureFetchConstantWord(tfetch_index, 2));
++            // Fetch constants store size minus 1 - add 1.
++            a_.OpIAdd(layer_dest, layer_src, dxbc::Src::LU(1));
++            a_.OpUToF(layer_dest, layer_src);
++            a_.OpMul(layer_dest, coord_operand.SelectFromSwizzled(2), layer_src);
++            a_.OpRoundNI(layer_dest, layer_src);
++          }
++          // The stacked flag is the bit 10 of the word 1.
++          a_.OpAnd(dxbc::Dest::R(coord_and_sampler_temp, 0b1000),
++                   RequestTextureFetchConstantWord(tfetch_index, 1),
++                   dxbc::Src::LU(uint32_t(1) << 10));
++          a_.OpMovC(layer_dest, dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kWWWW), layer_src,
++                    dxbc::Src::LF(0.0f));
++        } else {
++          // Pad to 2D array coordinates.
++          a_.OpMov(dxbc::Dest::R(coord_and_sampler_temp, 0b0100), dxbc::Src::LF(0.0f));
++        }
+         break;
+       case xenos::FetchOpDimension::kCube: {
+         // Transform from the major axis SC/TC plus 1 into cube coordinates.
+diff --git a/src/graphics/pipeline/shader/spirv_translator_fetch.cpp b/src/graphics/pipeline/shader/spirv_translator_fetch.cpp
+index a4fe0ae..4c4e0e3 100644
+--- a/src/graphics/pipeline/shader/spirv_translator_fetch.cpp
++++ b/src/graphics/pipeline/shader/spirv_translator_fetch.cpp
+@@ -953,9 +953,14 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
+                  (used_result_nonzero_components & 0b1000));
+ 
+     // Load the needed original values of the coordinates operand.
++    // tfetch2D from a stacked texture has the layer in Z.
++    bool is_2d_potentially_stacked = instr.opcode == ucode::FetchOpcode::kTextureFetch &&
++                                     instr.dimension == xenos::FetchOpDimension::k2D;
+     uint32_t coordinates_needed_components =
+         instr.opcode == ucode::FetchOpcode::kGetTextureWeights
+             ? used_result_nonzero_components
++        : is_2d_potentially_stacked
++            ? 0b111
+             : ((UINT32_C(1) << xenos::GetFetchOpDimensionComponentCount(instr.dimension)) - 1);
+     assert_not_zero(coordinates_needed_components);
+     spv::Id coordinates_operand = GetOperandComponents(
+@@ -1099,6 +1104,47 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
+           }
+         }
+       }
++      if (is_2d_potentially_stacked) {
++        // Go to the layer if the texture is stacked, or use the only layer
++        // otherwise. Not checking the filter between the layers, the nearest one
++        // is always used.
++        spv::Id fetch_constant_words[2];
++        for (uint32_t i = 0; i < 2; ++i) {
++          uint32_t word_index = fetch_constant_word_0_index + 1 + i;
++          id_vector_temp_.clear();
++          id_vector_temp_.push_back(const_int_0_);
++          id_vector_temp_.push_back(builder_->makeIntConstant(int(word_index >> 2)));
++          id_vector_temp_.push_back(builder_->makeIntConstant(int(word_index & 3)));
++          fetch_constant_words[i] = builder_->createLoad(
++              builder_->createAccessChain(spv::StorageClassUniform, uniform_fetch_constants_,
++                                          id_vector_temp_),
++              spv::NoPrecision);
++        }
++        spv::Id layer = coordinates[2];
++        if (!instr.attributes.unnormalized_coordinates) {
++          // Fetch constants store size minus 1 - add 1.
++          spv::Id layer_count = builder_->createBinOp(
++              spv::OpIAdd, type_uint_,
++              builder_->createTriOp(
++                  spv::OpBitFieldUExtract, type_uint_, fetch_constant_words[1],
++                  builder_->makeUintConstant(xenos::kTexture2DCubeMaxWidthHeightLog2 * 2),
++                  builder_->makeUintConstant(xenos::kTexture2DMaxStackDepthLog2)),
++              builder_->makeUintConstant(1));
++          layer = builder_->createNoContractionBinOp(
++              spv::OpFMul, type_float_, layer,
++              builder_->createUnaryOp(spv::OpConvertUToF, type_float_, layer_count));
++        }
++        layer = builder_->createUnaryBuiltinCall(type_float_, ext_inst_glsl_std_450_,
++                                                 GLSLstd450Floor, layer);
++        // The stacked flag is the bit 10 of the word 1.
++        spv::Id is_stacked = builder_->createBinOp(
++            spv::OpINotEqual, type_bool_,
++            builder_->createBinOp(spv::OpBitwiseAnd, type_uint_, fetch_constant_words[0],
++                                  builder_->makeUintConstant(UINT32_C(1) << 10)),
++            const_uint_0_);
++        coordinates[2] =
++            builder_->createTriOp(spv::OpSelect, type_float_, is_stacked, layer, const_float_0_);
++      }
+       if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
+         spv::Id& z_coordinate_ref = coordinates[2];
+         spv::Id z_offset =
+diff --git a/src/graphics/pipeline/shader/translator.cpp b/src/graphics/pipeline/shader/translator.cpp
+index e472251..56aef1f 100644
+--- a/src/graphics/pipeline/shader/translator.cpp
++++ b/src/graphics/pipeline/shader/translator.cpp
+@@ -1076,6 +1076,11 @@ void ParseTextureFetchInstruction(const TextureFetchInstruction& op,
+   src_op.component_count = opcode_info.override_component_count
+                                ? opcode_info.override_component_count
+                                : xenos::GetFetchOpDimensionComponentCount(op.dimension());
++  if (op.opcode() == ucode::FetchOpcode::kTextureFetch &&
++      op.dimension() == xenos::FetchOpDimension::k2D) {
++    // The third component is the layer if the texture is stacked.
++    src_op.component_count = 3;
++  }
+   uint32_t swizzle = op.src_swizzle();
+   for (uint32_t j = 0; j < src_op.component_count; ++j, swizzle >>= 2) {
+     src_op.components[j] = GetSwizzleFromComponentIndex(swizzle & 0x3);

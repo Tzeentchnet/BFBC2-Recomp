@@ -24,7 +24,7 @@ to close it. It works in the game's menus and in a mission.
 | Upscaling | Off | Fits the picture to your screen with AMD FSR instead of stretching it. See [Upscaling](#upscaling). |
 | Upscaling sharpness | 20% | How much FSR sharpens the picture. You only see it while upscaling is on. |
 | Field of view | 73 degrees | How much you see from side to side on a 16:9 screen, up to 110 degrees. Scopes keep their zoom and your weapon keeps its size. Cutscenes get wider too. |
-| Shadow distance | 100 m | How far away you still see shadows, from 50 to 200 m. More distance makes near shadows a little softer and needs more graphics power. |
+| Shadow distance | 100 m | How far away you still see shadows, from 50 to 200 m. More distance needs more graphics power. |
 | Host frame limiter | Off | Limits how many frames per second are shown. Works with Direct3D 12 only. |
 | Frame limit | 120 FPS | The limit, from 60 to 240 FPS. You can only change it while the limiter is on. |
 

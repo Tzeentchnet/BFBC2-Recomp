@@ -98,6 +98,8 @@ checkpoints, and a mouse and keyboard in play.
 
 Still only in the build on the fork:
 
+- Correct shadows. The official SDK reads
+  [only the first layer of the shadow map](../UpstreamNotes.md#shadow-map-layers-in-tfetch2d).
 - The launcher does not build here yet, and there is no release package.
 - The in-game settings menu on Escape, the session report in the log, and the
   shader preparation at the first start.

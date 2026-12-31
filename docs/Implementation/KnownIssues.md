@@ -179,6 +179,28 @@ up to more than 1. The scene behind them, multiplied by `1 - alpha`, became nega
 the blend the true alpha as a second output of the pixel shader. All smoke, snow and
 mist now cover what is behind them as the game intends.
 
+## Shadows that slide with the camera (fixed)
+
+Until 2026-12-30, on D3D12 and Vulkan, shadows of trees and other objects moved over
+the ground and changed their shape when the camera turned. It is easy to see in the
+opening scene of SP_02. A player reported it for the trees of SP_01 in
+[issue #3](https://github.com/Tzeentchnet/BFBC2-Recomp/issues/3).
+
+The game draws the sun's shadows into three maps: a small, fine one near the camera and
+two larger ones behind it. They are the three layers of
+[one texture](../FileFormats.md#shadow-maps), and the shader selects the layer with the
+third coordinate of `tfetch2D`. ReXGlue ignored that coordinate and always read the
+first layer. The shadows at all distances came from the near map, stretched to the size
+of the others, and that map moves with the camera.
+[rexglue-tfetch2d-layers.patch](../../patches/rexglue-tfetch2d-layers.patch) reads the
+selected layer. Xenia and the official ReXGlue SDK have the
+[same defect](../UpstreamNotes.md#shadow-map-layers-in-tfetch2d).
+
+In the opening scene of SP_02, the shadows now stay in place on both backends. Those
+near the camera look the same at every
+[shadow distance](GraphicsSettings.md) from 50 to 600 m. The jungle and the daylight
+part of SP_01 were played on D3D12 without shadow faults.
+
 ## ReGPU SP_02 terrain geometry and exposure (local fixes, broader validation pending)
 
 The user observed that SP_02 heightmap terrain is not rendered under ReGPU

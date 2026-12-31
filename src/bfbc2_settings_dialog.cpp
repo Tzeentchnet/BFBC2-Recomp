@@ -300,8 +300,8 @@ void RuntimeSettingsDialog::OnDraw(ImGuiIO& io) {
                   "keep their magnification.");
       DrawChoices("bfbc2_shadow_distance", "Shadow distance",
                   kShadowDistanceChoices, kDefaultShadowDistance, " m",
-                  "How far away you still see shadows. More distance makes "
-                  "near shadows a little softer and needs more GPU time.");
+                  "How far away you still see shadows. More distance needs "
+                  "more GPU time.");
 
       if (IsLiveSetting("d3d12_present_frame_limiter") &&
           IsLiveSetting("d3d12_present_frame_limiter_fps")) {

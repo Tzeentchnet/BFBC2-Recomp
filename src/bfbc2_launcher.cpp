@@ -158,9 +158,8 @@ constexpr wchar_t kFieldOfViewTooltip[] =
     L"draws more of the level. It can also be changed from the in-game Escape "
     L"menu.";
 constexpr wchar_t kShadowDistanceTooltip[] =
-    L"How far away you still see shadows. More distance makes near shadows a "
-    L"little softer and needs more GPU time. It can also be changed from the "
-    L"in-game Escape menu.";
+    L"How far away you still see shadows. More distance needs more GPU time. "
+    L"It can also be changed from the in-game Escape menu.";
 constexpr wchar_t kPostAaTooltip[] =
     L"Applies a post-process antialiasing pass to the final image. FXAA "
     L"Extreme is smoother but can soften fine detail.";

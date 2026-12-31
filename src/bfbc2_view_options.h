@@ -18,8 +18,8 @@ inline constexpr int kMinFieldOfView = 60;
 inline constexpr int kMaxFieldOfView = 110;
 inline constexpr std::array<int, 7> kFieldOfViewChoices = {73, 80, 85, 90, 95, 100, 110};
 
-// Meters. The game spreads one shadow map over the whole distance: at 300 m,
-// shadows close to the player begin to disappear.
+// Meters. The game has a separate shadow map for near shadows, so a larger
+// distance does not change them.
 inline constexpr int kDefaultShadowDistance = 100;
 inline constexpr int kMinShadowDistance = 50;
 inline constexpr int kMaxShadowDistance = 200;
