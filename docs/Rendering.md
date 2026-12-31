@@ -48,9 +48,8 @@ ReXGlue Xenos command processor
 Everything players see comes from this path. It remains the visual and
 guest-state oracle for the optional renderers.
 
-AMD FSR can upscale its picture (`bfbc2_upscaler`, off by default): FSR 1 on
-both backends, and FSR 3.1 or 4 on D3D12. See
-[Upscaling with AMD FSR](./Implementation/Upscaling.md).
+AMD FSR 1, 3.1 or 4 can upscale its picture on both backends (`bfbc2_upscaler`,
+off by default). See [Upscaling with AMD FSR](./Implementation/Upscaling.md).
 
 Version 0.3.0 fixed these faults of this path (2026-12-30):
 

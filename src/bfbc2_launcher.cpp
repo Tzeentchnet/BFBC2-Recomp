@@ -145,10 +145,9 @@ constexpr wchar_t kRenderScaleTooltip[] =
 constexpr wchar_t kUpscalerTooltip[] =
     L"AMD FSR fits the picture to your screen with sharper edges, so that a "
     L"lower Internal render scale is enough. FSR 3.1 and 4 also remove "
-    L"jagged and flickering edges, and replace Post-process AA. They need "
-    L"Direct3D 12; with Vulkan, FSR 1 is used.\n\nAutomatic uses FSR 4 if "
-    L"your graphics card supports it, else FSR 3.1. It can also be changed "
-    L"from the in-game Escape menu.";
+    L"jagged and flickering edges, and replace Post-process AA.\n\n"
+    L"Automatic uses FSR 4 if your graphics card supports it, else FSR 3.1. "
+    L"It can also be changed from the in-game Escape menu.";
 constexpr wchar_t kHandheldTooltip[] =
     L"For handheld PCs such as the ROG Ally: 1x render scale, automatic "
     L"upscaling with AMD FSR, and fullscreen. This needs less power and fits "

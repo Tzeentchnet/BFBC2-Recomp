@@ -6,18 +6,19 @@ The setting `bfbc2_upscaler` fits the picture to the window with AMD FSR. Player
 choose it in the launcher, the Escape menu or RecompLauncher; it can change while
 the game runs.
 
-| Value | Name in the menus | What is upscaled | Needs |
-| --- | --- | --- | --- |
-| `off` | Off (default) | Nothing; the presenter stretches the picture | |
-| `fsr1` | FSR 1 | The finished image, with the HUD | Direct3D 12 or Vulkan |
-| `fsr3` | FSR 3.1 | The 3D scene; the HUD is drawn at the final size | Direct3D 12 |
-| `fsr` | FSR 4 or 3.1 (automatic) | The same, with the newest FSR that the graphics card supports | Direct3D 12 |
+| Value | Name in the menus | What is upscaled |
+| --- | --- | --- |
+| `off` | Off (default) | Nothing; the presenter stretches the picture |
+| `fsr1` | FSR 1 | The finished image, with the HUD |
+| `fsr3` | FSR 3.1 | The 3D scene; the HUD is drawn at the final size |
+| `fsr` | FSR 4 or 3.1 (automatic) | The same, with the newest FSR that the graphics card supports |
 
-`bfbc2_upscaler_sharpness` is 0 to 100 percent (default 20) for all of them.
+All of them work with Direct3D 12 and Vulkan. `bfbc2_upscaler_sharpness` is 0 to 100
+percent (default 20) for all of them.
 
 FSR 1 is also used where the others cannot be: for menus, films and loading
-screens, which have no 3D scene; on Vulkan; without AMD's DLLs; and if the graphics
-card or its driver refuses. The log and the Escape menu say what is used and why,
+screens, which have no 3D scene; without AMD's DLLs, which exist only for Windows;
+and if the graphics card or its driver refuses. The log and the Escape menu say what is used and why,
 for example `Upscaler: FSR 3.1.6, 1280x720 to 1673x941`.
 
 ## Resolutions
@@ -44,10 +45,16 @@ gives it all of them.
 | Ryzen AI 9 300 and 400, Ryzen Z2 A and (AI) Z2 Extreme | FSR 4.1.2 with the lightweight INT8 model |
 | All others | FSR 3.1.6 |
 
+AMD names no other list for Vulkan, only
+["feature parity"](https://gpuopen.com/manuals/fidelityfx_sdk2/whats-new/) with
+Direct3D 12. On Vulkan the driver also needs version 1.3, 16-bit integers in shaders
+and `VK_KHR_compute_shader_derivatives` with linear groups. Otherwise FSR 1 is used.
+
 **FSR 4 has not been tested**, neither the normal nor the lightweight model. The
 development PC has an RTX 5070 and the integrated Radeon graphics of a Ryzen 7
-9800X3D. FSR 3.1.6 works on both, and for both the DLL offers only 3.1.6 and 2.3.4.
-The code is the same for all versions, and the DLL gets the same input.
+9800X3D. FSR 3.1.6 works on both with Direct3D 12 and Vulkan, and for both the DLLs
+offer only 3.1.6 and 2.3.4. The code is the same for all versions, and the DLL gets
+the same input.
 
 ## How it works
 
@@ -71,9 +78,12 @@ frame:
 
 The motion has two sources:
 
-- **Objects:** the vertex positions of each scene draw are kept with stream output.
+- **Objects:** the vertex positions of each scene draw are kept.
   [`SceneDrawMatcher`](../../patches/rexglue-scene-upscaler.patch) finds the same
-  draw in the previous frame, and the difference is drawn as motion.
+  draw in the previous frame, and the difference is drawn as motion. Direct3D 12 keeps
+  the positions with stream output. On Vulkan each scene draw is repeated with
+  transform feedback and all its triangles culled. A driver without transform feedback
+  leaves only the motion of the camera.
 - **Everything else:** computed from the depth and the change of the camera, whose
   position and axes are read from the vertex shader constants.
 
@@ -85,35 +95,39 @@ mask, smoke showed dark outlines of what was behind it.
 | File | Contents |
 | --- | --- |
 | [bfbc2_upscaler.cpp](../../src/bfbc2_upscaler.cpp) | Settings, FSR 1, status |
-| [bfbc2_upscaler_d3d12.cpp](../../src/bfbc2_upscaler_d3d12.cpp) | AMD's API, motion and effects mask |
+| [bfbc2_upscaler_fsr.cpp](../../src/bfbc2_upscaler_fsr.cpp) | AMD's API, for both renderers |
+| [bfbc2_upscaler_d3d12.cpp](../../src/bfbc2_upscaler_d3d12.cpp) | Motion and effects mask with Direct3D 12 |
+| [bfbc2_upscaler_vulkan.cpp](../../src/bfbc2_upscaler_vulkan.cpp) | Motion and effects mask with Vulkan |
 | [bfbc2_scene_frame.cpp](../../src/bfbc2_scene_frame.cpp) | Parts of the frame, camera, sizes |
-| [rexglue-scene-upscaler.patch](../../patches/rexglue-scene-upscaler.patch) | Jitter, output target and object motion in the SDK |
+| [rexglue-scene-upscaler.patch](../../patches/rexglue-scene-upscaler.patch) | Jitter, output target and object motion in the SDK, with Direct3D 12 |
+| [rexglue-scene-upscaler-vulkan.patch](../../patches/rexglue-scene-upscaler-vulkan.patch) | The same with Vulkan |
 | [rexglue-presenter-fsr1.patch](../../patches/rexglue-presenter-fsr1.patch) | FSR 1 in the presenter without AMD's SDK |
 
 ## Cost
 
-At the start of SP_02 on an RTX 5070, measured on 2026-12-30 with `nvidia-smi`.
-The game stays at 30 FPS in all cases, so a frame has 33.3 ms.
+At the start of SP_02 on an RTX 5070 in a 1920x1080 window, measured on 2026-12-30
+with `nvidia-smi` over 12 seconds. The game stays at 30 FPS in all cases, so a frame
+has 33.3 ms. The same setup can differ by about 2 points from run to run.
 
-| Render scale | Upscaling | Graphics load | Graphics memory in use on the PC |
-| --- | --- | --- | --- |
-| 1x | Off | 12% | 2.3 GB |
-| 1x | FSR 1 | 12% | 2.3 GB |
-| 1x | FSR 3.1, to 1673x941 | 15% | 2.5 GB |
-| 3x | Off | 58% | 6.1 GB |
-| 3x | FSR 3.1, at 3840x2160 | 71% | 7.0 GB |
+| Render scale | Upscaling | Load, Direct3D 12 | Load, Vulkan | Graphics memory in use on the PC |
+| --- | --- | --- | --- | --- |
+| 1x | Off | 12% | 13% | 2.3 to 2.4 GB |
+| 1x | FSR 1 | 14% | 14% | 2.4 to 2.6 GB |
+| 1x | FSR 3.1, to 1920x1080 | 15% | 18% | 2.6 GB |
+| 3x | Off | 60% | 61% | 6.3 to 6.5 GB |
+| 3x | FSR 3.1, at 3840x2160 | 75% | 77% | 7.3 GB |
 
-That is about 1 ms per frame more at 1x and 4 ms at 3x. A higher render scale costs
-much more than FSR.
+So FSR 3.1 takes 1 to 1.5 ms per frame at 1x and about 5 ms at 3x. A higher render
+scale costs much more than FSR.
 
 ## Build
 
-CMake downloads AMD's headers and two signed DLLs of a pinned FSR SDK revision
-(2.4.0), checks their SHA-256, and copies the DLLs beside the executable. No
-compiling of AMD's code is needed. `BFBC2_ENABLE_FSR=OFF` builds without them,
-and so does a failed download, with a warning. FSR 1 works in every build.
-[`Package-Release.ps1`](./SdkSetup.md) stops if the DLLs are missing. Their
-license allows redistribution with the text in
+CMake downloads AMD's headers and four signed DLLs of a pinned FSR SDK revision
+(2.4.0): two for Direct3D 12 (58 MB) and two for Vulkan (36 MB). It checks their
+SHA-256 and copies the DLLs beside the executable. No compiling of AMD's code is
+needed. `BFBC2_ENABLE_FSR=OFF` builds without them, and so does a failed download,
+with a warning. FSR 1 works in every build. [`Package-Release.ps1`](./SdkSetup.md)
+stops if the DLLs are missing. Their license allows redistribution with the text in
 [THIRD_PARTY_NOTICES.txt](../../THIRD_PARTY_NOTICES.txt).
 
 ## Limits
@@ -123,7 +137,7 @@ license allows redistribution with the text in
 - Finely woven cloth, such as the helmets in the opening of SP_02, can show a faint
   wavy pattern with FSR 3.1. It uses the sharper textures that AMD recommends.
 - Thin blades of grass look a little dotted while they move in the wind.
-- FSR 3.1 and 4 need host render targets, the default of the Direct3D 12 renderer.
+- FSR 3.1 and 4 need host render targets, the default of both renderers.
 - Post-process anti-aliasing (FXAA) has no effect on an image that FSR 3.1 or 4 has
   upscaled.
 - FSR 1 also sharpens the HUD, because it gets the finished image.
@@ -135,4 +149,12 @@ structure, the sizes and the matching. For the picture, start a mission with
 `--bfbc2_upscaler=fsr3 --bfbc2_upscaler_debug_view=true`: AMD's debug view shows
 the motion, the depth and the masks, and the log has AMD's warnings about the
 input. `cameraNear value is very low` is expected, since the game's near plane is
-at 0.1 m.
+at 0.1 m. Both renderers must show the same.
+
+With the Vulkan SDK installed, also check the calls to Vulkan with
+`--vulkan_validation_enabled=true --vulkan_log_debug_messages=true`. Two messages
+are expected:
+
+- Warnings about the formats of storage images. They come from AMD's DLL.
+- `VUID-vkDestroySwapchainKHR-swapchain-01282` when the window is resized. The
+  presenter causes it, also with upscaling off.

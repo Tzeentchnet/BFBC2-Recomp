@@ -13,14 +13,17 @@
 #include <rex/graphics/d3d12/graphics_system.h>
 #endif
 #include <rex/graphics/scene_upscaler.h>
+#if BFBC2_HAS_FSR && REX_HAS_VULKAN
+#include <rex/graphics/vulkan/graphics_system.h>
+#endif
 #include <rex/logging.h>
 #include <rex/runtime.h>
 #include <rex/ui/window.h>
 #include <rex/ui/windowed_app_context.h>
 
 REXCVAR_DEFINE_STRING(bfbc2_upscaler, "off", "BFBC2/Graphics",
-                      "Upscaling to the window size: off, fsr1 (the finished image), or, with "
-                      "Direct3D 12, fsr3 (the 3D scene with AMD FSR 3.1) or fsr (the 3D scene with "
+                      "Upscaling to the window size: off, fsr1 (the finished image), or, on "
+                      "Windows, fsr3 (the 3D scene with AMD FSR 3.1) or fsr (the 3D scene with "
                       "the newest AMD FSR that the graphics card supports, up to FSR 4)")
     .allowed({"off", "fsr1", "fsr3", "fsr"});
 REXCVAR_DEFINE_INT32(bfbc2_upscaler_sharpness, 20, "BFBC2/Graphics",
@@ -63,7 +66,7 @@ std::string Upscaler::GetStatus() {
     return "FSR 1";
   }
   if (!g_can_upscale_scene) {
-    return "FSR 1, because the newer FSR needs Direct3D 12 on Windows";
+    return "FSR 1, because the newer FSR needs Windows";
   }
   std::lock_guard lock(g_status_mutex);
   return g_status;
@@ -92,7 +95,12 @@ void Upscaler::Start(rex::Runtime& runtime, rex::ui::Window& window) {
 
 #if BFBC2_HAS_FSR && REX_HAS_D3D12
   if (dynamic_cast<rex::graphics::d3d12::D3D12GraphicsSystem*>(runtime.graphics_system())) {
-    scene_upscaler_ = CreateFsrUpscaler(window_size_);
+    scene_upscaler_ = CreateFsrUpscalerD3D12(window_size_);
+  }
+#endif
+#if BFBC2_HAS_FSR && REX_HAS_VULKAN
+  if (dynamic_cast<rex::graphics::vulkan::VulkanGraphicsSystem*>(runtime.graphics_system())) {
+    scene_upscaler_ = CreateFsrUpscalerVulkan(window_size_);
   }
 #endif
   if (scene_upscaler_) {

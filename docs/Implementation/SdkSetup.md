@@ -38,7 +38,7 @@ callback, precise scalar floating-point, and graphics changes.
 The experimental texture-override patch follows the graphics memory and
 readback patch in that sequence. The focused physical-protection range
 validation patch follows the graphics memory/readback patch and runs before
-the primary-ringbuffer handoff patch. Ten patches come last:
+the primary-ringbuffer handoff patch. Eleven patches come last:
 `rexglue-swap-timing.patch` for the
 [session report](./LauncherAndRuntimeSettings.md#session-report-in-the-log),
 `rexglue-shader-storage-progress.patch` for the
@@ -49,7 +49,8 @@ the primary-ringbuffer handoff patch. Ten patches come last:
 [upscaling](./Upscaling.md), then `rexglue-vulkan-stencil-transfer.patch`,
 `rexglue-nvidia-bindful-cube-maps.patch`, `rexglue-fixed16-blending.patch`,
 `rexglue-tfetch2d-layers.patch` and `rexglue-newest-resolve-readback.patch` for five
-[rendering defects](./KnownIssues.md#missing-models-on-vulkan-fixed).
+[rendering defects](./KnownIssues.md#missing-models-on-vulkan-fixed), and
+`rexglue-scene-upscaler-vulkan.patch` for upscaling with FSR 3.1 and 4 on Vulkan.
 
 The Skate SDK currently references an ImGui docking commit that was removed by
 an upstream history rewrite. The script uses a surviving docking revision from

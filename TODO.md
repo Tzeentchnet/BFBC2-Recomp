@@ -27,19 +27,16 @@ logs and measurements are in the last published versions:
 
 ## Upscaling
 
-FSR 1, 3.1 and 4 work in the normal renderer; see
+FSR 1, 3.1 and 4 work in the normal renderer with Direct3D 12 and Vulkan; see
 [Upscaling with AMD FSR](docs/Implementation/Upscaling.md).
 
 - [ ] **Test FSR 4** on a Radeon RX 9000, an RX 6000 or 7000, and a processor that
-      gets the lightweight model. Each needs a mission, with the version from the
-      `Upscaler:` line of the log. The development PC can only run FSR 3.1.
-- [ ] **FSR 3.1 and 4 on Vulkan.** AMD's SDK 2.4 supports it from Vulkan 1.2, with
-      `amd_fidelityfx_loader_vk.dll`, `amd_fidelityfx_upscaler_vk.dll` and the header
-      `ffx_api_vk.h`. `cmake/bfbc2_fidelityfx.cmake` fetches only the D3D12 files.
-      It also needs the jitter, the output target and the object motion in the Vulkan
-      command processor.
+      gets the lightweight model, with Direct3D 12 and Vulkan. Each needs a mission,
+      with the version from the `Upscaler:` line of the log. The development PC can
+      only run FSR 3.1.
 - [ ] Play all missions with FSR 3.1, and look for frames that are not upscaled, for
-      objects that leave trails, and for wrong motion after a camera cut.
+      objects that leave trails, and for wrong motion after a camera cut. On Vulkan,
+      only the start of SP_02 has been tested.
 
 ## ReGPU
 

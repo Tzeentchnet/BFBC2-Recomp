@@ -22,7 +22,7 @@ if(BFBC2_ENABLE_REGPU)
     include(cmake/bfbc2_regpu.cmake)
 endif()
 
-option(BFBC2_ENABLE_FSR "Fetch AMD's FSR SDK for upscaling with FSR 3.1 and FSR 4 (Windows x64, D3D12)" ON)
+option(BFBC2_ENABLE_FSR "Fetch AMD's FSR SDK for upscaling with FSR 3.1 and FSR 4 (Windows x64)" ON)
 if(BFBC2_ENABLE_FSR)
     include(cmake/bfbc2_fidelityfx.cmake)
 endif()
@@ -122,13 +122,18 @@ if(WIN32)
 endif()
 
 if(BFBC2_HAS_FSR)
-    target_sources(bfbc2_recomp PRIVATE src/bfbc2_upscaler_d3d12.cpp)
+    target_sources(bfbc2_recomp PRIVATE
+        src/bfbc2_upscaler_d3d12.cpp
+        src/bfbc2_upscaler_fsr.cpp
+        src/bfbc2_upscaler_vulkan.cpp
+    )
     target_include_directories(bfbc2_recomp PRIVATE
         "${BFBC2_FSR_INCLUDE_DIR}/api/include"
         "${BFBC2_FSR_INCLUDE_DIR}/upscalers/include"
     )
     target_compile_definitions(bfbc2_recomp PRIVATE BFBC2_HAS_FSR=1)
-    target_link_libraries(bfbc2_recomp PRIVATE d3d12 d3dcompiler)
+    # The SDK's Vulkan headers need the header of RenderDoc.
+    target_link_libraries(bfbc2_recomp PRIVATE d3d12 d3dcompiler renderdoc)
     add_custom_command(TARGET bfbc2_recomp POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
             ${BFBC2_FSR_DLLS} "$<TARGET_FILE_DIR:bfbc2_recomp>"

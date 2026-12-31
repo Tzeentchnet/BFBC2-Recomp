@@ -56,6 +56,7 @@ $SdkPatches = [ordered]@{
     "rexglue-fixed16-blending.patch" = "ReXGlue blending of 16-bit fixed-point render targets"
     "rexglue-tfetch2d-layers.patch" = "ReXGlue tfetch2D from layers of stacked textures"
     "rexglue-newest-resolve-readback.patch" = "ReXGlue delivery of the newest resolve readback"
+    "rexglue-scene-upscaler-vulkan.patch" = "ReXGlue scene upscaler on Vulkan"
 }
 
 function Invoke-Git {

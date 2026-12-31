@@ -279,8 +279,7 @@ void RuntimeSettingsDialog::DrawUpscaler() {
   if (!open) {
     Describe(
         "AMD FSR fits the picture to your screen with sharper edges.\n"
-        "FSR 3.1 and 4 also remove jagged and flickering edges. They need "
-        "Direct3D 12.\n"
+        "FSR 3.1 and 4 also remove jagged and flickering edges.\n"
         "Automatic uses FSR 4 if your graphics card supports it, else FSR 3.1.");
   }
   if (open) {

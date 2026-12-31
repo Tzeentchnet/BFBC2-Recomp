@@ -29,7 +29,8 @@ $build = (Resolve-Path -LiteralPath $BuildDir).Path
 # Without AMD's DLLs the game has FSR 1 only. A build has none if it was
 # configured with BFBC2_ENABLE_FSR=OFF or could not fetch them.
 $RequiredFiles = @("bfbc2_recomp.exe", "bfbc2_recomp_Game.dll", "bfbc2_recomp_Splash.dll",
-    "amd_fidelityfx_loader_dx12.dll", "amd_fidelityfx_upscaler_dx12.dll")
+    "amd_fidelityfx_loader_dx12.dll", "amd_fidelityfx_upscaler_dx12.dll",
+    "amd_fidelityfx_loader_vk.dll", "amd_fidelityfx_upscaler_vk.dll")
 $OptionalFiles = @("bfbc2_launcher.exe")
 
 foreach ($name in $RequiredFiles) {

@@ -170,7 +170,7 @@
     },
     {
       "id": "upscaler", "label": "Upscaling", "group": "Graphics",
-      "help": "AMD FSR fits the picture to your screen with sharper edges. FSR 3.1 and 4 also remove jagged and flickering edges, and need Direct3D 12. Automatic uses FSR 4 if your graphics card supports it.",
+      "help": "AMD FSR fits the picture to your screen with sharper edges. FSR 3.1 and 4 also remove jagged and flickering edges. Automatic uses FSR 4 if your graphics card supports it.",
       "choices": [
         { "label": "Off", "set": { "bfbc2_upscaler": "\"off\"" } },
         { "label": "FSR 1", "set": { "bfbc2_upscaler": "\"fsr1\"" } },

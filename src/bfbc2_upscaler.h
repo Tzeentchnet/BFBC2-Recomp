@@ -39,8 +39,7 @@ class WindowSize final : public rex::ui::WindowListener {
 };
 
 // Upscaling to the size of the window (the setting bfbc2_upscaler):
-//  - FSR 3.1 and FSR 4 upscale the 3D scene, and leave the HUD sharp. They are
-//    only for Direct3D 12.
+//  - FSR 3.1 and FSR 4 upscale the 3D scene, and leave the HUD sharp.
 //  - FSR 1 upscales the finished image. It's also used for images without a 3D
 //    scene, such as menus and films, and wherever the others can't be used.
 class Upscaler final {
@@ -68,7 +67,10 @@ class Upscaler final {
 };
 
 // In builds with BFBC2_HAS_FSR. The window size must outlive the upscaler.
-std::unique_ptr<rex::graphics::SceneUpscaler> CreateFsrUpscaler(const WindowSize& window_size);
+std::unique_ptr<rex::graphics::SceneUpscaler> CreateFsrUpscalerD3D12(
+    const WindowSize& window_size);
+std::unique_ptr<rex::graphics::SceneUpscaler> CreateFsrUpscalerVulkan(
+    const WindowSize& window_size);
 
 // The status of the FSR upscaler of the 3D scene.
 void SetUpscalerStatus(std::string status);

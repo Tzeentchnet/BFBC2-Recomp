@@ -72,8 +72,8 @@ than a higher render scale.
 | Choice | What it does |
 | --- | --- |
 | Off | Stretches the picture to the window. |
-| FSR 1 | Sharpens the edges of the finished picture. Jagged edges stay. Works on every graphics card, with Direct3D 12 and Vulkan. |
-| FSR 3.1 | Also smooths jagged and flickering edges, and draws the HUD at full sharpness. Works on every graphics card that runs the game, but only with Direct3D 12. |
+| FSR 1 | Sharpens the edges of the finished picture. Jagged edges stay. Works on every graphics card. |
+| FSR 3.1 | Also smooths jagged and flickering edges, and draws the HUD at full sharpness. Works on every graphics card that runs the game with Direct3D 12. With Vulkan, some may need a newer driver. |
 | FSR 4 or 3.1 (automatic) | Uses FSR 4 if your graphics card supports it, and FSR 3.1 if not. FSR 4 needs a Radeon RX 6000 or newer, or a recent Ryzen AI or Ryzen Z2 processor. |
 
 - **Try "FSR 4 or 3.1 (automatic)" first.**

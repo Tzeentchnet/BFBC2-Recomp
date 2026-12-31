@@ -102,7 +102,7 @@ Still only in the build on the fork:
   [only the first layer of the shadow map](../UpstreamNotes.md#shadow-map-layers-in-tfetch2d).
 - Correct grass. It needs
   [a change in the SDK](../UpstreamNotes.md#images-that-are-drawn-once-and-read-by-the-cpu).
-- [Upscaling with AMD FSR](./Upscaling.md). It needs two SDK patches, which cannot be
+- [Upscaling with AMD FSR](./Upscaling.md). It needs three SDK patches, which cannot be
   applied to a prebuilt SDK.
 - Correct reflections on NVIDIA graphics cards
   [without bindless resources](./KnownIssues.md#pink-textures-without-bindless-resources-fixed).
