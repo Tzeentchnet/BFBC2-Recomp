@@ -99,13 +99,13 @@
       "defaults": { "resolution_scale": "2", "draw_resolution_scale_x": "2", "draw_resolution_scale_y": "2" }
     },
     {
-      "id": "vsync", "label": "V-Sync", "group": "Display",
-      "help": "Makes the game wait for a 60 Hz signal, as on the console. It doesn't follow your screen, so it doesn't stop tearing. On a handheld, On saves power on the title screen.",
+      "id": "prevent_tearing", "label": "Prevent screen tearing", "group": "Display",
+      "help": "Shows each frame only when your screen is ready for it, so that the picture doesn't tear. This adds a slight delay, and variable refresh rate (FreeSync, G-Sync) may not work with it. On a handheld, use On, which also saves power on the title screen.",
       "choices": [
-        { "label": "Off", "set": { "vsync": "false" } },
-        { "label": "On", "set": { "vsync": "true" } }
+        { "label": "Off", "set": { "prevent_tearing": "false" } },
+        { "label": "On", "set": { "prevent_tearing": "true" } }
       ],
-      "defaults": { "vsync": "false" }
+      "defaults": { "prevent_tearing": "false" }
     },
     {
       "id": "fps", "label": "Show FPS", "group": "Display",

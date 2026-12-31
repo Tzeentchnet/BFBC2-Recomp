@@ -271,6 +271,50 @@ Tested by turning audio outputs off and on in Windows, with one and two outputs,
 XInput and SDL controllers. Real sleep and hibernation have not been tested with the
 fix.
 
+## Screen tearing, and a slow game behind the menu (fixed)
+
+Reported for v0.3.0 on a ROG Ally in
+[issue #3](https://github.com/Tzeentchnet/BFBC2-Recomp/issues/3): the picture tore, and
+the game became very slow while the settings menu was open.
+
+**Tearing.** The game shows each frame at once, for the least delay. The setting
+**Vertical sync** only changed the 60 Hz signal inside the emulated console. Since
+2026-12-31, **Prevent screen tearing** (`prevent_tearing`) replaces it in the menu and
+in both launchers. It works on Direct3D 12 and Vulkan, and can be switched during play.
+
+**Slow menu.** The player had stopped the tearing with `d3d12_strict_vsync_present`.
+Each frame then stays queued until the screen has shown it. While the menu is open, it
+is drawn as often as the screen refreshes, so the queue fills up. The graphics queue
+then waits for the screen before each drawing of the menu, and the game's own commands
+wait behind it. In the slowest tests below, each frame of the game took five refreshes
+of the screen.
+
+The new setting avoids this
+([rexglue-prevent-tearing.patch](../../patches/rexglue-prevent-tearing.patch)). While
+the menu or the FPS counter is drawn, a newer frame replaces the queued one. Where
+Vulkan cannot do that, as with AMD's Windows driver, the menu is drawn at half the
+refresh rate. The fix also covers `d3d12_strict_vsync_present`.
+
+FPS of the game in SP_01 with the menu open (30 is full speed; 143 Hz screen, in a
+window):
+
+| Test | Before | After |
+| --- | --- | --- |
+| Direct3D 12, RTX 5070 | 27.7 | 30.0 |
+| Direct3D 12, integrated Radeon | 20.8 | 30.0 |
+| Direct3D 12, RTX 5070, each frame shown for 2 refreshes, as on a 72 Hz screen | 14.4 | not tested |
+| The same with 3 refreshes, as on a 48 Hz screen | 9.6 | not tested |
+| Vulkan with FIFO, RTX 5070 | 23.0 | 30.0 |
+| Vulkan with FIFO, integrated Radeon | not tested | 30.0 |
+| Vulkan with mailbox, RTX 5070 | 30.0 | 30.0 |
+
+Switching the setting in the menu, minimizing the window, and the FPS counter were
+tested too. A script cannot see tearing. The player reported that it was gone with
+`d3d12_strict_vsync_present`, and during play the new setting shows frames in the same
+way. While the menu or the FPS counter is drawn, it relies on Windows not tearing a
+picture unless the program allows it. Not tested: fullscreen, a real
+60 Hz screen, a handheld, and variable refresh rate.
+
 ## Title screen without a frame limit
 
 With `vsync` off, which is the default, Splash.xex draws the title screen as fast as
@@ -279,8 +323,11 @@ v0.2.3 (RTX 5070, Direct3D 12, muted, both running at the same time). With `vsyn
 it runs at 30 FPS. Game.xex keeps to 30 FPS by itself either way.
 
 Splash seems to wait only for the vertical-blank signal, which comes about 1,000 times
-per second with `vsync` off. This costs power on a handheld. It has not been decided
-whether to change the default or to limit Splash alone.
+per second with `vsync` off. This costs power on a handheld.
+
+Since 2026-12-31, `prevent_tearing` limits the title screen to the refresh rate of the
+screen on Direct3D 12: 142 instead of 499 FPS on a 143 Hz screen. The handheld preset
+turns it on. By default it is off, and then the title screen still has no limit.
 
 ## ReGPU SP_02 terrain geometry and exposure (local fixes, broader validation pending)
 

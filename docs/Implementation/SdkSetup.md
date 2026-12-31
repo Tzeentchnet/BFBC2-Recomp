@@ -38,7 +38,7 @@ callback, precise scalar floating-point, and graphics changes.
 The experimental texture-override patch follows the graphics memory and
 readback patch in that sequence. The focused physical-protection range
 validation patch follows the graphics memory/readback patch and runs before
-the primary-ringbuffer handoff patch. Twelve patches come last:
+the primary-ringbuffer handoff patch. Thirteen patches come last:
 `rexglue-swap-timing.patch` for the
 [session report](./LauncherAndRuntimeSettings.md#session-report-in-the-log),
 `rexglue-shader-storage-progress.patch` for the
@@ -50,9 +50,11 @@ the primary-ringbuffer handoff patch. Twelve patches come last:
 `rexglue-nvidia-bindful-cube-maps.patch`, `rexglue-fixed16-blending.patch`,
 `rexglue-tfetch2d-layers.patch` and `rexglue-newest-resolve-readback.patch` for five
 [rendering defects](./KnownIssues.md#missing-models-on-vulkan-fixed),
-`rexglue-scene-upscaler-vulkan.patch` for upscaling with FSR 3.1 and 4 on Vulkan, and
+`rexglue-scene-upscaler-vulkan.patch` for upscaling with FSR 3.1 and 4 on Vulkan,
 `rexglue-audio-device-recovery.patch` for
-[lost audio devices](./KnownIssues.md#no-sound-after-the-audio-device-was-gone-fixed).
+[lost audio devices](./KnownIssues.md#no-sound-after-the-audio-device-was-gone-fixed), and
+`rexglue-prevent-tearing.patch` for
+[screen tearing](./KnownIssues.md#screen-tearing-and-a-slow-game-behind-the-menu-fixed).
 Two more patches change the SDK's copy of SDL.
 
 The Skate SDK currently references an ImGui docking commit that was removed by

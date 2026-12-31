@@ -20,10 +20,10 @@ The launcher is divided into four tabs:
   resolution; internal render scale; [upscaling](./Upscaling.md); anisotropic
   filtering override;
   post-process AA; [field of view and shadow distance](./GraphicsSettings.md#xbox-game-settings-lod-and-shadows);
-  fullscreen and monitor selection; vertical synchronization;
+  fullscreen and monitor selection; prevention of screen tearing;
   native guest 2x MSAA handling; local texture overrides; and the FPS counter.
-  **Use handheld preset** chooses 1x render scale, automatic upscaling, and
-  fullscreen; see [Handheld PCs](../SETTINGS.md#handheld-pcs).
+  **Use handheld preset** chooses 1x render scale, automatic upscaling,
+  fullscreen, and no screen tearing; see [Handheld PCs](../SETTINGS.md#handheld-pcs).
 - **Input & Audio:** XInput or SDL controller input, mouse-and-keyboard mode,
   relative mouse capture, and audio device buffer size.
 - **Developer:** one-shot launch behavior described below.
@@ -102,7 +102,7 @@ Automatic mission-intro skip is currently supported only for `SP_02` and
 meaningful on Direct3D 12; Vulkan yields those modes to emulation.
 
 Renderer, resolution, fullscreen, monitor, controller-backend, and
-audio-buffer changes require a new launch. Vertical synchronization and the
+audio-buffer changes require a new launch. Prevention of screen tearing and the
 mouse-and-keyboard options also appear in the launcher so their initial values
 can be selected before the game starts, even though they are safe to change
 later.
@@ -163,7 +163,7 @@ menu.
 [In-game settings](../SETTINGS.md) explains each setting to players. The menu contains
 only curated settings whose ReXGlue cvars are marked for hot reload:
 
-- **Video:** vertical synchronization, FPS counter, texture filtering, field of
+- **Video:** prevention of screen tearing, FPS counter, texture filtering, field of
   view, shadow distance, and the Direct3D 12 host frame limiter.
 - **Controls:** mouse-and-keyboard mode, mouse capture and sensitivity,
   controller vibration, and the standard keyboard/mouse bindings.

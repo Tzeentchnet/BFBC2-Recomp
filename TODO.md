@@ -445,8 +445,9 @@ page works there yet.
 
 Not scheduled. Take these up when the main work above allows it.
 
-- [ ] **Limit the frame rate of the title screen.** With `vsync` off, the default,
-      Splash.xex draws as fast as the PC can, 307 to 378 FPS on an RTX 5070, which
+- [ ] **Limit the frame rate of the title screen by default.** With `vsync` off, the
+      default, Splash.xex draws as fast as the PC can, 307 to 378 FPS on an RTX 5070, which
       wastes power on a handheld
       ([Known issues](docs/Implementation/KnownIssues.md#title-screen-without-a-frame-limit)).
-      Decide first between changing the default of `vsync` and limiting only Splash.
+      Prevent screen tearing limits it on Direct3D 12, but is off by default. Decide
+      first between changing the default of `vsync` and limiting only Splash.

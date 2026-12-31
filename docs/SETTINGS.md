@@ -43,7 +43,7 @@ game's menus and in a mission.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| Vertical sync | Off | Makes the game wait for a 60 Hz screen signal, as on the console. It does not follow your monitor, so it does not stop tearing. Turn it on to [save power on the title screen](#frame-rate). |
+| Prevent screen tearing | Off | Shows each frame only when your screen is ready for it, so that the picture does not tear. This adds a slight delay, and variable refresh rate (FreeSync, G-Sync) may not work with it. |
 | Show FPS counter | Off | Shows the [frame rate](#fps-counter) in the top right corner. **F2** switches it too. |
 | Texture filtering | Game default | Keeps ground and walls sharp when you see them at a shallow angle. 16x is the sharpest and costs a little graphics power. "Off" turns it off even where the game uses it. |
 | Upscaling | Off | Fits the picture to your screen with AMD FSR instead of stretching it. See [Upscaling](#upscaling). |
@@ -58,10 +58,15 @@ game's menus and in a mission.
 **The game runs at 30 FPS.** It sets this pace itself in the main menu, on loading
 screens and in missions, and no setting here makes it faster.
 
-**The title screen has no such limit.** With vertical sync off it draws as many
-frames as the PC can, several hundred per second on the development PC. That does
-no harm but uses power, which matters on battery. With vertical sync on it runs at
-30 FPS too (measured on 2026-12-30 with Direct3D 12).
+**The title screen has no such limit.** It draws as many frames as the PC can,
+several hundred per second on the development PC. That does no harm but uses power,
+which matters on battery. With Direct3D 12, **Prevent screen tearing** limits it to
+the refresh rate of your screen.
+
+Up to v0.3.0 there was a setting called Vertical sync. It did not prevent tearing and
+only changed the title screen, so it is gone. A `vsync = true` in
+[`bfbc2_recomp.toml`](#where-the-settings-are-saved) still limits the title screen to
+30 FPS.
 
 ### Upscaling
 
@@ -94,13 +99,14 @@ handheld preset** on its Graphics tab. It chooses:
   handheld can show.
 - **FSR 4 or 3.1 (automatic)**, which fits the picture to the screen.
 - **Fullscreen.**
+- **Prevent screen tearing**, which also saves power on the
+  [title screen](#frame-rate).
 
 RecompLauncher has no such button. There, set Render scale to 1x, Upscaling to
-automatic, and Window to Fullscreen.
+automatic, Window to Fullscreen, and Prevent screen tearing to On.
 
 If the game then runs below 30 FPS, change Upscaling to FSR 1 in this menu. It
-needs less graphics power. To save battery on the
-[title screen](#frame-rate), turn on vertical sync; the preset leaves it as it is.
+needs less graphics power.
 
 The preset has not been tested on a handheld yet, so reports are welcome.
 
@@ -209,7 +215,7 @@ After a change, the menu shows the name of the setting in this file:
 
 | Setting | Name in the file | Values |
 | --- | --- | --- |
-| Vertical sync | `vsync` | `true`, `false` |
+| Prevent screen tearing | `prevent_tearing` | `true`, `false` |
 | Show FPS counter | `show_fps_counter` | `true`, `false` |
 | Texture filtering | `anisotropic_override` | `-1` game default, `0` off, `1` to `5` for 1x, 2x, 4x, 8x, 16x |
 | Upscaling | `bfbc2_upscaler` | `"off"`, `"fsr1"`, `"fsr3"`, `"fsr"` (automatic) |

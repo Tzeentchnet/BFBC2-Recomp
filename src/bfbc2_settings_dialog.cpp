@@ -334,9 +334,9 @@ void RuntimeSettingsDialog::DrawLanguage() {
 }
 
 void RuntimeSettingsDialog::DrawVideo() {
-  DrawBool("vsync", "Vertical sync",
-           "Makes the game wait for a 60 Hz signal, as on the console. It "
-           "does not follow your screen, so it does not stop tearing.");
+  DrawBool("prevent_tearing", "Prevent screen tearing",
+           "Shows each frame only when your screen is ready for it, so that "
+           "the picture does not tear. Adds a slight delay.");
   DrawBool("show_fps_counter", "Show FPS counter");
 
   if (IsLiveSetting("anisotropic_override")) {

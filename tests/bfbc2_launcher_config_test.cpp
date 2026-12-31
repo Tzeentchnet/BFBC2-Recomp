@@ -95,7 +95,8 @@ int main() {
   CHECK(!bfbc2::ValidateLauncherLaunchOptions(launch_options, error));
   {
     std::ofstream config(config_path);
-    config << "unrelated_setting = \"preserve-me\"\n";
+    // The launcher no longer offers vsync, so it leaves the line alone.
+    config << "unrelated_setting = \"preserve-me\"\nvsync = true\n";
   }
 
   bfbc2::LauncherSettings settings;
@@ -114,7 +115,7 @@ int main() {
   settings.show_fps_counter = true;
   settings.fullscreen = false;
   settings.monitor = 2;
-  settings.vsync = true;
+  settings.prevent_tearing = true;
   settings.input_backend = "sdl";
   settings.audio_device_sample_frames = 1024;
   settings.mnk_mode = true;
@@ -125,6 +126,8 @@ int main() {
 
   const auto parsed = toml::parse_file(config_path.string());
   CHECK(parsed["unrelated_setting"].value<std::string>() == "preserve-me");
+  CHECK(parsed["vsync"].value<bool>() == true);
+  CHECK(parsed["prevent_tearing"].value<bool>() == true);
   CHECK(parsed["user_language"].value<int64_t>() == 12);
   CHECK(parsed["draw_resolution_scale_x"].value<int64_t>() == 3);
   CHECK(parsed["draw_resolution_scale_y"].value<int64_t>() == 3);
@@ -159,7 +162,7 @@ int main() {
   CHECK(loaded.show_fps_counter);
   CHECK(!loaded.fullscreen);
   CHECK(loaded.monitor == 2);
-  CHECK(loaded.vsync);
+  CHECK(loaded.prevent_tearing);
   CHECK(loaded.input_backend == "sdl");
   CHECK(loaded.audio_device_sample_frames == 1024);
   CHECK(loaded.mnk_mode);

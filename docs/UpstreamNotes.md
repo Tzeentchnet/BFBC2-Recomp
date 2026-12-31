@@ -883,6 +883,17 @@ Fixed 2026-12-31; see
   its events, so the reopening runs there when SDL is also used for controllers or
   windows. Whether the official SDK has the defect was not checked.
 
+### Screen tearing
+
+Added 2026-12-31; see
+[Known issues](./Implementation/KnownIssues.md#screen-tearing-and-a-slow-game-behind-the-menu-fixed).
+
+[rexglue-prevent-tearing.patch](../patches/rexglue-prevent-tearing.patch) adds the
+setting `prevent_tearing` to the presenters for Direct3D 12 and Vulkan. It also keeps
+`d3d12_strict_vsync_present` from slowing the guest down while UI is drawn. That defect
+is not specific to BFBC2. With Vulkan's FIFO modes chosen by hand, without
+`prevent_tearing`, it is still there. Whether the official SDK has it was not checked.
+
 ### Local diagnostics
 
 The `.hpd` read-position field folded into

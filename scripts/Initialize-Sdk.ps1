@@ -59,6 +59,7 @@ $SdkPatches = [ordered]@{
     "rexglue-newest-resolve-readback.patch" = "ReXGlue delivery of the newest resolve readback"
     "rexglue-scene-upscaler-vulkan.patch" = "ReXGlue scene upscaler on Vulkan"
     "rexglue-audio-device-recovery.patch" = "ReXGlue recovery of lost audio devices"
+    "rexglue-prevent-tearing.patch" = "ReXGlue presentation without tearing"
 }
 
 function Invoke-Git {

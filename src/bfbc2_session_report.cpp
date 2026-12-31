@@ -48,6 +48,8 @@ constexpr std::string_view kReportedSettings[] = {
     "user_language",
     "gpu_backend",
     "vsync",
+    "prevent_tearing",
+    "d3d12_strict_vsync_present",
     "d3d12_present_frame_limiter",
     "d3d12_present_frame_limiter_fps",
     "resolution",

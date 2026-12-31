@@ -233,7 +233,7 @@ bool LoadLauncherSettings(const std::filesystem::path& config_path,
                  error) ||
       !ReadValue(config, "fullscreen", settings.fullscreen, error) ||
       !ReadValue(config, "monitor", monitor, error) ||
-      !ReadValue(config, "vsync", settings.vsync, error) ||
+      !ReadValue(config, "prevent_tearing", settings.prevent_tearing, error) ||
       !ReadValue(config, "input_backend", settings.input_backend, error) ||
       !ReadValue(config, "audio_device_sample_frames",
                  audio_device_sample_frames, error) ||
@@ -389,7 +389,7 @@ bool SaveLauncherSettings(const std::filesystem::path& config_path,
   config.insert_or_assign("show_fps_counter", settings.show_fps_counter);
   config.insert_or_assign("fullscreen", settings.fullscreen);
   config.insert_or_assign("monitor", settings.monitor);
-  config.insert_or_assign("vsync", settings.vsync);
+  config.insert_or_assign("prevent_tearing", settings.prevent_tearing);
   config.insert_or_assign("input_backend", settings.input_backend);
   config.insert_or_assign("audio_device_sample_frames",
                           settings.audio_device_sample_frames);

@@ -42,7 +42,7 @@ enum ControlId {
   kFpsCounterCheck,
   kFullscreenCheck,
   kMonitorCombo,
-  kVsyncCheck,
+  kPreventTearingCheck,
   kInputBackendCombo,
   kMnkCheck,
   kCaptureMouseCheck,
@@ -159,8 +159,8 @@ constexpr wchar_t kUpscalerTooltip[] =
     L"It can also be changed from the in-game Escape menu.";
 constexpr wchar_t kHandheldTooltip[] =
     L"For handheld PCs such as the ROG Ally: 1x render scale, automatic "
-    L"upscaling with AMD FSR, and fullscreen. This needs less power and fits "
-    L"the picture to the screen.\n\nIf the game then runs below 30 FPS, "
+    L"upscaling with AMD FSR, fullscreen, and no screen tearing. This needs "
+    L"less power and fits the picture to the screen.\n\nIf the game then runs below 30 FPS, "
     L"choose FSR 1 under Upscaling.";
 constexpr wchar_t kAnisotropicTooltip[] =
     L"Overrides texture anisotropic filtering. Higher levels keep surfaces "
@@ -191,9 +191,10 @@ constexpr wchar_t kMonitorTooltip[] =
 constexpr wchar_t kFullscreenTooltip[] =
     L"Starts the game in fullscreen mode on the selected display. Changing "
     L"this requires restarting the game.";
-constexpr wchar_t kVsyncTooltip[] =
-    L"Makes the game wait for a 60 Hz signal, as on the console. It does not "
-    L"follow your screen, so it does not stop tearing. It can also be changed "
+constexpr wchar_t kPreventTearingTooltip[] =
+    L"Shows each frame only when your screen is ready for it, so that the "
+    L"picture does not tear. This adds a slight delay, and variable refresh "
+    L"rate (FreeSync, G-Sync) may not work with it. It can also be changed "
     L"from the in-game Escape menu.";
 constexpr wchar_t kInputBackendTooltip[] =
     L"Selects the host controller API. XInput is the normal Windows choice; "
@@ -541,6 +542,7 @@ private:
     SendMessageW(render_scale_combo_, CB_SETCURSEL, 0, 0);
     SelectUpscaler("fsr");
     SendMessageW(fullscreen_check_, BM_SETCHECK, BST_CHECKED, 0);
+    SendMessageW(prevent_tearing_check_, BM_SETCHECK, BST_CHECKED, 0);
     SetStatus(L"Handheld preset chosen. Save or launch to keep it.");
   }
 
@@ -745,12 +747,13 @@ private:
     SendMessageW(fullscreen_check_, BM_SETCHECK,
                  settings_.fullscreen ? BST_CHECKED : BST_UNCHECKED, 0);
     AddTooltip(fullscreen_check_, kFullscreenTooltip);
-    vsync_check_ = AddPageControl(
-        LauncherPage::kGraphics, L"BUTTON", L"Vertical sync",
-        BS_AUTOCHECKBOX | WS_TABSTOP, 0, 554, 198, 210, 26, kVsyncCheck);
-    SendMessageW(vsync_check_, BM_SETCHECK,
-                 settings_.vsync ? BST_CHECKED : BST_UNCHECKED, 0);
-    AddTooltip(vsync_check_, kVsyncTooltip);
+    prevent_tearing_check_ = AddPageControl(
+        LauncherPage::kGraphics, L"BUTTON", L"Prevent screen tearing",
+        BS_AUTOCHECKBOX | WS_TABSTOP, 0, 554, 198, 210, 26,
+        kPreventTearingCheck);
+    SendMessageW(prevent_tearing_check_, BM_SETCHECK,
+                 settings_.prevent_tearing ? BST_CHECKED : BST_UNCHECKED, 0);
+    AddTooltip(prevent_tearing_check_, kPreventTearingTooltip);
 
     native_msaa_check_ = AddPageControl(
         LauncherPage::kGraphics, L"BUTTON", L"Native guest 2x MSAA",
@@ -967,8 +970,8 @@ private:
     settings.monitor = monitor;
     settings.fullscreen =
         SendMessageW(fullscreen_check_, BM_GETCHECK, 0, 0) == BST_CHECKED;
-    settings.vsync =
-        SendMessageW(vsync_check_, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    settings.prevent_tearing =
+        SendMessageW(prevent_tearing_check_, BM_GETCHECK, 0, 0) == BST_CHECKED;
     settings.input_backend = kInputBackendChoices[input_backend].value;
     settings.audio_device_sample_frames = kAudioBufferValues[audio];
     settings.mnk_mode =
@@ -1207,7 +1210,7 @@ private:
   HWND fps_counter_check_ = nullptr;
   HWND fullscreen_check_ = nullptr;
   HWND monitor_combo_ = nullptr;
-  HWND vsync_check_ = nullptr;
+  HWND prevent_tearing_check_ = nullptr;
   HWND input_backend_combo_ = nullptr;
   HWND mnk_check_ = nullptr;
   HWND capture_mouse_check_ = nullptr;

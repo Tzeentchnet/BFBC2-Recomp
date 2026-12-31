@@ -24,7 +24,7 @@ struct LauncherSettings {
   bool show_fps_counter = false;
   bool fullscreen = true;
   int monitor = 0;
-  bool vsync = false;
+  bool prevent_tearing = false;
   std::string input_backend = "xinput";
   int audio_device_sample_frames = 0;
   bool mnk_mode = true;

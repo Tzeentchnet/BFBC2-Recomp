@@ -38,6 +38,7 @@ int main() {
 
   std::string error;
   CHECK(bfbc2::IsLiveSetting("mnk_sensitivity"));
+  CHECK(bfbc2::IsLiveSetting("prevent_tearing"));
   CHECK(!bfbc2::IsLiveSetting("gpu_backend"));
   CHECK(!bfbc2::IsLiveSetting("input_backend"));
   CHECK(!bfbc2::IsLiveSetting("audio_device_sample_frames"));
@@ -46,6 +47,12 @@ int main() {
   auto config = toml::parse_file(config_path.string());
   CHECK(config["unrelated_setting"].value<int64_t>() == 42);
   CHECK(config["mnk_sensitivity"].value<double>() == 1.75);
+
+  CHECK(!rex::cvar::Query<bool>("prevent_tearing"));
+  CHECK(bfbc2::SetLiveSetting(config_path, "prevent_tearing", "true", error));
+  CHECK(rex::cvar::Query<bool>("prevent_tearing"));
+  config = toml::parse_file(config_path.string());
+  CHECK(config["prevent_tearing"].value<bool>() == true);
 
   CHECK(!bfbc2::SetLiveSetting(config_path, "gpu_backend", "vulkan", error));
   CHECK(!error.empty());
