@@ -1,5 +1,7 @@
 #include "bfbc2_game_settings.h"
 
+#include "bfbc2_campaign_levels.h"
+
 #include <algorithm>
 #include <array>
 #include <fstream>
@@ -41,13 +43,6 @@ std::string_view SettingName(std::string_view line) {
 constexpr std::array<std::string_view, 3> kFrontendSettings = {
     "Client.LoadMenu", "Client.Level", "Server.Level"};
 constexpr std::string_view kLanguageSetting = "Game.EnabledLanguages";
-
-bool IsDirectCampaignLevel(std::string_view campaign_level) {
-  constexpr std::array<std::string_view, 4> kCampaignLevels = {
-      "SP_01", "SP_02", "SP_03", "SP_04"};
-  return std::find(kCampaignLevels.begin(), kCampaignLevels.end(),
-                   campaign_level) != kCampaignLevels.end();
-}
 
 bool BuildSettingsOverlay(std::string_view source,
                           std::span<const std::string_view> removed_settings,
@@ -169,8 +164,8 @@ bool BuildDirectCampaignSettings(std::string_view source,
                                  std::string_view campaign_level,
                                  std::string& settings, std::string& error,
                                  const GameLanguage* language) {
-  if (!IsDirectCampaignLevel(campaign_level)) {
-    error = "Direct campaign level must be SP_01, SP_02, SP_03, or SP_04";
+  if (!IsCampaignLevel(campaign_level)) {
+    error = "Direct campaign level is not a single-player level, e.g. SP_02";
     return false;
   }
   const std::string client_level =

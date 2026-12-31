@@ -83,6 +83,8 @@ int main() {
             L" --no-fullscreen --bfbc2_native_render_mode=overlay"
             L" --no-native_render_suppress_emulated_draws");
   CHECK(bfbc2::ValidateLauncherLaunchOptions(launch_options, error));
+  launch_options.campaign_level = "SP_005_B";
+  CHECK(bfbc2::ValidateLauncherLaunchOptions(launch_options, error));
   launch_options.campaign_level = "SP_05";
   CHECK(!bfbc2::ValidateLauncherLaunchOptions(launch_options, error));
   launch_options = {};

@@ -1,5 +1,7 @@
 #include "bfbc2_launcher_config.h"
 
+#include "bfbc2_campaign_levels.h"
+
 #include <array>
 #include <fstream>
 #include <system_error>
@@ -161,13 +163,11 @@ std::wstring BuildGameLaunchCommandLine(
 bool ValidateLauncherLaunchOptions(const LauncherLaunchOptions& options,
                                    std::string& error) {
   error.clear();
-  constexpr std::array<std::string_view, 4> kCampaignLevels = {
-      "SP_01", "SP_02", "SP_03", "SP_04"};
   constexpr std::array<std::string_view, 4> kNativeRenderModes = {
       "off", "diagnostic", "overlay", "static"};
   if (options.mode == LauncherMode::kDirectMap &&
-      !Contains(kCampaignLevels, std::string_view(options.campaign_level))) {
-    error = "Direct-map level must be SP_01, SP_02, SP_03, or SP_04.";
+      !IsCampaignLevel(options.campaign_level)) {
+    error = "Direct-map level is not a single-player level, e.g. SP_02.";
     return false;
   }
   if (options.mode != LauncherMode::kDirectMap &&

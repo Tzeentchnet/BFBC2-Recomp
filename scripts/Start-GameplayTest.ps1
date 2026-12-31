@@ -100,7 +100,8 @@ param(
 
     # Start another single-player level, e.g. SP_02. Adds the Server.Level and
     # Client.Level settings and selects the matching package overlay.
-    [ValidatePattern("^SP_[0-9]{2}$")]
+    [ValidateSet("SP_01", "SP_02", "SP_03", "SP_04", "SP_005", "SP_005_B", "SP_006",
+        "SP_007", "SP_004_B", "SP_003_B", "SP_008", "SP_008_B", "SP_009")]
     [string]$Level = "SP_01",
 
     # Preparation-only launchers can select a package overlay without
@@ -226,6 +227,8 @@ if ($NativeRenderAllowSubstituteMaterials -and $NativeRenderMode -ne "static") {
 if ($DisableTextureOverrides -and -not [string]::IsNullOrWhiteSpace($TextureOverrideDirectory)) {
     throw "-DisableTextureOverrides cannot be combined with -TextureOverrideDirectory."
 }
+# The game compares the names with their case.
+$Level = $Level.ToUpperInvariant()
 $introSkipLevels = @("SP_02", "SP_04")
 if (-not $profileEnabled -and $TraceGpuFrameAfterIntroSeconds -gt 0 -and
     ($Level -notin $introSkipLevels -or $KeepIntro)) {

@@ -34,6 +34,7 @@
 
 #include "generated/default/bfbc2_recomp_init.h"
 
+#include "bfbc2_campaign_levels.h"
 #include "bfbc2_frontend_settings.h"
 #ifdef _WIN32
 #include "bfbc2_host_diagnostics.h"
@@ -46,8 +47,8 @@
 #endif
 
 REXCVAR_DEFINE_STRING(campaign_level, "", "BFBC2/Debug",
-                      "Start this single-player level instead of SP_01, e.g. SP_02 "
-                      "(also selects the matching package overlay)");
+                      "Single-player level that the game settings start, e.g. SP_02 "
+                      "(selects the matching package overlay)");
 REXCVAR_DEFINE_BOOL(skip_splash, false, "BFBC2/Debug",
                     "Skip Splash.xex and load Game.xex directly");
 REXCVAR_DEFINE_STRING(gameplay_test_settings_root, "", "BFBC2/Debug",
@@ -57,7 +58,8 @@ REXCVAR_DEFINE_BOOL(normal_frontend_settings, true, "BFBC2",
                     "another option names the settings");
 REXCVAR_DEFINE_STRING(
     direct_campaign_settings_level, "", "BFBC2/Debug",
-    "Use an in-memory XenonGameSettings.cfg that loads SP_01 through SP_04 directly");
+    "Use an in-memory XenonGameSettings.cfg that loads this single-player level "
+    "directly, e.g. SP_02");
 REXCVAR_DEFINE_STRING(bfbc2_gpu_system, "rexglue", "BFBC2/Debug",
                       "Graphics system: rexglue (default) or regpu (experimental; needs a "
                       "BFBC2_ENABLE_REGPU build and Direct3D 12)");
@@ -356,8 +358,9 @@ void Bfbc2RecompApp::OnPostLoadXexImage() {
     return;
   }
   if (!campaign_level.empty()) {
-    if (campaign_level.size() != 5) {
-      REX_FATAL("--campaign_level must look like SP_02 (got '{}')", campaign_level);
+    if (!bfbc2::IsCampaignLevel(campaign_level)) {
+      REX_FATAL("--campaign_level is not a single-player level, e.g. SP_02 (got '{}')",
+                campaign_level);
       return;
     }
     std::string overlay = "levels/" + campaign_level;

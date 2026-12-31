@@ -101,6 +101,10 @@ int main() {
   CHECK(settings ==
         "Client.LoadMenu false\r\nClient.Level Levels/SP_01\r\n"
         "Server.Level Levels/SP_01\r\n");
+  CHECK(bfbc2::BuildDirectCampaignSettings("", "SP_008_B", settings, error));
+  CHECK(settings ==
+        "Client.LoadMenu false\r\nClient.Level Levels/SP_008_B\r\n"
+        "Server.Level Levels/SP_008_B\r\n");
   CHECK(!bfbc2::BuildDirectCampaignSettings(source, "SP_05", settings, error));
   CHECK(!error.empty());
   CHECK(!bfbc2::BuildDirectCampaignSettings(std::string("a\0b", 3), "SP_02",

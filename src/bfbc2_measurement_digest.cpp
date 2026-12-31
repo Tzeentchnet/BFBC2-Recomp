@@ -31,7 +31,6 @@ namespace {
 
 constexpr char kGameSha256[] =
     "d42a913aeb1ae6ff1251d7b4913c8bba046426912a8a9c058f43bd0ec8d27b31";
-constexpr uint32_t kCampaignLevelStringAddress = 0x82A1D66C;
 constexpr uint32_t kGameUiSingletonAddress = 0x83CA2298;
 constexpr uint32_t kSimulationClockSingletonAddress = 0x836E0574;
 constexpr uint32_t kFrontbufferFormat8888 = 6;
@@ -308,9 +307,13 @@ bool MeasurementDigest::CaptureGuestState(
   state.frontbuffer_width = observation.frontbuffer_width;
   state.frontbuffer_height = observation.frontbuffer_height;
   state.frontbuffer_format = observation.frontbuffer_format;
-  if (!CopyVirtualRange(*memory, kCampaignLevelStringAddress,
-                        state.campaign_level, "campaign level", error) ||
-      !ReadGuestPointer(*memory, kGameUiSingletonAddress, "game UI singleton",
+  std::string campaign_level = rex::cvar::GetFlagByName("campaign_level");
+  campaign_level =
+      "Levels/" + (campaign_level.empty() ? "SP_01" : campaign_level);
+  std::copy_n(campaign_level.begin(),
+              std::min(campaign_level.size(), state.campaign_level.size()),
+              state.campaign_level.begin());
+  if (!ReadGuestPointer(*memory, kGameUiSingletonAddress, "game UI singleton",
                         state.game_ui_address, error) ||
       !CopyVirtualRange(*memory, state.game_ui_address, state.game_ui,
                         "game UI object", error) ||

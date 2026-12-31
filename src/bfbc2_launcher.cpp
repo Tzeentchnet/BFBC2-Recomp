@@ -105,11 +105,20 @@ constexpr std::array<const wchar_t *, 4> kAudioBufferLabels = {
 constexpr std::array<int, 4> kAudioBufferValues = {0, 512, 1024, 2048};
 constexpr std::array<const wchar_t *, 3> kLaunchModeLabels = {
     L"Normal frontend", L"Skip Splash", L"Direct campaign map"};
-constexpr std::array<Choice, 4> kCampaignLevelChoices = {{
+constexpr std::array<Choice, 13> kCampaignLevelChoices = {{
     {L"SP_01 - Operation Aurora", "SP_01"},
     {L"SP_02 - Cold War", "SP_02"},
     {L"SP_03 - Heart of Darkness", "SP_03"},
     {L"SP_04 - Upriver", "SP_04"},
+    {L"SP_005 - Crack the Sky", "SP_005"},
+    {L"SP_005_B - Snowblind", "SP_005_B"},
+    {L"SP_006 - Heavy Metal", "SP_006"},
+    {L"SP_007 - High Value Target", "SP_007"},
+    {L"SP_004_B - Sangre del Toro", "SP_004_B"},
+    {L"SP_003_B - No One Gets Left Behind", "SP_003_B"},
+    {L"SP_008 - Zero Dark Thirty", "SP_008"},
+    {L"SP_008_B - Force Multiplier", "SP_008_B"},
+    {L"SP_009 - Airborne", "SP_009"},
 }};
 constexpr std::array<const wchar_t *, 2> kMissionIntroLabels = {
     L"Keep mission intro", L"Automatically skip supported intro"};
@@ -206,10 +215,9 @@ constexpr wchar_t kCaptureMouseTooltip[] =
 constexpr wchar_t kLaunchModeTooltip[] =
     L"Normal frontend follows the complete startup path. Skip Splash opens "
     L"the normal menu without Splash.xex. Direct campaign map starts one of "
-    L"the validated campaign maps without changing the source settings file.";
+    L"the campaign maps without changing the source settings file.";
 constexpr wchar_t kCampaignLevelTooltip[] =
-    L"Selects the campaign package and level used by Direct campaign map. "
-    L"Only SP_01 through SP_04 are enabled in this launcher.";
+    L"Selects the mission that Direct campaign map starts.";
 constexpr wchar_t kMissionIntroTooltip[] =
     L"Automatically skips the supported mission intro sequence for SP_02 or "
     L"SP_04. Other maps always keep their intro.";

@@ -124,8 +124,6 @@ namespace bfbc2 {
 namespace {
 
 constexpr uint32_t kGameUiSingletonAddress = 0x83CA2298;
-constexpr uint32_t kCampaignLevelStringAddress = 0x82A1D66C;
-constexpr char kDefaultCampaignLevel[] = "Levels/SP_01";
 constexpr uint32_t kFriendlyOrderUpdate192Address = 0x832278D0;
 constexpr uint32_t kFriendlyOrderUpdate168Address = 0x8322A000;
 constexpr uint32_t kFollowPlayerExecutorAddress = 0x832089D0;
@@ -3046,25 +3044,6 @@ bool InstallFriendlyOrderTrace(rex::runtime::FunctionDispatcher* dispatcher) {
   return true;
 }
 
-// Points the stock single-player startup at another level by rewriting the
-// same-length level literal in the mapped Game image (once, when it matches).
-void ApplyCampaignLevel(rex::Runtime* runtime) {
-  const std::string campaign_level = REXCVAR_GET(campaign_level);
-  if (campaign_level.empty()) {
-    return;
-  }
-  char* level_string = runtime->memory()->TranslateVirtual<char*>(kCampaignLevelStringAddress);
-  if (std::memcmp(level_string, kDefaultCampaignLevel, sizeof(kDefaultCampaignLevel)) != 0) {
-    return;  // already patched, or not the expected image
-  }
-  const std::string guest_name = "Levels/" + campaign_level;
-  if (guest_name.size() != sizeof(kDefaultCampaignLevel) - 1) {
-    REXLOG_ERROR("--campaign_level must look like SP_02 (got '{}')", campaign_level);
-    return;
-  }
-  std::memcpy(level_string, guest_name.c_str(), guest_name.size() + 1);
-  REXLOG_INFO("--campaign_level: stock startup will load '{}'", guest_name);
-}
 constexpr uint32_t kStartLoadingSingleplayerAddress = 0x82DCBA60;
 
 void CallPendingGameTarget(PPCContext& ctx, uint8_t* base, uint32_t address) {
@@ -4043,7 +4022,6 @@ void GameplayTest::Start(rex::Runtime* runtime, rex::system::XThread* thread) {
           }
         }
 
-        ApplyCampaignLevel(runtime);
         for (const PendingGameFunction& mapping : kPendingGameFunctions) {
           if (!dispatcher->GetFunction(mapping.address) &&
               !dispatcher->SetFunction(mapping.address, mapping.function)) {
@@ -4098,20 +4076,6 @@ void GameplayTest::Start(rex::Runtime* runtime, rex::system::XThread* thread) {
       if (hold_ms > 0) {
         REXLOG_INFO("--auto_start_campaign holding the guest main thread for {} ms", hold_ms);
         std::this_thread::sleep_for(std::chrono::milliseconds(hold_ms));
-      }
-
-      {
-        // Diagnostic: what does the level-name global used by the startup routine hold?
-        const uint32_t global_ptr = static_cast<uint32_t>(
-            *runtime->memory()->TranslateVirtual<rex::be<uint32_t>*>(0x83652F1C));
-        std::string text;
-        if (global_ptr >= 0x82000000u && global_ptr < 0xA0000000u) {
-          const char* c = runtime->memory()->TranslateVirtual<const char*>(global_ptr);
-          for (int i = 0; i < 96 && c[i]; ++i) {
-            text += (c[i] >= 32 && c[i] < 127) ? c[i] : '.';
-          }
-        }
-        REXLOG_INFO("[Level] global 0x83652F1C -> 0x{:08X} '{}'", global_ptr, text);
       }
 
       if (REXCVAR_GET(auto_start_campaign_storage_user) &&
