@@ -189,11 +189,11 @@ matching restrictions, tests, and setup.
 ## Mission-2 rendering investigation
 
 This section records an investigation from before the
-[fixes in version 0.3.0](#current-paths). It is not known whether one of them also
-removed these symptoms, so they are still listed under
+[fixes in version 0.3.0](#current-paths). The corrupted XM8 image and the missing
+weapon have not been seen since then. Their current status is under
 [Known issues](./Implementation/KnownIssues.md#intermittent-mission-2-rendering-defects).
 
-The user reports transparency problems, a missing first-person weapon, a
+The user reported transparency problems, a missing first-person weapon, a
 pixelated XM8 collectible, black regions of the viewport, and poor overall
 image quality. Windowed D3D12 captures at native scale confirmed that the
 symptoms are intermittent: one run showed a corrupted collectible with the
@@ -251,8 +251,7 @@ correct popup and visible weapon without a black viewport in the sampled
 frames. The opening skips were confirmed, but both closes triggered the
 shutdown watchdog and indirect-ringbuffer errors. These limited observations
 do not prove that any particular defect is visually resolved, or that the
-alias regression caused the XM8 corruption. The reported visual defects
-remain open.
+alias regression caused the XM8 corruption.
 
 Single D3D12 comparisons using `fast` versus `full` resolve readback and tiled
 versus untiled shared memory did not establish a cause.

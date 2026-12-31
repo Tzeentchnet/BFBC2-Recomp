@@ -3,8 +3,8 @@
 Last updated: 2026-12-30
 
 Open work on upscaling and on the two optional renderers. All of them are off by
-default, so nothing here affects normal play. Players can turn on upscaling; the two
-renderers are for developers:
+default, so they do not affect normal play. Players can turn on upscaling; the two
+renderers are for developers. Smaller plans for the normal game are in the backlog:
 
 - [Upscaling](#upscaling) with AMD FSR in the normal renderer
 - [ReGPU](#regpu), an experimental Direct3D 12 replacement for the emulated
@@ -12,6 +12,7 @@ renderers are for developers:
 - [Native renderer](#native-renderer), which draws the game's scene itself instead
   of emulating the Xbox GPU
 - [Move to the official SDK](#move-to-the-official-sdk), which concerns all three
+- [Backlog](#backlog), which is not scheduled
 
 Defects in the normal renderer are in
 [Known issues](docs/Implementation/KnownIssues.md). Do not attribute them to
@@ -442,3 +443,13 @@ page works there yet.
       register one, and `IXenosGraphicsDriver` in `rex/gpu/xenos_graphics_driver.h`
       has the calls for the ring buffer, the read pointer and the GPU registers. This
       was read from the headers, not tried.
+
+## Backlog
+
+Not scheduled. Take these up when the main work above allows it.
+
+- [ ] **Limit the frame rate of the title screen.** With `vsync` off, the default,
+      Splash.xex draws as fast as the PC can, 307 to 378 FPS on an RTX 5070, which
+      wastes power on a handheld
+      ([Known issues](docs/Implementation/KnownIssues.md#title-screen-without-a-frame-limit)).
+      Decide first between changing the default of `vsync` and limiting only Splash.

@@ -120,12 +120,16 @@ trace-line fallback on, search radius 50, maximum distance 5).
 
 ## Intermittent mission 2 rendering defects
 
-Mission 2 still has intermittent black viewport regions, a missing first-person
-weapon body, and a corrupted XM8 collectible image. The user also reports
-transparency and overall image-quality problems. A corrupted collectible and
-an intact weapon, or an intact collectible and a missing weapon, have been
-observed separately. The causes and any connection to the AI issue are not
-established.
+Mission 2 sometimes showed black viewport regions, a missing first-person weapon
+body, and a corrupted XM8 collectible image. The project owner also reported
+transparency and overall image-quality problems. A corrupted collectible and an
+intact weapon, or an intact collectible and a missing weapon, were observed
+separately. The causes and any connection to the AI issue are not established.
+
+**Status on 2026-12-30:** the project owner has not seen the corrupted collectible
+or the missing weapon since the fixes of version 0.3.0 and later. Which fix removed
+them is not known, and both came and went before, so report them if they return.
+There is no such report about the black viewport regions, which stay open.
 
 Weapons and characters that are always missing on Vulkan were a separate defect:
 see [Missing models on Vulkan](#missing-models-on-vulkan-fixed).
