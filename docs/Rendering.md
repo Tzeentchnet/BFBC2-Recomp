@@ -167,12 +167,12 @@ high-performance DXGI adapter path.
 
 The native diagnostic slice is not currently a performance optimization. It
 runs after the full emulated Xenos stream and adds native decode, upload, and
-draw work. The roughly 67 ms per presentation seen in diagnostic runs say nothing
-about its cost: they match the 15 FPS to which the default options of
-`Start-GameplayTest.ps1` [limit the game](../TODO.md#native-renderer). Performance
-gains become plausible only after visual and guest-state parity allow selected
-emulated passes to be suppressed. Fixed-frame paired measurements are required
-before making that change or claiming an improvement.
+draw work. The roughly 67 ms per presentation seen in older diagnostic runs say
+nothing about its cost: until 2026-12-30, `Start-GameplayTest.ps1`
+[held the game at 15 FPS](./Implementation/Testing.md#repeatable-mission-2-test).
+Performance gains become plausible only after visual and guest-state parity
+allow selected emulated passes to be suppressed. Fixed-frame paired measurements
+are required before making that change or claiming an improvement.
 
 ### Optional texture overrides
 

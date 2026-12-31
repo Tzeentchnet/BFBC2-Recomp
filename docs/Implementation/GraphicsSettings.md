@@ -29,10 +29,9 @@ starts windowed; `-TimeoutSeconds 1800` permits a longer manual session. Omit
 `-DisableTextureOverrides` in **both** runs to compare with a local texture pack
 enabled instead.
 
-Compare only the pictures of these runs, not their speed. The launcher's default
-options hold the game at 15 FPS
-([open item](../../TODO.md#native-renderer)). For speed, use the
-[performance profile](./Testing.md#60-second-resolution-performance-profile).
+Use these runs to compare the pictures. To compare the speed, use the
+[performance profile](./Testing.md#60-second-resolution-performance-profile), which
+measures a fixed route.
 
 The scale is per dimension, so 3x may require roughly nine times as many
 pixels for scaled targets. It is not a guarantee that every render target or
@@ -295,8 +294,9 @@ textures. The combined run logged a `BaseHeap::Release` error on shutdown; the
 baseline hit the existing shutdown watchdog. These samples do not establish
 safe operation for longer play, other levels, larger texture packs, higher
 settings, other GPUs, or fragmented guest memory. A later combined-run
-present-cadence window averaged 66.67 ms per swap; performance at these
-settings is not guaranteed. The instrumented 1x read-watch run also aborted
+present-cadence window averaged 66.67 ms per swap, the 15 FPS at which the test
+launcher held the game until 2026-12-30; performance at these settings is not
+guaranteed. The instrumented 1x read-watch run also aborted
 on the existing indirect-buffer assertion during shutdown; the debugger may
 have affected timing.
 

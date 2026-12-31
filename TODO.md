@@ -386,15 +386,8 @@ them, because `static` checks only draws of meshes that it knows. The picture do
       separate the few meshes that currently look the same to the matching.
 - [ ] **Vulkan.** Move the shaders to `.hlsl` files, generate SPIR-V with hash checks,
       then add the Vulkan path.
-- [ ] **Measure** the cost of matching draws in a release build, without the launcher's
-      frame limit (next item).
-- [ ] **Remove the 15 FPS cap of test runs.** The default options of
-      `Start-GameplayTest.ps1` include `d3d12_present_frame_limiter_fps=30` and
-      `vblank_no_vsync_use_present_limiter`. Together they lower the game's vertical
-      blank to 30 Hz, and the game then runs at 15 FPS on both backends (300 frames
-      in 20 seconds). Without them it runs at its own 30 FPS. Drop them, then remove
-      the notes about the cap from Testing, Graphics settings, Rendering, the native
-      rendering plan and the project survey.
+- [ ] **Measure** the cost of matching draws in a release build. The game paces itself
+      at 30 FPS, so compare the CPU time, not the frame rate.
 
 ### Cleanup
 

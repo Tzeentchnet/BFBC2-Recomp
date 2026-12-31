@@ -496,6 +496,13 @@ try {
         "--resolution_scale=$ResolutionScale"
         "--readback_resolve=$($ReadbackResolve.ToLowerInvariant())"
         "--presenter_present_cadence_log=true"
+        # The game paces itself at 30 FPS, so turn the host limiter off, even if
+        # saved settings enable it. A limit of 30 with
+        # vblank_no_vsync_use_present_limiter would also lower the game's
+        # vertical blank to 30 Hz, which holds the game at 15 FPS.
+        "--no-d3d12_present_frame_limiter"
+        "--no-vblank_no_vsync_use_present_limiter"
+        "--vblank_host_clock_pacing=true"
     )
     if ($SkipCampaignStart) {
         $arguments += "--auto_start_campaign=false"
@@ -511,9 +518,6 @@ try {
     }
     if ($profileEnabled) {
         $arguments += "--no-vsync"
-        $arguments += "--no-d3d12_present_frame_limiter"
-        $arguments += "--no-vblank_no_vsync_use_present_limiter"
-        $arguments += "--vblank_host_clock_pacing=true"
         $arguments += "--bfbc2_measurement_digest=true"
         if ($MeasurementProfile) {
             $arguments += "--bfbc2_measurement_digest_checkpoints=3000,6000,9000"
@@ -528,11 +532,6 @@ try {
         $arguments += "--d3d12_gpu_timestamp_buckets=true"
         $arguments += "--vulkan_gpu_timestamp_buckets=true"
         $arguments += "--native_render_force_resolve_readback_max_length=0"
-    } else {
-        $arguments += "--d3d12_present_frame_limiter=true"
-        $arguments += "--d3d12_present_frame_limiter_fps=30"
-        $arguments += "--vblank_no_vsync_use_present_limiter=true"
-        $arguments += "--vblank_host_clock_pacing=true"
     }
     if ($explicitResolutionScale) {
         $arguments += "--draw_resolution_scale_x=$ResolutionScale"

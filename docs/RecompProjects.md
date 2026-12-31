@@ -181,8 +181,7 @@ BFBC2 now follows the same separation:
   `XenonGameSettings.cfg`, refuses to overwrite an existing override, waits
   for the game process, and removes only an unchanged file that it created.
 - The launcher enables Splash/menu/movie bypass, native-resolution emulation,
-  a 30 FPS presenter limit (which holds the game at 15 FPS), and presenter
-  cadence logging.
+  and presenter cadence logging. The game runs at its own 30 FPS.
 
 BFBC2 still needs an authoritative gameplay-state signal and a scripted
 movement/look verification sequence. Process liveness, loading threads, and
@@ -527,8 +526,9 @@ None of these measurements are from BFBC2.
 ### Applying this to BFBC2
 
 - No valid BFBC2 performance baseline exists yet. The recorded 66.67 ms per
-  swap equals a 15 fps vblank multiple. The launchers default to the
-  `win-amd64-debug` preset.
+  swap is the 15 FPS at which the test launcher
+  [held the game](./Implementation/Testing.md#repeatable-mission-2-test) until
+  2026-12-30. The launchers default to the `win-amd64-debug` preset.
 - [bfbc2_recomp_manifest.toml](../bfbc2_recomp_manifest.toml) enables none of
   the register-as-local code-generation options that the pinned SDK supports
   (`cr_as_local`, `non_volatile_as_local`, and related options).

@@ -147,9 +147,9 @@ The launcher:
 - Requests a shared native draw scale and presenter cadence logging; saved
   per-axis or environment settings can override the scale unless
   `-ResolutionScale` is explicitly supplied.
-- Limits the presenter to 30 FPS. The same options lower the game's vertical
-  blank to 30 Hz, so the game runs at 15 FPS in these tests, not at its own 30
-  ([open item](../../TODO.md#native-renderer)).
+- Turns the host frame limiter off, so the game runs at its own 30 FPS. Until
+  2026-12-30 the launcher set a limit that also lowered the game's vertical blank
+  to 30 Hz, which held these tests at 15 FPS.
 - Waits for the game process and removes only its own unchanged snapshot.
 
 The automatic skip is verified only for `SP_02` and `SP_04`. Other levels,
@@ -357,8 +357,7 @@ broader resize/fullscreen/MSAA and hardware coverage remain manual.
 ## ReGPU R0 measurement profile
 
 Use the opt-in measurement mode for ReGPU-plan baseline and performance runs.
-It does not change the defaults of a normal `Start-GameplayTest.ps1` run, and it
-leaves out that run's presenter limit, so the game keeps its own 30 FPS.
+It does not change the defaults of a normal `Start-GameplayTest.ps1` run.
 
 ```powershell
 .\scripts\Start-GameplayTest.ps1 -MeasurementProfile -GpuBackend d3d12

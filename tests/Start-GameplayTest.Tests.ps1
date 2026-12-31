@@ -220,10 +220,15 @@ Describe "Start-GameplayTest" {
         ($global:bfbc2LauncherTest.LaunchArguments -match "^--draw_resolution_scale_[xy]=").Count |
             Should Be 0
         ($global:bfbc2LauncherTest.LaunchArguments -contains "--readback_resolve=fast") | Should Be $true
-        ($global:bfbc2LauncherTest.LaunchArguments -contains "--d3d12_present_frame_limiter=true") |
+        # A 30 FPS limiter with this vertical-blank option holds the game at 15 FPS.
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--no-d3d12_present_frame_limiter") |
             Should Be $true
         ($global:bfbc2LauncherTest.LaunchArguments -contains `
-            "--vblank_no_vsync_use_present_limiter=true") | Should Be $true
+            "--no-vblank_no_vsync_use_present_limiter") | Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -contains "--vblank_host_clock_pacing=true") |
+            Should Be $true
+        ($global:bfbc2LauncherTest.LaunchArguments -match "^--d3d12_present_frame_limiter").Count |
+            Should Be 0
         ($global:bfbc2LauncherTest.LaunchArguments -contains "--no-vsync") | Should Be $false
         ($global:bfbc2LauncherTest.LaunchArguments -match "^--gpu_backend=").Count | Should Be 0
         ($global:bfbc2LauncherTest.LaunchArguments -match "^--bfbc2_native_render_mode=").Count |

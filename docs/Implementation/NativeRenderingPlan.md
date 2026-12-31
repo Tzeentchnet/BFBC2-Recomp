@@ -382,9 +382,9 @@ Results from the opening view, steady state from command frame 900:
   guest's depth test hides them and the overlay has no emulated depth.
 - Hashing runs on every frame while native rendering is enabled. The census
   interval was exactly 20.0 seconds per 300 command frames both before and
-  after the oracle. That is the 15 FPS to which the
-  [test launcher's options](./Testing.md#repeatable-mission-2-test) hold the
-  game, so it does not bound the hashing cost, which has not been measured.
+  after the oracle. That is the 15 FPS at which the
+  [test launcher](./Testing.md#repeatable-mission-2-test) held the game until
+  2026-12-30, so it does not bound the hashing cost, which has not been measured.
 
 ### Unplaced-match policy
 
