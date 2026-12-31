@@ -450,3 +450,8 @@ Not scheduled. Take these up when the main work above allows it.
       wastes power on a handheld
       ([Known issues](docs/Implementation/KnownIssues.md#title-screen-without-a-frame-limit)).
       Decide first between changing the default of `vsync` and limiting only Splash.
+- [ ] **Multiplayer against local bots.** A prototype on the `bots` branch runs
+      MP_006CQ offline with the campaign's soldiers
+      ([Bots](docs/Implementation/Bots.md)). Next, first half of step 1 of its plan:
+      add patrol orders between the flags to `build_bot_level.py`. In tests, soldiers
+      with such an order walked, and soldiers standing in a flag took it.
