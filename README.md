@@ -10,6 +10,19 @@ This repository contains no game code or assets. You must provide your own
 legally obtained disc image. Extracted assets and generated recompilation output
 are intentionally ignored by Git.
 
+> [!TIP]
+> **Playing with a controller or on a handheld such as the ROG Ally?**
+>
+> - **Controller menu:** hold **RB** and press **Start** to change settings while
+>   you play. **A** chooses, **B** goes back, and **LB** and **RB** change the tab.
+>   [All buttons](docs/SETTINGS.md#with-a-controller)
+> - **Handheld preset:** press **Use handheld preset** on the Graphics tab of
+>   `bfbc2_launcher.exe`. It chooses 1x render scale, automatic AMD FSR upscaling,
+>   and fullscreen. In RecompLauncher, set Render scale to 1x and Upscaling to
+>   automatic instead. It has not been tested on a handheld yet, so
+>   [reports](https://github.com/Tzeentchnet/BFBC2-Recomp/issues) are welcome.
+>   [More about handhelds](docs/SETTINGS.md#handheld-pcs)
+
 ## Play
 
 You need:
@@ -34,8 +47,6 @@ Then install it in one of two ways:
 
 After that you can also start `bfbc2_recomp.exe` directly, for example
 [from Steam or Armoury Crate](docs/Implementation/LauncherAndRuntimeSettings.md#start-without-the-launcher).
-On a handheld such as the ROG Ally, first press **Use handheld preset** on the
-launcher's Graphics tab.
 
 The first start shows a "Preparing shaders" screen, so that the game stutters
 less while you play. This is on by default and works on Direct3D 12 with NVIDIA
