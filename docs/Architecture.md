@@ -10,6 +10,7 @@ Related documents:
 
 - [File formats](./FileFormats.md)
 - [Gameplay and regression testing](./Implementation/Testing.md)
+- [Multiplayer against local bots](./Implementation/Bots.md) (exploration)
 - [Networking](./Networking.md)
 - [Rendering](./Rendering.md)
 - [Xbox 360 recompilation project survey](./RecompProjects.md)
