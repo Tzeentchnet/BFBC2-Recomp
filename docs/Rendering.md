@@ -1,17 +1,18 @@
 # Rendering
 
-Last verified: 2026-12-29
+Last verified: 2026-12-30
 
-This document describes the emulated reference renderer and the first
-BFBC2-specific native diagnostic slice using ReXGlue's
-`NativeGuestOutputRenderer` and native RHI.
+This document describes the normal renderer, which emulates the Xbox 360 GPU
+and is the reference, and BFBC2's own native renderer. The native renderer is a
+diagnostic slice for developers, off by default, that uses ReXGlue's native
+guest-output callbacks and native RHI.
 
 Related documents:
 
 - [Architecture](./Architecture.md)
 - [File formats](./FileFormats.md)
 - [Native rendering vertical-slice plan](./Implementation/NativeRenderingPlan.md)
-- [Open work on ReGPU and the native renderer](../TODO.md)
+- [Open work on upscaling, ReGPU and the native renderer](../TODO.md)
 - [Known issues and investigations](./Implementation/KnownIssues.md)
 - [Graphics settings and resolution scaling](./Implementation/GraphicsSettings.md)
 - [Upscaling with AMD FSR](./Implementation/Upscaling.md)
@@ -44,16 +45,42 @@ ReXGlue Xenos command processor
             host presentation
 ```
 
-The title screen, menus, loading, and unsupported gameplay content continue to
-depend on this path. It remains the visual and guest-state oracle.
+Everything players see comes from this path. It remains the visual and
+guest-state oracle for the optional renderers.
 
-Project-owned code also registers an optional diagnostic renderer controlled
-by `bfbc2_native_render_mode=off|diagnostic|overlay|static`. The default is
-`off`. `overlay` keeps the emulated output and blends the native static
-scene over it at 50% opacity once the frame's scene is ready. It is the
-mode for checking alignment. `diagnostic` replaces the output. `static` is
-the strict mode: it replaces the output only for frames that pass every
-check, and yields the rest to emulation. All three modes currently:
+AMD FSR can upscale its picture (`bfbc2_upscaler`, off by default): FSR 1 on
+both backends, and FSR 3.1 or 4 on D3D12. See
+[Upscaling with AMD FSR](./Implementation/Upscaling.md).
+
+Version 0.3.0 fixed these faults of this path (2026-12-30):
+
+| Fault | Backend |
+| --- | --- |
+| [Shadows that slid with the camera](./Implementation/KnownIssues.md#shadows-that-slide-with-the-camera-fixed) | Both |
+| [Missing or misplaced grass](./Implementation/KnownIssues.md#grass-missing-or-in-the-wrong-places-fixed) | Both |
+| [Blue and black patches in snow and smoke](./Implementation/KnownIssues.md#blue-and-black-patches-in-snow-and-smoke-fixed) | Both |
+| [Missing characters and weapons](./Implementation/KnownIssues.md#missing-models-on-vulkan-fixed) | Vulkan, without `VK_EXT_shader_stencil_export` |
+| [Pink reflections](./Implementation/KnownIssues.md#pink-textures-without-bindless-resources-fixed) | D3D12 on NVIDIA, without bindless resources |
+
+Two optional renderers exist beside it, both only for developers:
+
+- [ReGPU](../TODO.md#regpu), an experimental D3D12 replacement for the Xenos
+  command processor and its backend. It needs its own build and still emulates
+  the Xbox GPU.
+- The native renderer, described next.
+
+### Native renderer
+
+Project-owned code registers the native renderer when
+`bfbc2_native_render_mode` is not `off`, the default. It runs only on D3D12:
+
+| Mode | What it does |
+| --- | --- |
+| `overlay` | Keeps the emulated output and blends the native static scene over it at 50% opacity once the frame's scene is ready. For checking alignment. |
+| `diagnostic` | Replaces the output. |
+| `static` | The strict mode: replaces the output only for frames that pass every check, and yields the rest to emulation. |
+
+In all three modes, the renderer currently:
 
 - Accepts only the verified `Game.xex` SHA-256
   `d42a913aeb1ae6ff1251d7b4913c8bba046426912a8a9c058f43bd0ec8d27b31`.
@@ -77,8 +104,10 @@ check, and yields the rest to emulation. All three modes currently:
   depth mapping between passes and individual objects. The `c188-c195` block
   belongs to particle shaders. It decodes only in the first gameplay frames and
   is a fallback.
-- Reconstructs 285 SP_02 rigid instances from three static groups using
-  16 unique meshes.
+- Reconstructs 285 of the 1,941 static placements in SP_02, from three static
+  groups, using 16 unique meshes. For the other 1,656 it finds no mesh; the
+  cause is [open](../TODO.md#native-renderer). The level is chosen at
+  startup, and the scene does not follow the game to another one.
 - Measures draw coverage. Guest draws are matched to placed meshes by a hash
   of their index data, and to placements by world transform. Each snapshot
   records which placements the guest drew in its main color pass.
@@ -87,35 +116,47 @@ check, and yields the rest to emulation. All three modes currently:
   unplaced draws of them are ambiguous rather than unresolved. See
   [draw-coverage results](./Implementation/NativeRenderingPlan.md#draw-coverage-results).
 - Draws the supported scene on D3D12 with indexed geometry, a D32 depth
-  target, BC1/BC2/BC3 diffuse textures, and explicit diagnostic fallbacks.
+  target, BC1/BC2/BC3 textures, two decoded
+  [layered wall materials](./Implementation/NativeRenderingPlan.md#layered-material-rendering),
+  and a checkerboard for materials it cannot resolve.
 - Preserves the complete emulated draw stream. No emulated pass is suppressed.
 - Yields on unsupported backends; Vulkan parity is not implemented.
 
 When the current frame's snapshot has a camera and the static meshes are
-resident, the diagnostic renderer clears and replaces the guest output with
-its native static scene. A snapshot from another frame is ignored.
-Before that point it draws only its diagnostic marker over the emulated
-output. It is a bring-up tool, not a complete gameplay renderer.
+resident, `diagnostic` clears and replaces the guest output with its native
+static scene. A snapshot from another frame is ignored. Before that point it
+shows an opaque marker, which hides the emulated picture. It is a bring-up tool,
+not a complete gameplay renderer.
 
 `static` replaces the output only when the frame has this command frame's
 snapshot and a main-pass camera, its main-pass coverage is resolved, at
 least one placement was drawn, every placed draw agrees with the native
-clip transform, and the assets are resident. It then draws only the
-main-pass placements. Every other frame yields to emulation and is counted
-under one reason in `[NativeStatic]` log lines. In SP_02, every frame from
-command frame 793 was native. See
-[strict static mode results](./Implementation/NativeRenderingPlan.md#strict-static-mode-results).
-Substitute materials do not yet reject a frame.
+clip transform, the assets are resident, and no placement needs a substitute
+material. It then draws only the main-pass placements. Every other frame yields
+to emulation and is counted under one reason in `[NativeStatic]` log lines.
 
-The validated SP_02 material census is 23 textured, 15 depth-only, and 7
-explicit fallback subset definitions. Nine unique diffuse textures back the
-23 textured definitions. A 1280x720 smoke run produced 492 color draws:
-259 sampled a native texture, 233 used diagnostic fallback color, and 283
-per-instance depth-only duplicates were skipped.
+In SP_02, no frame passes today. All checks but the last pass from command
+frame 793, and then the materials that are not decoded yet reject every frame.
+With `-AllowSubstituteMaterials`, which skips that check, the frames from 792 or
+797 on were native. See
+[strict static mode results](./Implementation/NativeRenderingPlan.md#strict-static-mode-results)
+and [material gate results](./Implementation/NativeRenderingPlan.md#material-gate-results).
 
-The deterministic campaign test reaches rendered, controllable gameplay in
-SP_01 and the SP_02 opening. The latter runs in a window and automatically
-skips the recognized opening without disabling later cutscenes.
+The 16 SP_02 meshes have 45 unique material subsets, which use 12 textures:
+
+| Subsets | Drawn as |
+| --- | --- |
+| 8 | One color texture |
+| 5 | Decoded layered material |
+| 10 | Only the base layer of a layered material that is not decoded |
+| 7 | Checkerboard, because the material could not be resolved |
+| 15 | Nothing; they only write depth |
+
+A 1280x720 `diagnostic` run on 2026-11-02 produced 492 color draws: 133 with a
+decoded layered material, 179 with one texture, and 180 with the checkerboard.
+
+The direct campaign start loads SP_01 to SP_04. The recognized openings of SP_02
+and SP_04 can be skipped without disabling later cutscenes.
 
 The `gpu_backend` setting accepts `auto`, `d3d12`, or `vulkan`. On Windows,
 `auto` prefers D3D12 and falls back to another compiled backend if setup fails.
@@ -126,12 +167,12 @@ high-performance DXGI adapter path.
 
 The native diagnostic slice is not currently a performance optimization. It
 runs after the full emulated Xenos stream and adds native decode, upload, and
-draw work. A sampled diagnostic cadence of roughly 67 ms per presentation is
-not an isolated renderer benchmark and must not be interpreted as a native
-speedup. Performance gains become plausible only after visual and guest-state
-parity allow selected emulated passes to be suppressed. Fixed-frame paired
-measurements are required before making that change or claiming an
-improvement.
+draw work. The roughly 67 ms per presentation seen in diagnostic runs say nothing
+about its cost: they match the 15 FPS to which the default options of
+`Start-GameplayTest.ps1` [limit the game](../TODO.md#native-renderer). Performance
+gains become plausible only after visual and guest-state parity allow selected
+emulated passes to be suppressed. Fixed-frame paired measurements are required
+before making that change or claiming an improvement.
 
 ### Optional texture overrides
 
@@ -146,6 +187,11 @@ defects. See
 matching restrictions, tests, and setup.
 
 ## Mission-2 rendering investigation
+
+This section records an investigation from before the
+[fixes in version 0.3.0](#current-paths). It is not known whether one of them also
+removed these symptoms, so they are still listed under
+[Known issues](./Implementation/KnownIssues.md#intermittent-mission-2-rendering-defects).
 
 The user reports transparency problems, a missing first-person weapon, a
 pixelated XM8 collectible, black regions of the viewport, and poor overall
@@ -209,10 +255,11 @@ alias regression caused the XM8 corruption. The reported visual defects
 remain open.
 
 Single D3D12 comparisons using `fast` versus `full` resolve readback and tiled
-versus untiled shared memory did not establish a cause. The launcher exposes
-these options for controlled comparisons without changing the saved game
-settings. Its D3D12-only fuzzy-alpha option changes alpha-test comparisons
-within an epsilon of `0.001`; it is not a general alpha-blending fix.
+versus untiled shared memory did not establish a cause.
+`Start-GameplayTest.ps1` exposes these options for controlled comparisons without
+changing the saved game settings. Its D3D12-only fuzzy-alpha option changes
+alpha-test comparisons within an epsilon of `0.001`; it is not a general
+alpha-blending fix.
 `-RefreshSharedMemoryEachFrame` is another opt-in comparison. One earlier
 refresh run showed a correct popup and weapon, while a subsequent default run
 showed a correct popup but missing weapon body. These single observations do
@@ -245,8 +292,13 @@ identify a supported scene and reproduce it correctly.
 
 ## Native guest-output interface
 
-ReXGlue invokes a registered renderer with
-`NativeGuestOutputRenderContext`:
+The pinned SDK offers two callbacks. `SetNativeGuestOutputRenderer` registers a
+renderer that can replace a frame; `diagnostic` and `static` use it.
+`SetNativeGuestOutputPostProcessor` registers one that draws over the finished
+emulated frame; `overlay` uses it, and
+`RequestNativeGuestOutputPostProcess` turns it on.
+
+Both receive a `NativeGuestOutputRenderContext`:
 
 | Field | Meaning |
 | --- | --- |
@@ -257,7 +309,7 @@ ReXGlue invokes a registered renderer with
 | `nrhi::Cmd` | Frame-scoped command recorder |
 | Guest-output texture | Presenter-owned destination |
 
-The callback returns:
+A renderer returns:
 
 - `true` when it produced the frame.
 - `false` when ReXGlue should use or retain emulated output.
@@ -299,6 +351,12 @@ BFBC2 pins the exact ReXGlue SDK revision used by the surveyed Skate 3 Recomp
 source. The reusable native-output callback, RHI, D3D12 shader-bytecode cache,
 Vulkan support, presenter cadence diagnostics, and emulated-pass suppression
 infrastructure are already available.
+
+The project decided on 2026-12-29 to
+[leave this fork](./UpstreamNotes.md#leaving-the-skate-fork). The official SDK
+v0.16.1 has neither the native-output callbacks nor the RHI, so the native
+renderer cannot move there as it is; see
+[open work](../TODO.md#move-to-the-official-sdk).
 
 Skate's project-owned renderer is a title-specific capture and reconstruction
 layer:
@@ -380,15 +438,18 @@ The asset decoder should consume the neutral structures described in
 Project-owned startup now:
 
 1. Construct a BFBC2 renderer after runtime paths are known.
-2. Register its callback with `SetNativeGuestOutputRenderer`.
+2. Register its callback for the chosen mode, as
+   [above](#native-guest-output-interface).
 3. Keep renderer state in the callback's `user_data`.
 4. Unregister before destroying resources.
 5. Yield with `false` whenever the current state is unsupported.
 
 Registration is default-off and revision checked. Callback unregistration
 happens while `user_data` is still valid. The SDK does not wait for callbacks
-that loaded the renderer before removal. BFBC2 serializes those callbacks only
-partially, through its render mutex; see finding 7 in the
+that loaded the renderer before removal, so BFBC2 does: `Shutdown` takes the
+render mutex and turns the mode off before it releases anything, and a later
+callback yields. Closing the window in `static` mode has not been tested since
+that change; see finding 7 in the
 [renderer audit](./Implementation/NativeRenderingPlan.md#findings).
 
 Do not store frame-scoped `nrhi::Cmd` pointers or presenter-owned texture
@@ -482,6 +543,12 @@ shader translator:
 Xenon shader microcode can remain an emulated-reference input. Translating all
 microcode is not required for the first native scene.
 
+For rigid static meshes, the references are resolved, and `static` falls back when a
+material is unsupported. Single color textures and two layered wall families are
+done; the layered ones were decoded by hand from their pixel shaders. That work grows
+with every prop, so the choice between more hand decoding and translating the game's
+pixel shaders is [open](../TODO.md#native-renderer).
+
 ## Coordinate and geometry validation
 
 The world is right-handed with Y up, and front faces are counter-clockwise; see
@@ -509,7 +576,9 @@ Status: implemented for the supported SP_02 diagnostic slice.
 
 ### Phase 1: content cache
 
-Status: initial rigid-mesh and BC-texture slice implemented.
+Status: implemented for rigid meshes and BC1 to BC3 textures. All 1,832 rigid
+meshes on the disc decode. RGB565 textures and the eviction of GPU resources are
+missing.
 
 - Integrate read-only FbRB/DBX indexing.
 - Decode one rigid MeshData asset.
@@ -519,7 +588,7 @@ Status: initial rigid-mesh and BC-texture slice implemented.
 
 ### Phase 2: native diagnostic overlay
 
-Status: implemented on D3D12; Vulkan remains pending.
+Status: implemented on D3D12 as the `overlay` mode; Vulkan remains pending.
 
 - Register a renderer that copies or annotates emulated output.
 - Exercise guest-output state transitions.
@@ -528,9 +597,10 @@ Status: implemented on D3D12; Vulkan remains pending.
 
 ### Phase 3: static scene
 
-Status: partially implemented for 285 SP_02 rigid instances. Depth and
-conservative diffuse materials are active; culling, lighting, terrain, and
-most placements remain pending.
+Status: partially implemented for 285 of 1,941 SP_02 placements. Depth between
+native objects, single color textures and two layered materials work. Culling,
+lighting, most layered materials and most placements remain pending, and so does
+hiding native objects behind the game's own.
 
 - Reconstruct camera and static instance transforms.
 - Draw unlit rigid meshes.
@@ -622,5 +692,7 @@ Before calling the renderer "native":
 
 The current diagnostic slice meets the callback and first real-scene criteria
 on D3D12, but not Vulkan parity, general scene coverage, live hybrid UI, or
-native/emulated visual parity. It must not yet be described as a replacement
+native/emulated visual parity. The live switch exists only for the `overlay`
+layer, with F7 in a [survey session](./Implementation/Testing.md#survey-session);
+the mode itself is chosen at startup. It must not yet be described as a replacement
 renderer, and emulated-pass suppression remains disabled.

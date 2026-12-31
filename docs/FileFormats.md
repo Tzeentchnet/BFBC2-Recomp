@@ -469,7 +469,7 @@ for each level from offset 32 (**Reported**).
 | 1 | 35 | BC2 | Color with cutouts |
 | 2 | 1,494 | BC3 | Color with alpha |
 | 3 | 234 | BC4: the alpha half of BC3 alone | Occlusion, specular, terrain masks |
-| 5 | 70 | RGB565, red in the high bits | Packed masks |
+| 5 | 70 | RGB565, red in the high bits | Packed masks, and some color such as `SP02_CliffFace_01_C` |
 | 9 | 27 | 32-bit A, R, G, B | Interface |
 | 10 | 276 | 8-bit, one channel | Fonts, noise |
 | 13 | 3 | Four half floats | Sky cube map |

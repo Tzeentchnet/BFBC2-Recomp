@@ -181,7 +181,8 @@ BFBC2 now follows the same separation:
   `XenonGameSettings.cfg`, refuses to overwrite an existing override, waits
   for the game process, and removes only an unchanged file that it created.
 - The launcher enables Splash/menu/movie bypass, native-resolution emulation,
-  30 FPS pacing, and presenter cadence logging.
+  a 30 FPS presenter limit (which holds the game at 15 FPS), and presenter
+  cadence logging.
 
 BFBC2 still needs an authoritative gameplay-state signal and a scripted
 movement/look verification sequence. Process liveness, loading threads, and
@@ -441,13 +442,14 @@ default production backend.
   default provisionally; one bounded SP_01 sequence used 169-171 MiB of
   ordinary textures with no eviction, which is not a streaming budget study.
 - **Coverage.** Proven on Forza Motorsport 2, Forza Motorsport 4, and PGR4.
-  FH1 now proves ReXGlue hosting, but no Frostbite title has been tested.
-- **Pinned SDK gap.** BFBC2's `IGraphicsSystem` exposes only lifecycle methods.
-  Its video exports and `ReXApp` cast injected systems to the concrete
-  ReXGlue `GraphicsSystem`. FH1 uses a newer GPU-plugin ABI whose interface
-  includes ring, interrupt, and shader-storage operations. BFBC2 must port the
-  minimum abstraction changes or build an equivalent in-tree adapter; the
-  current object cannot safely be swapped.
+  FH1 now proves ReXGlue hosting. BFBC2 has since run on it too, in
+  [SP_01 and SP_02](../TODO.md#regpu).
+- **Pinned SDK gap (closed).** The SDK's `IGraphicsSystem` exposed only lifecycle
+  methods, and its video exports and `ReXApp` cast injected systems to the
+  concrete ReXGlue `GraphicsSystem`. FH1 uses a newer GPU-plugin ABI whose
+  interface includes ring, interrupt, and shader-storage operations. BFBC2 now has
+  a [patch](./UpstreamNotes.md#graphics-system-abstraction) that adds them and
+  removes the casts.
 - **Physical-memory path.** FH1 could not provide ReGPU a file-mapping handle,
   so it used the existing mapped address when possible and otherwise copied.
   BFBC2 should begin with the safe copy path and measure before attempting
@@ -646,13 +648,13 @@ generation are separate features.
   The Vulkan native RHI requires SPIR-V. Its static-scene reconstruction is
   still incomplete and does not draw terrain, characters, or dynamic objects;
   see the [current TODO](../TODO.md#native-renderer).
-- `RuntimeConfig::graphics` and `OnPreSetup` provide an injection point, but
-  the pinned SDK's [video exports](../third_party/rexglue-sdk/src/kernel/xboxkrnl/xboxkrnl_video.cpp)
-  cast the injected object to the concrete emulated `GraphicsSystem` for
-  interrupt and ring-buffer calls. An unrelated `IGraphicsSystem` is therefore
-  not a safe drop-in replacement. The abstraction or those call paths must be
-  adapted, and guest-visible fences, callbacks, vblank, resolves, readbacks,
-  memory exports, and Splash-to-Game ring-buffer handoff must be preserved.
+- `RuntimeConfig::graphics` and `OnPreSetup` provide an injection point. With
+  [our patch](./UpstreamNotes.md#graphics-system-abstraction), the pinned SDK's
+  [video exports](../third_party/rexglue-sdk/src/kernel/xboxkrnl/xboxkrnl_video.cpp)
+  no longer cast the injected object to the concrete emulated `GraphicsSystem`,
+  so another `IGraphicsSystem` can replace it. It must still preserve guest-visible
+  fences, callbacks, vblank, resolves, readbacks, memory exports, and the
+  Splash-to-Game ring-buffer handoff.
   Izuna also patches its SDK; replacing BFBC2's fork wholesale would lose or
   conflict with project-specific fixes.
 - BFBC2 already parses a locally extracted SP_02 shader database containing

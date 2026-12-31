@@ -1,6 +1,6 @@
 # BFBC2 Native Rendering Vertical-Slice Plan
 
-Last updated: 2026-11-02
+Last updated: 2026-12-30
 
 > This is the approved implementation plan captured before the native
 > rendering work began. Sections after
@@ -23,6 +23,9 @@ addresses option 4, and after the material gate
 two BuildingBlocks material shaders offline, and
 [layered material rendering](#layered-material-rendering) draws them.
 
+The status table and the findings were checked against the code again on
+2026-12-30. Open work is in the [TODO list](../../TODO.md#native-renderer).
+
 The format, DBX, MeshData, texture, and content-store layers are bounded and
 covered by focused tests. The largest gaps are in frame capture and frame
 classification. Those layers diverged from this plan, and that divergence is
@@ -32,17 +35,17 @@ the source of most of the risks below.
 
 | # | Todo | Status | Notes |
 | --- | --- | --- | --- |
-| 1 | Contracts and capture criteria | Mostly done | `Game.xex` SHA-256 check exists. Modes are `off`, `diagnostic`, `overlay`, and `static`. `static` classifies every frame and yields with one of eight stable reasons. Level identity is inferred from coverage, not observed. |
+| 1 | Contracts and capture criteria | Mostly done | `Game.xex` SHA-256 check exists. Modes are `off`, `diagnostic`, `overlay`, and `static`. `static` classifies every frame and yields with one of nine stable reasons. Level identity is inferred from coverage, not observed. |
 | 2 | External provenance | Partial | Code derives from `mathewsbinny/bfbc2-tool-suite` (MIT, recorded in `THIRD_PARTY_NOTICES.txt`), which this plan did not anticipate. The upstream origin of its Xenon untile algorithm is unverified. |
 | 3 | Emulated SP_02 baseline | Mostly done | The draw observer reports render-target, viewport, shader, and index-buffer identity. An opt-in per-pass census and a one-frame constant dump identify the main-scene, shadow, half-resolution, and post passes and the camera layout. Resolve and texture-fetch identity are not captured. |
 | 4 | Diagnostic launch mode | Done | `Start-NativeRenderingTest.ps1`, with launcher tests for explicit opt-in and invalid modes. |
 | 5 | Lifecycle shell | Done (D3D12) | Registration, unregistration with callback drain, and output transitions. The diagnostic pattern replaces, rather than overlays, the output. |
 | 6 | Frame capture and publication | Deviated | Snapshots are published at a command-processor swap that is ordered with draws. The camera comes from the main-scene pass's per-object constants `c0-c12` (vegetation shaders, see the [correction](#layout-names-corrected-2026-12-29)). Static instances still come from level DBX data rather than Frostbite hooks. See findings 3-5. |
 | 7 | Runtime format core | Done | FbRB, DBX, and gzip layers in flat `src/bfbc2_*` files rather than `src/formats/`. |
-| 8 | Static asset subset | Partial | Every rigid MeshData resource, with the vertex layouts that the shader databases declare, and BC1/BC2/BC3 textures. |
+| 8 | Static asset subset | Partial | Every rigid MeshData resource, with the vertex layouts that the shader databases declare, and BC1/BC2/BC3 textures. RGB565 textures, such as the cliff faces, are missing. 285 of the 1,941 static placements in SP_02 have a mesh; why the others do not is open. |
 | 9 | Fence-gated content store | Mostly done | Bounded workers, versioned derived cache, and decoded/archive eviction. GPU resources are never evicted. See finding 6. |
 | 10 | D3D12 static slice | Partial | `static` draws only the placements the guest drew in its main pass, and yields any frame with an unresolved required placement or a substitute or layered material (`substitute-material`). Two decoded BuildingBlocks layered materials are rendered; the other layered props are not, so no strict SP_02 frame is native. |
-| 11 | Fallback, diagnostics, A/B | Started | An `overlay` mode blends the native scene over the emulated output. Per-frame draw coverage and clip agreement are logged. `static` counts yields per reason and the longest native streak. The opt-in `bfbc2_native_render_allow_substitute_materials` relaxation renders substitute frames anyway and counts them as `substituted`. Unresolved materials are logged with their candidate textures. There is still no live toggle or paired capture. |
+| 11 | Fallback, diagnostics, A/B | Started | An `overlay` mode blends the native scene over the emulated output. Per-frame draw coverage and clip agreement are logged. `static` counts yields per reason and the longest native streak. The opt-in `bfbc2_native_render_allow_substitute_materials` relaxation renders substitute frames anyway and counts them as `substituted`. Unresolved materials are logged with their candidate textures. In a [survey session](./Testing.md#survey-session), F7 switches the overlay layer live and F8 captures one view with and without it. The mode itself is chosen at startup. |
 | 12 | Vulkan parity | Not started | HLSL is embedded as strings; no SPIR-V generation. |
 | 13 | Validation and documentation | Partial | Format and store unit tests exist. Camera decoding, main-pass selection, draw coverage, and the strict frame classifier have unit tests. Renderer tests cover only mode parsing, and nothing tests the observer-to-snapshot path except smoke runs. |
 | 14 | Measurement and optimization | Not started | Correctly deferred. |
@@ -134,7 +137,7 @@ beyond this vertical slice.
 6. **Transient failures become terminal.** `kQueueFull` and `kStopped` in
    `CommitStaticMeshes` and the per-frame mesh census set
    `static_render_failed` permanently. The plan treats queue pressure as
-   retryable. It is latent today (25 assets, 256-entry queue).
+   retryable. It is latent today (28 assets, 256-entry queue).
 7. **Resolved in BFBC2: unregistration does not drain in-flight callbacks.**
    `SetNativeGuestOutputRenderer(nullptr, ...)` only swaps two atomics; it does
    not wait for a presenter callback that already loaded the renderer
@@ -379,8 +382,9 @@ Results from the opening view, steady state from command frame 900:
   guest's depth test hides them and the overlay has no emulated depth.
 - Hashing runs on every frame while native rendering is enabled. The census
   interval was exactly 20.0 seconds per 300 command frames both before and
-  after the oracle. That looks like a frame cap, so it does not bound the
-  hashing cost, which has not been measured.
+  after the oracle. That is the 15 FPS to which the
+  [test launcher's options](./Testing.md#repeatable-mission-2-test) hold the
+  game, so it does not bound the hashing cost, which has not been measured.
 
 ### Unplaced-match policy
 
@@ -404,8 +408,8 @@ weakest case; they could be single-subset meshes or a LOD that draws only
 one quad.
 
 Policy: at startup, every MeshData resource in the level archive (657 in
-SP_02, 30 of which do not parse) is hashed per subset. A placed signature
-that occurs in another mesh, placed or not, is marked
+SP_02; until 2026-12-29, 30 of them did not parse) is hashed per subset. A
+placed signature that occurs in another mesh, placed or not, is marked
 `StaticDrawSignature::shared` (6 of 99 in SP_02, on 10 subsets). An unplaced
 main-pass match with a shared signature counts as
 `StaticCoverage::main_ambiguous_draws` and does not block
@@ -415,9 +419,9 @@ resolved.
 
 Limits: a placed match of a shared signature still counts as covering that
 placement, even if the draw came from another mesh at the same transform.
-The 30 unparsed resources and meshes outside the level archive are not
-checked for sharing. Hashing vertex data would remove both limits but needs
-vertex-fetch addresses from an SDK observer change.
+Meshes outside the level archive are not checked for sharing. Hashing vertex
+data would remove both limits but needs vertex-fetch addresses from an SDK
+observer change.
 
 ### Strict static mode results
 
@@ -590,8 +594,9 @@ The two decoded BuildingBlocks families are rendered natively since
   name the same texture in every program and resolve to one `XenonTexture`.
   Anything else stays a layered substitute.
 - **Mesh.** `StaticMeshVertex::texcoord1` is the offset-20 set of the 32-byte
-  layout. The native content cache is now version 2 (7 floats per vertex);
-  version 1 files are removed and decoded again on first use.
+  layout. This raised the native content cache to version 2 (7 floats per vertex).
+  It is version 3 since 2026-12-29, when the decoder began to use the declared
+  vertex layouts. Older files are removed and decoded again on first use.
 - **Renderer.** The texture table is 4 wide (guest slots 1-4 at `t0-t3`, the
   white fallback in unused entries). `MaterialConstants` carries the eye
   position (from the inverse of the guest view), the model, and the output

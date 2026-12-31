@@ -144,16 +144,19 @@ The launcher:
   `-DisableMnkMode` is present.
 - Preserves scalar floating-point subnormals, independently of saved runtime
   configuration.
-- Requests a shared native draw scale with 30 FPS pacing and presenter
-  cadence logging; saved per-axis or environment settings can override the
-  scale unless `-ResolutionScale` is explicitly supplied.
+- Requests a shared native draw scale and presenter cadence logging; saved
+  per-axis or environment settings can override the scale unless
+  `-ResolutionScale` is explicitly supplied.
+- Limits the presenter to 30 FPS. The same options lower the game's vertical
+  blank to 30 Hz, so the game runs at 15 FPS in these tests, not at its own 30
+  ([open item](../../TODO.md#native-renderer)).
 - Waits for the game process and removes only its own unchanged snapshot.
 
-The automatic skip is verified only for `SP_02`. Other levels, including the
-default `SP_01`, retain their intros and produce a warning. Use `-KeepIntro` to
-preserve the mission-2 intro, or `-TraceIntro` to log cutscene/input events. The
-launcher preserves any movie or cutscene disabling already present in the
-original settings and warns about it. A busy synthetic-input queue or an
+The automatic skip is verified only for `SP_02` and `SP_04`. Other levels,
+including the default `SP_01`, retain their intros and produce a warning. Use
+`-KeepIntro` to preserve the intro, or `-TraceIntro` to log cutscene/input
+events. The launcher preserves any movie or cutscene disabling already present in
+the original settings and warns about it. A busy synthetic-input queue or an
 unconfirmed skip is reported in the run log rather than retried indefinitely.
 
 Close the game normally to let the launcher complete; its default timeout is
@@ -354,7 +357,8 @@ broader resize/fullscreen/MSAA and hardware coverage remain manual.
 ## ReGPU R0 measurement profile
 
 Use the opt-in measurement mode for ReGPU-plan baseline and performance runs.
-It does not change `Start-GameplayTest.ps1`'s normal 30 FPS test defaults.
+It does not change the defaults of a normal `Start-GameplayTest.ps1` run, and it
+leaves out that run's presenter limit, so the game keeps its own 30 FPS.
 
 ```powershell
 .\scripts\Start-GameplayTest.ps1 -MeasurementProfile -GpuBackend d3d12
@@ -625,12 +629,13 @@ path rather than treating the timeout alone as a rendering failure.
 For the current supported corpus, a successful 1280x720 run should report:
 
 - 16 prepared static meshes.
-- 9 GPU textures and 0 texture fallbacks.
+- 12 GPU textures and 0 texture fallbacks.
 - 285 native static instances in 492 color draws.
-- 259 textured draws, 233 diagnostic-fallback draws, and 283 skipped
-  depth-only instance-subsets.
-- The expected SP_02 material census: 23 textured, 15 depth-only, and 7
-  fallback unique subset definitions.
+- 133 decoded layered draws, 179 textured draws, 180 diagnostic-fallback draws,
+  and 283 skipped depth-only instance-subsets.
+- The expected SP_02 material census of 45 unique subset definitions: 23
+  textured (15 of them layered, and 5 of these decoded), 15 depth-only, and 7
+  fallback.
 
 Also verify that the log contains no D3D12 shader, descriptor, resource-state,
 validation, or device-loss errors. The known missing-host-audio-device message
@@ -649,8 +654,8 @@ alignment only on objects that the emulated frame actually shows.
 
 ### Pass census and constant dump
 
-Two opt-in diagnostics support camera and pass identification. Both require
-the native diagnostic mode:
+Two opt-in diagnostics support camera and pass identification. Both work in
+every native mode, and `diagnostic` is the default of this launcher:
 
 ```powershell
 .\scripts\Start-NativeRenderingTest.ps1 `
@@ -720,7 +725,8 @@ frame:
 
 On the 2026-11-02 SP_02 runs, startup logged `indexed 99 subset signatures
 for 285 placements; 6 are shared with other meshes among 657 scanned (30
-unparsed)`. From command frame 900 the steady state was:
+unparsed)`. Since 2026-12-29 all 657 parse, and still 6 are shared. From command
+frame 900 the steady state was:
 
 - About 680 candidate draws hashed. 209 matched a placed mesh and 156 of
   those were placed, covering 102 of 285 placements across all passes.

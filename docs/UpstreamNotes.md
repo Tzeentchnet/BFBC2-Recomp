@@ -1,6 +1,8 @@
 # Upstream graphics and runtime notes
 
-Last assessed: 2026-12-29 (the Skate SDK fork
+Last assessed: 2026-12-30 ([shadow-map layers](#shadow-map-layers-in-tfetch2d),
+[images read by the CPU](#images-that-are-drawn-once-and-read-by-the-cpu), and the
+graphics interfaces of the official SDK v0.16.1); 2026-12-29 (the Skate SDK fork
 [moved 33 commits past the pin](#skate-fork-update-not-adopted) and is
 [to be replaced](#leaving-the-skate-fork); official SDK v0.16.1 and its
 [unreleased changes](#unreleased-changes-after-v0161); filed items); 2026-12-01 (ReGPU pin moved to `f45bc151`; the Skate SDK fork
@@ -212,8 +214,8 @@ the official Vulkan renderer sometimes keeps wrong colours; see
 [First start on Vulkan](./Implementation/OfficialSdk.md#first-start-on-vulkan).
 
 Not compared yet: Linux, longer play and fighting, and sound (muted). The
-official SDK also lacks the fork's FSR and CAS output filters, which the BFBC2
-launcher does not offer.
+official SDK also lacks the fork's FSR and CAS output filters. Players can choose
+FSR since v0.3.0, so [upscaling](./Implementation/Upscaling.md) has to move too.
 
 ### Shadow map layers in tfetch2D
 
@@ -227,6 +229,7 @@ Our build on the fork has a
 | --- | --- |
 | Official SDK v0.16.1 and `main` | `src/gpu/xenos/pipeline/shader/dxbc_translator_fetch.cpp` and `spirv_translator_fetch.cpp` |
 | Xenia `master` and Xenia Canary | `dxbc_shader_translator_fetch.cc` |
+| ReGPU `main` (`f45bc151`, our pin) | `TFetch2D` and `TFetchRaw` in `src/gpu/hlsl.cpp`. Read from the code; its shadows were not tested |
 
 The [build on the official SDK](./Implementation/OfficialSdk.md) uses a prebuilt SDK, so
 it has the defect until a release fixes it or we build the SDK ourselves. Nothing has
@@ -716,13 +719,14 @@ These patches were extracted from an unpublished SDK commit on 2026-11-02;
 see [SDK reproducibility](./Implementation/NativeRenderingPlan.md#sdk-reproducibility).
 None has been checked against current official SDK `development`, the Skate
 fork's head, or [fork PR #23](https://github.com/mchughalex/rexglue-skate3/pull/23).
-Do that before filing anything.
+Do that before filing anything. The two graphics patches were compared with the
+headers of the official v0.16.1 on 2026-12-30; the results are below.
 
 | Patch | Upstream action | Target |
 | --- | --- | --- |
 | Native-render observers | Issue now; PR after the API settles | Skate SDK fork |
 | Primary ring-buffer module handoff | PR | Fork, then official SDK if applicable |
-| Graphics-system abstraction | PR now that ReGPU R4 passed | Fork, then official SDK if applicable |
+| Graphics-system abstraction | PR now that ReGPU R4 passed | Fork; the official SDK has its own interface |
 | VFS longest-prefix symbolic links | PR | Fork, then official SDK if applicable |
 | VFS status codes | PR, adapted | Fork, then official SDK if applicable |
 | VFS full-path alias precedence | Issue first | Fork |
@@ -757,7 +761,13 @@ This is a generic SDK change with no ReGPU types. The ReGPU R4 gate passed:
 two fresh-profile Default -> Splash -> Game sequences replaced the drained
 ring, reached the first SP_01 checkpoint, and completed its save cycle. Rebase
 the fake-system regression and patch against the current fork, then prepare a
-focused PR. Assess the official SDK interface separately before forwarding it.
+focused PR.
+
+The official SDK v0.16.1 does not need it. A module named `rexgpu-<family>-<name>`
+can register its own graphics driver there (`rex/driver_module.h`), and
+`IXenosGraphicsDriver` in `rex/gpu/xenos_graphics_driver.h` has the calls for the
+ring buffer, the read pointer and the GPU registers. The ReGPU adapter has not been
+tried with it.
 
 ### Native-render frame and draw observers
 
@@ -779,10 +789,10 @@ adds three hooks beside `NativeGuestOutputRenderer`:
 It also adds `nrhi::kTexturePlacementAlignment` (512).
 
 Any title-specific renderer built on the native-output interface needs this
-kind of observation, so the use case is generic. That interface exists in the
-Skate fork; whether official SDK has an equivalent was not checked. Open an
-issue on the fork describing the use case before submitting a PR, because
-the API is likely to change:
+kind of observation, so the use case is generic. That interface exists only in the
+Skate fork: the headers of the official SDK v0.16.1 have no guest-output callback,
+draw observer or native RHI. Open an issue on the fork describing the use case
+before submitting a PR, because the API is likely to change:
 
 - The command processor's `counter_` is not a swap ordinal. In SP_02 it
   advanced by 3 per command swap, so the observation does not expose it.

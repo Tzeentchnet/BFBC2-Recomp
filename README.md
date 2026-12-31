@@ -216,7 +216,7 @@ Further reasons:
 - [In-game settings](docs/SETTINGS.md), explained with pictures
 - [Launcher and in-game settings](docs/Implementation/LauncherAndRuntimeSettings.md)
 - [Local PC texture overrides](docs/Implementation/TextureOverrides.md)
-- [Open work on the optional renderers](TODO.md)
+- [Open work on upscaling and the optional renderers](TODO.md)
 - [Known issues](docs/Implementation/KnownIssues.md)
 - [Reverse-engineering notes](docs/Implementation/ResearchNotes.md)
 - [Architecture](docs/Architecture.md) | [Rendering](docs/Rendering.md) |

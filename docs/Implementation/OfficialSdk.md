@@ -102,12 +102,21 @@ Still only in the build on the fork:
   [only the first layer of the shadow map](../UpstreamNotes.md#shadow-map-layers-in-tfetch2d).
 - Correct grass. It needs
   [a change in the SDK](../UpstreamNotes.md#images-that-are-drawn-once-and-read-by-the-cpu).
+- [Upscaling with AMD FSR](./Upscaling.md). It needs two SDK patches, which cannot be
+  applied to a prebuilt SDK.
+- Correct reflections on NVIDIA graphics cards
+  [without bindless resources](./KnownIssues.md#pink-textures-without-bindless-resources-fixed).
+  The source of v0.16.1 has no such fix; this was not tested. By its source, the
+  official SDK is free of two other faults that the fork had:
+  [missing models on Vulkan](./KnownIssues.md#missing-models-on-vulkan-fixed) and
+  [patches in snow and smoke](./KnownIssues.md#blue-and-black-patches-in-snow-and-smoke-fixed).
 - The launcher does not build here yet, and there is no release package.
 - The in-game settings menu on Escape, the session report in the log, and the
   shader preparation at the first start.
 - Texture overrides, the FPS counter and `audio_device_sample_frames`. Their
   options are ignored with a line in the log.
-- The test automation, the native renderer and ReGPU.
+- The test automation, the native renderer and ReGPU. What the two renderers need is
+  in the [TODO list](../../TODO.md#move-to-the-official-sdk).
 
 ### First start on Vulkan
 

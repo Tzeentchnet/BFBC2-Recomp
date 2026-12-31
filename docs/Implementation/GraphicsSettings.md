@@ -25,9 +25,14 @@ scaling:
 ```
 
 Close one run before starting the next. The launcher reports its log path and
-starts windowed with 30 FPS pacing; `-TimeoutSeconds 1800` permits a longer
-manual session. Omit `-DisableTextureOverrides` in **both** runs to compare
-with a local texture pack enabled instead.
+starts windowed; `-TimeoutSeconds 1800` permits a longer manual session. Omit
+`-DisableTextureOverrides` in **both** runs to compare with a local texture pack
+enabled instead.
+
+Compare only the pictures of these runs, not their speed. The launcher's default
+options hold the game at 15 FPS
+([open item](../../TODO.md#native-renderer)). For speed, use the
+[performance profile](./Testing.md#60-second-resolution-performance-profile).
 
 The scale is per dimension, so 3x may require roughly nine times as many
 pixels for scaled targets. It is not a guarantee that every render target or

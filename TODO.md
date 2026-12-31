@@ -3,17 +3,19 @@
 Last updated: 2026-12-30
 
 Open work on upscaling and on the two optional renderers. All of them are off by
-default, so nothing here affects normal play:
+default, so nothing here affects normal play. Players can turn on upscaling; the two
+renderers are for developers:
 
 - [Upscaling](#upscaling) with AMD FSR in the normal renderer
 - [ReGPU](#regpu), an experimental Direct3D 12 replacement for the emulated
   graphics path
 - [Native renderer](#native-renderer), which draws the game's scene itself instead
   of emulating the Xbox GPU
+- [Move to the official SDK](#move-to-the-official-sdk), which concerns all three
 
-Other defects in the normal renderer are in
+Defects in the normal renderer are in
 [Known issues](docs/Implementation/KnownIssues.md). Do not attribute them to
-either track.
+upscaling or to either optional renderer.
 
 When an item is done, delete it here and record the result in the document that
 covers the subject. This file replaces three older ones. Their finished steps, run
@@ -30,11 +32,12 @@ FSR 1, 3.1 and 4 work in the normal renderer; see
 - [ ] **Test FSR 4** on a Radeon RX 9000, an RX 6000 or 7000, and a processor that
       gets the lightweight model. Each needs a mission, with the version from the
       `Upscaler:` line of the log. The development PC can only run FSR 3.1.
-- [ ] **FSR 3.1 and 4 on Vulkan.** AMD's SDK 2.4 supports it. It needs the jitter,
-      the output target and the object motion in the Vulkan command processor.
-- [ ] Move the two SDK patches to the [official SDK](docs/Implementation/OfficialSdk.md)
-      before that build replaces this one.
-- [ ] Play all missions with it, and look for frames that are not upscaled, for
+- [ ] **FSR 3.1 and 4 on Vulkan.** AMD's SDK 2.4 supports it from Vulkan 1.2, with
+      `amd_fidelityfx_loader_vk.dll`, `amd_fidelityfx_upscaler_vk.dll` and the header
+      `ffx_api_vk.h`. `cmake/bfbc2_fidelityfx.cmake` fetches only the D3D12 files.
+      It also needs the jitter, the output target and the object motion in the Vulkan
+      command processor.
+- [ ] Play all missions with FSR 3.1, and look for frames that are not upscaled, for
       objects that leave trails, and for wrong motion after a camera cut.
 
 ## ReGPU
@@ -51,10 +54,15 @@ FSR 1, 3.1 and 4 work in the normal renderer; see
   to send upstream is in
   [Upstream notes](docs/UpstreamNotes.md#regpu-integration-upstream-candidates).
 - The game starts, reaches and saves the first SP_01 checkpoint, plays SP_02, and
-  closes cleanly.
+  closes cleanly. The last recorded run is from 2026-12-01.
 - The game paces itself at 30 FPS, so at 1x and 2x resolution ReGPU and the normal
   renderer are equally fast. At 4x, ReGPU held 30.0 FPS and the normal renderer
-  20.0 FPS (RTX 5070, 2026-11-04).
+  20.0 FPS (RTX 5070, 2026-11-04, RelWithDebInfo). A release build of the normal
+  renderer reached 26.6 to 26.7 FPS at 4x in another test on 2026-12-29, so the lead
+  is probably smaller now. Measure it again in [R6](#r6-performance).
+- The normal renderer had wrong shadows, grass, smoke and snow until 2026-12-30
+  ([Known issues](docs/Implementation/KnownIssues.md#shadows-that-slide-with-the-camera-fixed)).
+  Older comparisons with it do not show what is correct in these places.
 
 The work is split into phases, and other documents use their names:
 
@@ -101,11 +109,16 @@ The work is split into phases, and other documents use their names:
 
 ### R0: finish the reference measurements
 
-These block R5.
+These block R5. Use a build with the renderer fixes of 2026-12-30, because pictures
+and counts from before them are outdated.
 
+- [ ] Build ReGPU again and repeat the
+      [lifecycle test](docs/Implementation/Testing.md#regpu-lifecycle). The SDK
+      patches have changed since its last run.
 - [ ] Capture the full-screen resolve sequence, fences, queries, and CPU reads of
       resolved memory on the normal renderer. Start from
-      `-TraceGpuFrameAfterIntroSeconds`.
+      `-TraceGpuFrameAfterIntroSeconds`. One such read is known: the
+      [grass masks](docs/Implementation/ResearchNotes.md#grass).
 - [ ] Replace the single hash in the measurement digest with separate fields that
       leave out allocation addresses. The current guest-state and frame hashes
       differed in all five runs on each backend.
@@ -119,13 +132,26 @@ These block R5.
 - [ ] On both D3D12 and Vulkan with the normal renderer: launch, open and close the
       overlays, close the window, and confirm a clean exit without an abort report.
       The scripted launches kill the process at the timeout, so they do not test
-      this.
+      this. Some closes are known to log errors
+      ([Test-window shutdown](docs/Implementation/KnownIssues.md#test-window-shutdown)).
 
 ### R5: correct rendering
 
-- [ ] Run every shader of SP_02's `Levels/SP_02/shaders/Single.res` through ReGPU's
-      translator and record the cause of every failure. Repeat for each further
-      level.
+- [ ] Run the shaders of the other levels through ReGPU's translator
+      (`Start-ReGPUPrewarm.ps1 -AllLevels`) and record the cause of every failure.
+      All 1,778 shaders of SP_01 and 2,727 of SP_02 compile (2026-12-01).
+- [ ] **Shadows.** At the current pin, `TFetch2D` in ReGPU's `src/gpu/hlsl.cpp`
+      ignores the third coordinate, which selects one of the three
+      [shadow-map layers](docs/FileFormats.md#shadow-maps). Shadows should therefore
+      slide with the camera, as they did in the normal renderer. This was read from
+      the code, not tested. The fix belongs upstream too.
+- [ ] **Grass.** The CPU reads grass masks that the GPU draws. ReGPU does not write
+      them back to guest memory, and `bfbc2_undergrowth.cpp`, which waits for them,
+      does nothing without ReXGlue's command processor. Compare the start of SP_01
+      with the normal renderer. This was also read from the code.
+- [ ] **Smoke and snow.** Repeat the comparison in SP_02. The earlier one used the
+      normal renderer's wrong
+      [blending](docs/Implementation/KnownIssues.md#blue-and-black-patches-in-snow-and-smoke-fixed).
 - [ ] Compare draw, index, shader, target and resolve counts with the normal
       renderer. ReGPU's adapter interface does not report these counters yet.
 - [ ] Explain why the D3D12 draw count varied by about 15% over the five R0 runs
@@ -134,7 +160,7 @@ These block R5.
       shows no stale textures.
 - [ ] Trace which resolved memory the CPU reads, and write back as little as
       possible. Today only the 256x32 RGBA32F particle-lighting table is written
-      back.
+      back; the grass masks are missing.
 - [ ] Check these fixes beyond SP_02, including lower mip levels, collision and
       shutdown: [terrain and exposure](docs/Implementation/KnownIssues.md#regpu-sp_02-terrain-geometry-and-exposure-local-fixes-broader-validation-pending),
       [snow lighting](docs/Implementation/KnownIssues.md#regpu-sp_02-snow-atmosphere-lighting-sp_02-validated-broader-routes-pending)
@@ -144,9 +170,9 @@ These block R5.
       experiment if a needed export cannot be implemented.
 - [ ] Replace the ring while a packet is in flight, or show that the game always
       drains the ring first.
-- [ ] Find the cause of the one skipped draw sampled at frames 1200 and 1800 of the
-      normal start sequence.
-- [ ] Settle the skipped line-list draw (primitive type 2) in the menus.
+- [ ] Settle the skipped line-list draw (primitive type 2) in the menus. The one
+      skipped draw at frames 1200 and 1800 of the normal start sequence may be the
+      same one: both frames have only 300 draws, like a menu.
 - [ ] Repeat the terrain, collision and free-play checks at the current pin, with
       paired captures of 565 textures, snow, scope, HUD, transparency, weapons and
       particles.
@@ -187,7 +213,8 @@ decides.
 - [ ] Record and review a BFBC2 pipeline seed for states that first appear on other
       routes.
 - [ ] Prewarm all 33 levels from an empty cache and report the time and disk use.
-      Measure the `Maximum` cache profile from an empty cache too.
+      The same run answers the first item of [R5](#r5-correct-rendering). Measure the
+      `Maximum` cache profile from an empty cache too.
 - [ ] Check that warm runs of other levels compile nothing.
 
 ### R8: FSR 1
@@ -199,10 +226,13 @@ decides.
 
 ### R9: FSR 3 and DLSS super resolution
 
-Super resolution only. Frame generation needs its own plan.
+Super resolution only. Frame generation needs its own plan. FSR 3.1 already works in
+the normal renderer, so start from
+[how it works there](docs/Implementation/Upscaling.md#how-it-works).
 
 - [ ] Mark the end of BFBC2's 3D scene explicitly. ReGPU's default, the first
-      full-width resolve, is not reliable for this game.
+      full-width resolve, is not reliable for this game. `SceneFrameTracker` in
+      `src/bfbc2_scene_frame.h` recognizes it from the render target registers.
 - [ ] Check depth range, render size, jitter, history resets, frame time, exposure
       and HUD composition.
 - [ ] Measure motion data for the camera, characters, vehicles, weapons, particles,
@@ -246,10 +276,17 @@ inspect it is in
 - The modes are `off`, `diagnostic`, `overlay` and `static`, on D3D12 only. Camera
   and placement match the emulated picture numerically.
 - All 1,832 rigid meshes on the disc decode.
-- Two layered wall materials are decoded and drawn: Walkway (pixel shaders 492 and
-  739) and Stones (68 and 1004). Neither has been compared with the real picture.
-- `static` has never produced a native SP_02 frame, because materials that are not
-  decoded yet block it.
+- In SP_02 it draws 285 of the level's 1,941 static placements, with 16 meshes. For
+  the other 1,656 it finds no mesh.
+- The 16 meshes have 45 different material subsets: 23 with a color texture, 15 that
+  only write depth, and 7 that draw as a checkerboard. Of the 23, 15 blend several
+  layers, and 5 of these are decoded.
+- The decoded ones are two wall materials: Walkway (pixel shaders 492 and 739) and
+  Stones (68 and 1004). Neither has been compared with the real picture.
+- `static` produces no native SP_02 frame. It did until it began to reject frames
+  with materials that are not decoded yet
+  ([results](docs/Implementation/NativeRenderingPlan.md#material-gate-results)).
+  With `-AllowSubstituteMaterials` it still does.
 - It draws no terrain, characters or dynamic objects, and nothing in front of a
   native object hides it.
 
@@ -287,7 +324,8 @@ Native walls currently show through the ground and nearer objects, which blocks 
 pixel comparison.
 
 - [ ] Give the native renderer the game's main depth buffer, or its resolve, through
-      an SDK observer.
+      an SDK observer. `rexglue-scene-upscaler.patch` already hands the finished
+      scene's color and depth to the upscaler on D3D12 (`SceneUpscaleInputsD3D12`).
 - [ ] Test native draws against that depth in `overlay`, and optionally in `static`,
       with a tolerance for the different projections.
 - [ ] **Done when:** hidden wall parts, and the ground under the player, disappear
@@ -297,7 +335,9 @@ pixel comparison.
 
 Decoding each material by hand is reliable but grows with every prop: about 20
 shaders for 13 SP_02 meshes. The alternative is to translate the game's pixel shaders
-with the SDK's translator, which the plan currently rules out.
+with the SDK's translator, which the plan currently rules out. `bfbc2-tool-suite` has
+a translator too, checked against this game's shaders
+([Other projects](docs/UpstreamNotes.md#other-projects)).
 
 - [ ] Choose one, and record it in the plan's
       [confirmed decisions](docs/Implementation/NativeRenderingPlan.md#confirmed-decisions).
@@ -306,20 +346,39 @@ with the SDK's translator, which the plan currently rules out.
 
 - [ ] Materials in the opening view: razor wire (pixel shaders 361 and 1558), boulder
       (30 and 740), sandbags (347, 1192, 1264 and 1597).
-- [ ] The textures `SP02_CliffFace_01_C` and `SP04_CliffFace`, which draw as a
-      checkerboard. Find their formats in the
-      [format table](docs/FileFormats.md#textures) and add the missing decoder.
+- [ ] The textures `SP02_CliffFace_01_C` and `SP04_CliffFace_01_C`, which draw as a
+      checkerboard. Both are RGB565 (format 5, red in the high bits, sRGB, 1024x1024,
+      11 mips). Add it to `GetFormatLayout` and let the renderer accept it; today
+      both take only BC1 to BC3. The native RHI already has `kB5G6R5_UNORM`.
 - [ ] The `buildingblocks_concrete` shaders (8 placements in SP_04), reported as
       `diffuse-texture-ambiguous`.
-- [ ] Barrels and other objects that still draw as a checkerboard.
+- [ ] The other objects that draw as a checkerboard in SP_02. The barrel
+      (`OildrumExplosive_t01v01`), the metal of the lamppost and the telephone pole,
+      and the stair rail are `diffuse-texture-ambiguous`, like the boulder and the
+      base of the razor wire. The bark of `TreeStump_Object_01` is
+      `shader-entry-missing`.
 - [ ] **Done when:** `static` logs `native>0` in SP_02 without
       `-AllowSubstituteMaterials`.
 
+### 6. Find the missing meshes
+
+`LoadStaticScene` counts 1,656 of SP_02's 1,941 static placements as unresolved. Their
+reference is empty, or no usable mesh for it is in the level archive; nine references
+lead to a mesh that the decoder does not support. A native SP_02 frame does not need
+them, because `static` checks only draws of meshes that it knows. The picture does.
+
+- [ ] List the unresolved references with the number of placements and the reason.
+- [ ] Find out where the missing meshes are, for example in another package, and
+      load them or record why they are not needed.
+- [ ] **Done when:** every SP_02 placement has a mesh or a recorded reason.
+
 ### Later
 
-- [ ] **Know the level instead of guessing it.** Record the last
+- [ ] **Know the level instead of guessing it.** Scene loading takes one level, set at
+      startup, and does not follow the game to the next one. Record the last
       `levels/*/level-00.fbrb` the game opens, through an SDK file observer or a hook
-      on level loading. The game opens other levels' archives through symbolic links.
+      on level loading. In a start without Splash, the game opens other levels'
+      archives through symbolic links.
 - [ ] **Hook Frostbite.** Trace the game code that sets up the camera, creates static
       model groups and decides visibility. Only this gives detail levels, visibility
       and destruction.
@@ -327,8 +386,15 @@ with the SDK's translator, which the plan currently rules out.
       separate the few meshes that currently look the same to the matching.
 - [ ] **Vulkan.** Move the shaders to `.hlsl` files, generate SPIR-V with hash checks,
       then add the Vulkan path.
-- [ ] **Measure** the cost of matching draws in a release build, and find out what
-      caps debug runs at exactly 300 frames per 20 seconds.
+- [ ] **Measure** the cost of matching draws in a release build, without the launcher's
+      frame limit (next item).
+- [ ] **Remove the 15 FPS cap of test runs.** The default options of
+      `Start-GameplayTest.ps1` include `d3d12_present_frame_limiter_fps=30` and
+      `vblank_no_vsync_use_present_limiter`. Together they lower the game's vertical
+      blank to 30 Hz, and the game then runs at 15 FPS on both backends (300 frames
+      in 20 seconds). Without them it runs at its own 30 FPS. Drop them, then remove
+      the notes about the cap from Testing, Graphics settings, Rendering, the native
+      rendering plan and the project survey.
 
 ### Cleanup
 
@@ -354,4 +420,22 @@ with the SDK's translator, which the plan currently rules out.
       the emulated picture.
 - [ ] Add a test that turns a recorded constant dump into a scene snapshot. Only game
       runs cover that path today.
-- [ ] Update the status table and date in the native rendering plan.
+
+## Move to the official SDK
+
+The project will leave the Skate fork of the SDK
+([decision](docs/UpstreamNotes.md#leaving-the-skate-fork)). A second build on the
+official SDK v0.16.1 exists ([status](docs/Implementation/OfficialSdk.md#status)). It
+uses a prebuilt SDK, so our SDK patches cannot be applied to it, and nothing on this
+page works there yet.
+
+- [ ] **Upscaling.** Bring over `rexglue-scene-upscaler.patch` and
+      `rexglue-presenter-fsr1.patch` before that build replaces this one. This needs
+      an SDK built from source, or the change in the SDK itself.
+- [ ] **Native renderer.** v0.16.1 has neither the guest-output callback nor the
+      native RHI that it is built on. Decide whether to propose them, replace them or
+      stop.
+- [ ] **ReGPU.** Turn the host adapter into a graphics driver. v0.16.1 lets a module
+      register one, and `IXenosGraphicsDriver` in `rex/gpu/xenos_graphics_driver.h`
+      has the calls for the ring buffer, the read pointer and the GPU registers. This
+      was read from the headers, not tried.
