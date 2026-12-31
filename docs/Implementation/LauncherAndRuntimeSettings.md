@@ -295,8 +295,12 @@ beside the executable. It needs no code changes:
   `--user_data_root={data}`, so saves, profiles, texture overrides and caches
   stay in the game's `recompdata` folder rather than `Documents\bfbc2_recomp`.
 - The launcher's General, Graphics, and Input & Audio settings appear on the
-  game's page and are written to the same `bfbc2_recomp.toml` keys.
-  Developer launches are not exposed.
+  game's page and are written to the same `bfbc2_recomp.toml` keys. So do
+  upscaling sharpness, controller vibration, and mute from the Escape menu, and
+  the buttons that open that menu on a controller. Developer launches, key
+  bindings, and the host frame limiter are not exposed.
+- RecompLauncher has no presets, so the handheld preset is a hint in the help
+  text of Render scale.
 - `system` fills the System Requirements table on the game's page. Keep it the
   same as the [README](../../README.md#play).
 - `opens` says that Play goes straight into the game. The shader preparation

@@ -90,7 +90,7 @@
     },
     {
       "id": "render_scale", "label": "Render scale", "group": "Display",
-      "help": "Draws the 3D scene at a multiple of the console's resolution. 2x is sharp on most screens; 3x needs a fast graphics card. On a handheld, use 1x with Upscaling on automatic.",
+      "help": "Draws the 3D scene at a multiple of the console's resolution. 2x is sharp on most screens; 3x needs a fast graphics card. On a handheld, use 1x with Upscaling on automatic, or on FSR 1 if the game runs below 30 FPS.",
       "choices": [
         { "label": "1x (console)", "set": { "resolution_scale": "1", "draw_resolution_scale_x": "1", "draw_resolution_scale_y": "1" } },
         { "label": "2x", "set": { "resolution_scale": "2", "draw_resolution_scale_x": "2", "draw_resolution_scale_y": "2" } },
@@ -180,6 +180,12 @@
       "defaults": { "bfbc2_upscaler": "\"off\"" }
     },
     {
+      "id": "upscaler_sharpness", "label": "Upscaling sharpness (%)", "group": "Graphics",
+      "help": "How much FSR sharpens the picture. Does nothing while Upscaling is off.",
+      "slider": { "key": "bfbc2_upscaler_sharpness", "min": 0, "max": 100, "step": 5, "format": "%.0f" },
+      "defaults": { "bfbc2_upscaler_sharpness": "20" }
+    },
+    {
       "id": "aa", "label": "Anti-aliasing", "group": "Graphics",
       "help": "Smooths jagged edges on the finished picture. FSR 3.1 and 4 replace it.",
       "choices": [
@@ -242,6 +248,35 @@
         { "label": "SDL", "set": { "input_backend": "\"sdl\"" } }
       ],
       "defaults": { "input_backend": "\"xinput\"" }
+    },
+    {
+      "id": "menu_buttons", "label": "Settings menu on a controller", "group": "Controls",
+      "help": "Hold the first button and press Start to change settings while you play.",
+      "choices": [
+        { "label": "RB + Start", "set": { "menu_chord": "\"rb+start\"" } },
+        { "label": "LB + Start", "set": { "menu_chord": "\"lb+start\"" } },
+        { "label": "LB + RB + Start", "set": { "menu_chord": "\"lb+rb+start\"" } },
+        { "label": "Off", "set": { "menu_chord": "\"\"" } }
+      ],
+      "defaults": { "menu_chord": "\"rb+start\"" }
+    },
+    {
+      "id": "vibration", "label": "Controller vibration", "group": "Controls",
+      "help": "Lets the game shake your controller.",
+      "choices": [
+        { "label": "On", "set": { "hid_rumble_enabled": "true" } },
+        { "label": "Off", "set": { "hid_rumble_enabled": "false" } }
+      ],
+      "defaults": { "hid_rumble_enabled": "true" }
+    },
+    {
+      "id": "mute", "label": "Mute audio", "group": "Sound",
+      "help": "Turns off all sound of the game.",
+      "choices": [
+        { "label": "Off", "set": { "audio_mute": "false" } },
+        { "label": "On", "set": { "audio_mute": "true" } }
+      ],
+      "defaults": { "audio_mute": "false" }
     },
     {
       "id": "audio_buffer", "label": "Audio buffer", "group": "Advanced",

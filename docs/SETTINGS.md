@@ -30,11 +30,11 @@ game's menus and in a mission.
 
 - The text below the settings explains the one in the white frame.
 - The keys for mouse and keyboard can only be changed with a keyboard.
-- To open the menu with other buttons, close the game and add a line such as
-  `menu_chord = "back+start"` to
+- To open the menu with other buttons, close the game and choose them in
+  RecompLauncher, or add a line such as `menu_chord = "lb+start"` to
   [`bfbc2_recomp.toml`](#where-the-settings-are-saved). Buttons are `a`, `b`, `x`,
   `y`, `lb`, `rb`, `l3`, `r3`, `back`, `start`, `dpad_up`, `dpad_down`,
-  `dpad_left`, and `dpad_right`. Steam uses `back+start` itself on some
+  `dpad_left`, and `dpad_right`. Avoid `back+start`: Steam uses it itself on some
   controllers.
 
 ## Video
@@ -90,6 +90,9 @@ handheld preset** on its Graphics tab. It chooses:
   handheld can show.
 - **FSR 4 or 3.1 (automatic)**, which fits the picture to the screen.
 - **Fullscreen.**
+
+RecompLauncher has no such button. There, set Render scale to 1x, Upscaling to
+automatic, and Window to Fullscreen.
 
 If the game then runs below 30 FPS, change Upscaling to FSR 1 in this menu. It
 needs less graphics power. The preset has not been tested on a handheld yet, so
