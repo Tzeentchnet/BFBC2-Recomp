@@ -17,8 +17,9 @@ soldiers around its three flags. In test runs they:
 - appeared in the stock kill message and kill camera, after which the player could
   choose a spawn point and return.
 
-They do not walk. The multiplayer maps have no navigation data, and the prototype
-borrows a file that does not fit. This is the main work left.
+In the prototype they do not walk: they get no orders, and the navigation data is
+borrowed from another map. In later tests, soldiers with an order did
+[walk and take a flag](#orders-and-flags).
 
 ## Try the prototype
 
@@ -69,7 +70,41 @@ byte at 0, the tip, the squad panel and the multiplayer loading map appear.
 `play_bot_level.py` writes it from outside. The port should set it, or start the map
 the way the multiplayer menu does.
 
+## Orders and flags
+
+A soldier needs an order before it goes anywhere. These tests added campaign orders
+to the prototype's level. The code for them is not in the scripts yet.
+
+| Test on MP_006CQ | Result |
+| --- | --- |
+| `PatrolOrder` with `UsePathFinding` off, issued by the spawner's `OnSpawn` | The soldiers walk back and forth between two waypoints, 12 m apart. |
+| The same with `UsePathFinding` on and the borrowed navigation data | The soldier in view stands still. |
+| Six soldiers inside flag A, its radius reduced to 4 m | They take the flag: its icon turns red and the American flag goes up. |
+| The player alone inside flag A | The player takes it after about 20 seconds. |
+
+A walk without path finding is a straight line that ignores walls. In one test with
+the flag's normal radius of 10 m, the icon stayed neutral; the soldiers were out of
+sight, so the reason is not known. The score stayed at 0 to 0 in all tests.
+
 ## Existing projects
+
+### BFBC2 Tool Suite
+
+[`bfbc2-tool-suite`](https://github.com/mathewsbinny/bfbc2-tool-suite) (MIT license,
+read at commit `1dbf2fc`) helps with most of the plan below. It is written for the PC
+version, so its statements about program code have to be checked on Xbox 360.
+
+| Part | Use here |
+| --- | --- |
+| [`hpd.md`](https://github.com/mathewsbinny/bfbc2-tool-suite/blob/1dbf2fc7e0a6fc7a345bdb6a106fda2a00bff8aa/spec/formats/hpd.md) | Complete description of the navigation files. All 25 files of the Xbox 360 game (2,776 sectors) follow its rules for the header, sectors, nodes and edges, and all 25 `SectorOffsets` match. The mesh inside was not checked. |
+| NavKit (`bc2-navbuild`, `k-navbuild`) | Generates navigation files from a level's terrain and collision, without the running game. Not tried yet. |
+| [`ai.md`](https://github.com/mathewsbinny/bfbc2-tool-suite/blob/1dbf2fc7e0a6fc7a345bdb6a106fda2a00bff8aa/spec/engine/ai.md), [`bot_ai.md`](https://github.com/mathewsbinny/bfbc2-tool-suite/blob/1dbf2fc7e0a6fc7a345bdb6a106fda2a00bff8aa/spec/engine/bot_ai.md), [`ai_orders.md`](https://github.com/mathewsbinny/bfbc2-tool-suite/blob/1dbf2fc7e0a6fc7a345bdb6a106fda2a00bff8aa/spec/model/ai_orders.md) | What the AI needs, how orders work, and how soldiers count for flags, tickets and score. |
+| `stockmp` | Adds spawners, orders and offsets to a multiplayer map, for Conquest and Rush. A model for step 2. Its own documentation says that the result has not been played. |
+
+The console's Onslaught levels have navigation data made by DICE for the maps MP_002,
+MP_004, MP_005 and MP_008. They are a separate download and not on the disc.
+
+### Servers
 
 Neither of the two servers that were suggested as a base can be used for this.
 
@@ -93,19 +128,21 @@ bot mods for the PC version also put campaign soldiers on the multiplayer maps.
 ### 1. Make the soldiers walk
 
 Every campaign level has navigation data for the Kynapse middleware, 0.2 to 25 MB for
-infantry. No multiplayer level has any. The file starts with `Kynogon HPD` and a
-little-endian table of sectors with their bounds; the rest is not decoded.
+infantry. No multiplayer level has any. Two ways, in this order:
 
-Find out first what the smallest file is that lets one soldier walk on flat ground.
-Then choose:
-
-- **Generate the files** from the collision geometry of each map. This gives the best
-  behavior, because the campaign's cover, flanking and vehicle logic can then work.
-  It needs the whole format.
-- **Walk without a mesh.** The game contains `CCanGo_RayCast` and `CGoto_Trivial`,
-  which by their names test a straight line and walk along it. Combined with hand-made
-  routes between flags this could be enough for infantry. Whether the game can be set
-  to use them is not known.
+1. **Routes without navigation data.** Give each soldier a patrol order along
+   hand-made waypoints between the flags, with `UsePathFinding` off. This works today
+   and is enough for a first match on one map. Not known: how the soldiers move when
+   they fight, and how they get past obstacles.
+2. **Navigation data from NavKit.** This lets the soldiers find their own way, and the
+   campaign's other orders can then work. To solve:
+   - The Xbox 360 collision files have the same layout as on PC with the byte order
+     reversed. NavKit reads only the PC order, and the suite's converter needs the
+     PC program file. Teaching the reader the other byte order avoids both.
+   - Each level also needs `Precomputed/{Infantry,Vehicle}/SectorOffsets`, two whole
+     numbers that match the file. The game reports them as missing in the prototype.
+   - The repository contains no game data. Files made from a map's geometry should
+     therefore be generated on the player's PC, by a tool or by the port.
 
 ### 2. Move the changes into the port
 
@@ -119,10 +156,12 @@ Then choose:
 ### 3. Make it a match
 
 - Score and round: the display shows 0 to 0 with the placeholder "the text" for team
-  names. How a round starts, and whether soldiers count as players for tickets and
-  flags, has not been examined.
-- Send soldiers to flags, for example with the campaign's `AreaOrder` and
-  `SearchAndDestroyOrder`.
+  names. How a round starts has not been examined.
+- Flags need no change: soldiers can take them. According to the suite, on PC each
+  death costs a ticket, whoever died, and soldiers never earn score themselves.
+- Send soldiers to flags with the campaign's `AreaOrder`, `PatrolOrder` and
+  `SearchAndDestroyOrder`. The AI does not know about flags, so events must choose
+  the next target when one is taken.
 - Soldiers for both teams, in the right uniforms and with all four kits. The
   prototype uses Russian soldiers for the American team.
 - Respawning without a limit.
