@@ -120,6 +120,9 @@ license allows redistribution with the text in
 
 - The first moment of a gust of smoke or snow still shows faint outlines, because
   the mask grows with the density of the smoke.
+- Finely woven cloth, such as the helmets in the opening of SP_02, can show a faint
+  wavy pattern with FSR 3.1. It uses the sharper textures that AMD recommends.
+- Thin blades of grass look a little dotted while they move in the wind.
 - FSR 3.1 and 4 need host render targets, the default of the Direct3D 12 renderer.
 - Post-process anti-aliasing (FXAA) has no effect on an image that FSR 3.1 or 4 has
   upscaled.

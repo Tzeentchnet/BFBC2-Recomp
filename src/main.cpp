@@ -159,12 +159,29 @@ struct AbortDiagnostics {
     _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
   }
 } g_abort_diagnostics;
+
+// Windows 11 may ignore the timer resolution that ReXGlue requests while the
+// window is minimized or covered. Waits then last up to 15.6 ms, and the game
+// drops below 30 FPS. Older versions of Windows do not know this option and do
+// not need it.
+void KeepTimerResolutionInBackground() {
+  PROCESS_POWER_THROTTLING_STATE state{};
+  state.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+  state.ControlMask = PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+  if (!SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state,
+                             sizeof(state))) {
+    REXLOG_DEBUG("Windows may slow the game while its window is hidden (error {})",
+                 GetLastError());
+  }
+}
 #endif
 
 } // namespace
 
 void Bfbc2RecompApp::OnPostInitLogging() {
 #ifdef _WIN32
+  KeepTimerResolutionInBackground();
+
   // Keep abort reports beside the runtime log: the --log_file folder, or
   // ReXGlue's default logs folder beside the executable.
   const std::string log_file = rex::cvar::Query<std::string>("log_file");

@@ -232,6 +232,20 @@ three frames for the right mask, or draw it again.
 
 With only the first of the two fixes, the hiding place stayed bare in the last test.
 
+## Slow while the window is hidden (fixed)
+
+Until 2026-12-30, the game could drop below 30 FPS while its window was minimized or
+covered, for example to 21.8 FPS, and once probably to 8 FPS at 3x render scale. It
+recovered when the window was visible again. It did not happen every time.
+
+Windows 11 may ignore the timer resolution that a program asks for while its window is
+hidden. Waits then take up to 15.6 ms. [main.cpp](../../src/main.cpp) now tells Windows
+to keep the resolution (`PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION`). The same
+call from outside brought a minimized v0.2.3 from 21.8 back to 30 FPS. Older versions
+of Windows do not have this behavior.
+
+All tests were muted. Whether it also happened with sound is not known.
+
 ## ReGPU SP_02 terrain geometry and exposure (local fixes, broader validation pending)
 
 The user observed that SP_02 heightmap terrain is not rendered under ReGPU
